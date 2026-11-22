@@ -36,18 +36,27 @@ bash -n scripts/release-sign.sh tests/ci/release-workflow-guard-test.sh → OK
 | `44981019938` | main | failure, fail-closed before signing: `ERROR: cannot derive public key from …/goshisen-release-key.pem` ⇒ environment secret was not a PEM private key | issue #100 comment `7074012726` |
 | `44981062376` | `test/f02-dryrun-nonmain` | failure — environment policy rejection: `Branch "test/f02-dryrun-nonmain" is not allowed to deploy to release-cli due to environment protection rules.` (`sign` steps `[]`) | issue #100 comment `7074012726` |
 | `44985559779` | main | failure, fail-closed before signing: `FAIL: RELEASE_SIGN_KEY is not a PEM private key (67 chars; no '-----BEGIN ...' line)` — diagnostics (#115) named the shape | issue #100 comment `7074402671` |
+| `44988649004` | main (after the secret was re-set at 04:54:12Z) | failure, fail-closed before signing: `ERROR: key mismatch: … does not match …/keys/goshisen-release.pub.pem` ⇒ the stored value **is** a PEM private key now (shape check passed) but it belongs to a **different key** than the committed anchor | issue #100 comment for this run |
 
-Leak scans on all three run logs: 0 PEM private-key blocks, 0 unmasked
+Leak scans on all four run logs: 0 PEM private-key blocks, 0 unmasked
 secret prints, `RELEASE_SIGN_KEY: ***` masked, all ≥40-char tokens are
 hex SHAs or the public fingerprint → clean. No release/tag/artifact was
 created by any dry run (releases list unchanged; artifact count 0).
 
 ## 4. Next step
 
-With the environment secret re-set (`updated=2026-11-22T04:54:12Z`),
-re-dispatch the dry run on `main` (`gh workflow run release.yml --ref main
--f dry_run=true`), await the reviewer approval, and record the run ID,
-`VERIFY-PASS`, and the `24215e01…` fingerprint. Only after a green dry
-run: remove the repository-level secret per
-`docs/release/f02-environment-migration.md`, then add the `v*`
-tag-type deployment policy before the next `v*` release.
+The stored value changed from "not PEM" to "valid PEM, wrong key", so
+the remaining action is to paste the private key whose **public half
+equals** `keys/goshisen-release.pub.pem` (fingerprint `24215e01…`). A
+mismatch is now self-identifying: `scripts/release-sign.sh` names which
+committed anchor the pasted key belongs to (e.g.
+`goshisen-apk.pub.pem`), by public-key equality only, never printing key
+material.
+
+Then re-dispatch the dry run on `main`
+(`gh workflow run release.yml --ref main -f dry_run=true`), await the
+reviewer approval, and record the run ID, `VERIFY-PASS`, and the
+`24215e01…` fingerprint. Only after a green dry run: remove the
+repository-level secret per `docs/release/f02-environment-migration.md`,
+then add the `v*` tag-type deployment policy before the next `v*`
+release.
