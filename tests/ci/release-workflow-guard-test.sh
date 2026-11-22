@@ -277,8 +277,13 @@ esac
 # slip through; the notice names the repair, never the value.
 escaped_key="$(printf '%s' "$(cat "$TMP/good.pem")" | sed -E ':a;N;$!ba;s/\n/\\n/g')"
 quoted_key="\"$(cat "$TMP/good.pem")\""
-for variant in escaped quoted; do
-  if [ "$variant" = escaped ]; then key="$escaped_key"; else key="$quoted_key"; fi
+quoted_ws_key="$(printf '%s' "$quoted_key" | sed -e 's/$/ /')"
+for variant in escaped quoted quoted-ws; do
+  case "$variant" in
+    escaped)   key="$escaped_key" ;;
+    quoted)    key="$quoted_key" ;;
+    *)         key="$quoted_ws_key" ;;
+  esac
   out="$( cd "$ROOT" && GITHUB_SHA=deadbeef RELEASE_PUB_KEY="$TMP/good.pub.pem" \
           RELEASE_SIGN_KEY="$key" bash "$TMP/dryrun.sh" 2>&1 )" \
     || fail "$variant PEM was rejected (repair should have succeeded): $out"
@@ -291,7 +296,7 @@ for variant in escaped quoted; do
     *) fail "$variant PEM: signing/verification did not pass: $out" ;;
   esac
   case "$out" in
-    *"$key"*|*"$escaped_key"*|*"$quoted_key"*) fail "$variant PEM: repair path leaked the secret" ;;
+    *"$key"*|*"$escaped_key"*|*"$quoted_key"*|*"$quoted_ws_key"*) fail "$variant PEM: repair path leaked the secret" ;;
   esac
 done
 
