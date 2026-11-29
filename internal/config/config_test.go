@@ -245,10 +245,27 @@ queue_maxlen: 64
 }
 
 func TestValidateQueueMaxlen(t *testing.T) {
-	for _, bad := range []int{0, -1, 65536} {
+	const maxUint32 = 1<<32 - 1
+	// The config accepts 1..65535 and rejects everything else, including values
+	// past the kernel's __u32. This cap is what keeps the uint32 conversion in
+	// packet.configure unreachable from every configuration path; the same
+	// bound is repeated in packet.normalizeOptions for direct API callers
+	// (TestNormalizeOptions in internal/packet).
+	for _, bad := range []int{0, -1, 65536, maxUint32, maxUint32 + 1} {
 		o := &Options{File: File{PolicyFile: "/etc/goshisen/policy.yaml", PolicyDir: "x", QueueMaxlen: bad}}
-		if err := o.validate(); err == nil || !strings.Contains(err.Error(), "queue_maxlen") {
+		err := o.validate()
+		if err == nil || !strings.Contains(err.Error(), "queue_maxlen") {
 			t.Errorf("validate queue_maxlen=%d: err=%v, want queue_maxlen error", bad, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), "out of range 1..65535") {
+			t.Errorf("validate queue_maxlen=%d: err=%q, want the 1..65535 error", bad, err)
+		}
+	}
+	for _, good := range []int{1, 1024, 65535} {
+		o := &Options{File: File{PolicyFile: "/etc/goshisen/policy.yaml", PolicyDir: "x", QueueMaxlen: good}}
+		if err := o.validate(); err != nil && strings.Contains(err.Error(), "queue_maxlen") {
+			t.Errorf("validate queue_maxlen=%d: unexpected queue_maxlen error %v", good, err)
 		}
 	}
 }
