@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -203,7 +204,7 @@ type Backend struct {
 	conn   *netlink.Conn
 	conn6  *netlink.Conn
 	queue  uint16
-	maxlen int
+	maxlen uint32
 
 	decide func(policy.Packet) policy.Verdict
 
@@ -225,13 +226,32 @@ type Options struct {
 	Maxlen int
 }
 
+// normalizeOptions validates the bind options and returns the values the
+// kernel takes: the queue number as the u16 nfnetlink_queue expects, and the
+// queue maxlen as the __u32 NFQA_CFG_QUEUE_MAXLEN carries (the kernel would
+// wrap a larger value). Maxlen <= 0 keeps its documented meaning: the 1024
+// default. Both range checks sit next to the narrowing conversions, so no
+// caller can bypass them; the daemon's config additionally bounds maxlen to
+// 1..65535 (internal/config/config.go).
+func normalizeOptions(opts Options) (uint16, uint32, error) {
+	if opts.Queue < 0 || opts.Queue > 65535 {
+		return 0, 0, fmt.Errorf("queue %d out of range", opts.Queue)
+	}
+	if int64(opts.Maxlen) > math.MaxUint32 {
+		return 0, 0, fmt.Errorf("maxlen %d exceeds the kernel limit %d", opts.Maxlen, math.MaxUint32)
+	}
+	maxlen := opts.Maxlen
+	if maxlen <= 0 {
+		maxlen = 1024
+	}
+	return uint16(opts.Queue), uint32(maxlen), nil
+}
+
 // Open binds the queue. It requires CAP_NET_ADMIN (or root).
 func Open(opts Options) (*Backend, error) {
-	if opts.Queue < 0 || opts.Queue > 65535 {
-		return nil, fmt.Errorf("queue %d out of range", opts.Queue)
-	}
-	if opts.Maxlen <= 0 {
-		opts.Maxlen = 1024
+	queue, maxlen, err := normalizeOptions(opts)
+	if err != nil {
+		return nil, err
 	}
 	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
@@ -242,7 +262,7 @@ func Open(opts Options) (*Backend, error) {
 		c.Close()
 		return nil, fmt.Errorf("netlink dial (v6): %w", err)
 	}
-	b := &Backend{conn: c, conn6: c6, queue: uint16(opts.Queue), maxlen: opts.Maxlen}
+	b := &Backend{conn: c, conn6: c6, queue: queue, maxlen: maxlen}
 	if err := b.configure(); err != nil {
 		c.Close()
 		c6.Close()
@@ -321,7 +341,7 @@ func (b *Backend) configMessages(family uint8, queue uint16) []netlink.Message {
 
 	// 3. Maxlen.
 	maxlen := make([]byte, 4)
-	binary.BigEndian.PutUint32(maxlen, uint32(b.maxlen))
+	binary.BigEndian.PutUint32(maxlen, b.maxlen)
 	msgs = append(msgs, configMsg(gen, attr(nfqaCfgQueueMaxlen, maxlen)))
 
 	// 4. Conntrack config flags (never FAIL_OPEN).

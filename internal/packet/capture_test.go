@@ -376,3 +376,41 @@ func TestRunSocketReceiveErrorKind(t *testing.T) {
 		t.Fatalf("first backend error kind = %q, want %q", kinds[0], "receive")
 	}
 }
+
+// TestNormalizeOptions pins the bind-option bounds: the kernel reads
+// NFQA_CFG_QUEUE_MAXLEN as a __u32, so a larger maxlen would wrap in the
+// conversion in normalizeOptions, and the queue number must fit a u16.
+// Maxlen <= 0 keeps its documented meaning, the 1024 default.
+func TestNormalizeOptions(t *testing.T) {
+	const maxUint32 = 1<<32 - 1 // math.MaxUint32, spelled out to avoid an import
+	cases := []struct {
+		opts       Options
+		wantQueue  uint16
+		wantMaxlen uint32
+		wantErr    bool
+	}{
+		{Options{Queue: 0, Maxlen: 1}, 0, 1, false},
+		{Options{Queue: 65535, Maxlen: 65535}, 65535, 65535, false},
+		{Options{Queue: 0, Maxlen: maxUint32}, 0, maxUint32, false}, // boundary: largest __u32
+		{Options{Queue: 0, Maxlen: 0}, 0, 1024, false},              // default
+		{Options{Queue: 7, Maxlen: -1}, 7, 1024, false},             // default
+		{Options{Queue: -1, Maxlen: 1024}, 0, 0, true},
+		{Options{Queue: 65536, Maxlen: 1024}, 0, 0, true},
+		{Options{Queue: 0, Maxlen: maxUint32 + 1}, 0, 0, true}, // boundary: one past __u32
+		{Options{Queue: 0, Maxlen: 1 << 62}, 0, 0, true},
+	}
+	for _, c := range cases {
+		queue, maxlen, err := normalizeOptions(c.opts)
+		if (err != nil) != c.wantErr {
+			t.Errorf("normalizeOptions(%+v) err = %v, wantErr %v", c.opts, err, c.wantErr)
+			continue
+		}
+		if err != nil {
+			continue
+		}
+		if queue != c.wantQueue || maxlen != c.wantMaxlen {
+			t.Errorf("normalizeOptions(%+v) = (%d, %d), want (%d, %d)",
+				c.opts, queue, maxlen, c.wantQueue, c.wantMaxlen)
+		}
+	}
+}
