@@ -7,6 +7,20 @@ Status and notable history for GoShiSen-Enforce. Per-release detail lives in `do
 - **v0.2.9** — latest release (published 2026-11-27): release-engineering / CI-hardening release with **no runtime change** (the CLI behaves exactly as v0.2.8): F-02 approval gate on the `sign` job, hardened OpenWrt e2e harness, bounded CI network steps, fail-closed S-005 govulncheck gates, the codified apk build recipe + build manifest gate, and the post-tag pin + step-9 recipe anchor. Notes: [`docs/release/v0.2.9-notes.md`](release/v0.2.9-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.9).
 - **v0.2.8** — previous release (published 2026-11-22): security/hardening release — bounded file reads everywhere operator input is read, private policy store (0700/0600) with bounded metrics listener, OpenWrt `api_token` written 0600, authenticated-read opt-ins (D1), govulncheck re-balanced (D2). Notes: [`docs/release/v0.2.8-notes.md`](release/v0.2.8-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.8).
 
+## Unreleased — v0.2.10 scope (proposed, 2026-11-29)
+
+Security hardening: strict config decoding (unknown keys abort startup, with
+the file, setting and line named; YAML merge keys keep yaml.v3 semantics),
+validated OpenWrt UCI rendering (`interface`/`api_host`/`policy_file`/
+`queue_maxlen`), a policy store that refuses symlinked `active.json` /
+`<version>.yaml` and validates the pointer, `apk-sign.yml` dispatch inputs
+passed through `env:` and validated (plus a repo-wide guard rule), and release
+notes that print the CLI signing key fingerprint + key ID from this release
+onward. Merged on `main` as #169, #170, #171, #172 and #168; each PR carries
+its planted-bug proof. Scope, upgrade note and pre-tag gates:
+[`docs/release/proposal-v0.2.10-scope.md`](release/proposal-v0.2.10-scope.md).
+No release is cut yet; v0.2.9 remains the latest.
+
 ## Unreleased — release-run wrapper (P3.11, issue #142)
 
 `scripts/release-run.sh` codifies one release run as a 12-step plan — pre-tag
