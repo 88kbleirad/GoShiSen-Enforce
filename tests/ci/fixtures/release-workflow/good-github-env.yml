@@ -1,0 +1,23 @@
+# Positive fixture for rule no-github-context-in-run: ref/sha reach the shell
+# only through `env:` — the shape apk-sign.yml keeps, and the reason the rule
+# can be applied to the --scan files without rejecting them.
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    environment: signing
+    permissions:
+      contents: write
+    steps:
+      - name: Ref and sha via env (good)
+        shell: bash
+        env:
+          REF_IN: ${{ github.ref }}
+          SHA_IN: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          case "$REF_IN" in
+            refs/heads/main | refs/tags/v*) echo "ok ${SHA_IN:0:7}" ;;
+            *) echo "unexpected ref" >&2; exit 1 ;;
+          esac

@@ -109,6 +109,7 @@ jobs:
           EXPECTED_SHA256_IN: ${{ inputs.expected_sha256 }}
           ANCHOR_IN: ${{ inputs.anchor }}
           FINGERPRINT_IN: ${{ inputs.fingerprint }}
+          COMMIT_SHA_IN: ${{ inputs.commit_sha }}
         run: |
           set -euo pipefail
           # S-003 class: workflow_dispatch inputs are dispatcher-controlled.
@@ -155,6 +156,11 @@ jobs:
           if [ -n "$FINGERPRINT_IN" ]; then
             [[ "$FINGERPRINT_IN" =~ ^[0-9a-f]{64}$ ]] \
               || fail "input 'fingerprint' must be 64 lowercase hex chars"
+          fi
+
+          if [ -n "$COMMIT_SHA_IN" ]; then
+            [[ "$COMMIT_SHA_IN" =~ ^[0-9a-f]{40}$ ]] \
+              || fail "input 'commit_sha' must be 40 lowercase hex chars, got '$COMMIT_SHA_IN'"
           fi
 
           echo "OK: dispatch inputs validated (mode=$MODE_IN)"
@@ -228,6 +234,9 @@ jobs:
           EXPECTED_SHA256_IN: ${{ inputs.expected_sha256 }}
           ANCHOR_IN: ${{ inputs.anchor }}
           FINGERPRINT_IN: ${{ inputs.fingerprint }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          REF_IN: ${{ github.ref }}
+          SHA_IN: ${{ github.sha }}
         run: |
           set -euo pipefail
           mode="$MODE_IN"
@@ -239,9 +248,9 @@ jobs:
           # free-form URL.
           apk_file="$APK_RELEASE_ASSET_IN"
           if [ "$mode" = "production" ]; then
-            case "${{ github.ref }}" in
+            case "$REF_IN" in
               refs/heads/main|refs/tags/v*) ;;
-              *) echo "FAIL: production APK signing allowed only from main or v* tags (ref=${{ github.ref }})" >&2; exit 1 ;;
+              *) echo "FAIL: production APK signing allowed only from main or v* tags (ref=$REF_IN)" >&2; exit 1 ;;
             esac
             [ -n "$apk_file" ] || { echo "FAIL: apk_release_asset is required in production" >&2; exit 1; }
             [ -n "$EXPECTED_SHA256_IN" ] || { echo "FAIL: expected_sha256 is required in production" >&2; exit 1; }
@@ -285,7 +294,7 @@ jobs:
             APK_SIGN_KEY="$(cat "$tmp/k.pem")" \
               bash scripts/apk-release-gate.sh \
                 --apk "$apk_file" --anchor "$tmp/k.pub.pem" --fingerprint "$fp" \
-                --commit "${COMMIT_SHA:-${{ github.sha }}}" --tag "${GITHUB_REF_NAME:-dev}" \
+                --commit "${COMMIT_SHA:-$SHA_IN}" --tag "${GITHUB_REF_NAME:-dev}" \
                 --builder workflow/apk-sign-test --outdir dist-apk
           else
             anchor="$ANCHOR_IN"
@@ -300,7 +309,7 @@ jobs:
             fi
             bash scripts/apk-release-gate.sh \
               --apk "$apk_file" --anchor "$anchor" --fingerprint "$fp" \
-              --commit "${COMMIT_SHA:-${{ github.sha }}}" --tag "${GITHUB_REF_NAME:-dev}" \
+              --commit "${COMMIT_SHA:-$SHA_IN}" --tag "${GITHUB_REF_NAME:-dev}" \
               --builder workflow/apk-sign-production --outdir dist-apk
           fi
 

@@ -206,12 +206,21 @@ def rule_build_readonly(wf: dict) -> None:
         add("build-readonly", f"`build` permissions must be exactly contents: read, got {perms!r}")
 
 
-def rule_no_github_context_in_run(wf: dict) -> None:
+def rule_no_github_context_in_run(wf: dict, label: str | None = None) -> None:
+    """S-003: no `run:` body may interpolate `${{ github.* }}`.
+
+    The runner substitutes it before the shell parses the body. `github.sha`
+    is server-generated hex, but `github.ref` / `github.ref_name` /
+    `github.head_ref` come from the pushed ref, and git refs may contain `"`
+    and `;`. Applied to the release workflow and to every --scan file
+    (message prefixed with the path).
+    """
+    where = f"{label}: " if label else ""
     for name, job in jobs_of(wf).items():
         for idx, step in enumerate(steps_of(job)):
             m = GITHUB_CTX_RE.search(run_body(step))
             if m:
-                add("no-github-context-in-run", f"{name}.steps[{idx}] `run:` interpolates {m.group(0)}... (S-003); pass it via env")
+                add("no-github-context-in-run", f"{where}{name}.steps[{idx}] `run:` interpolates {m.group(0)}... (S-003); pass it via env")
 
 
 def rule_no_inputs_context_in_run(wf: dict, label: str | None = None) -> None:
@@ -334,6 +343,7 @@ def main() -> int:
     rule_release_step_guarded(wf)
     rule_dry_run_main_only(wf)
     for other_path, other in others:
+        rule_no_github_context_in_run(other, other_path)
         rule_no_inputs_context_in_run(other, other_path)
         for name, job in jobs_of(other).items():
             for idx, step in enumerate(steps_of(job)):

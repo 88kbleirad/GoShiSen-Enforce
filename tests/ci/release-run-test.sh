@@ -119,6 +119,22 @@ grep_out "542bb7ae9058fee9b4d37ed30b0af44f234ea7cb8866daa1ffc71a7bc37c839d"
 grep_out "release-evidence/$TAG-"
 grep_out "<pin-commit>"
 
+# fail-closed chains: a failed build/gate/notes step must stop the next
+# command when the maintainer pastes a printed block (steps 5, 6, 10).
+grep_out "--go-root <go-root> --out <out> --work <out>/work-A && \\"
+grep_out "--go-root <go-root> --out <out> --work <out>/work-B && \\"
+grep_out "--payload <out>/daemon-A.bin && \\"
+grep_out "gh release upload $TAG <signed-apk> --clobber && \\"
+grep_out "{ cat docs/release/$TAG-notes.md && printf '\\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\"
+
+# ... and the step-10 group really fails on a missing notes file, which is
+# what makes the && before `gh release edit` load-bearing.
+set +e
+{ cat "docs/release/$TAG-notes.md" && printf '\n' && true; } > "$TMP/notes.md" 2>/dev/null
+rc=$?
+set -e
+[ "$rc" -ne 0 ] || fail "the step-10 notes group does not fail on a missing notes file"
+
 # no unexpanded shell variable leaked into the printed commands
 deny_out '$TAG'
 deny_out '$VER'

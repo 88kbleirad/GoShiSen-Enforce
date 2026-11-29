@@ -72,6 +72,54 @@ case "$out" in
   *) fail "--scan did not reject \${{ inputs. }} in a run body: $out" ;;
 esac
 
+# structural: the github-context rule must also fire through --scan (this is
+# how the real apk-sign.yml is covered) and must accept ref/sha routed via env.
+python3 "$CHECK" --release "$REAL" --scan "$REAL" --scan "$FIX/good-github-env.yml" >/dev/null \
+  || fail "good-github-env.yml (ref/sha via env) was REJECTED by the --scan path"
+out="$(python3 "$CHECK" --release "$REAL" --scan "$FIX/bad-github-interp-scan.yml" 2>&1 || true)"
+case "$out" in
+  *"no-github-context-in-run"*"bad-github-interp-scan.yml"*"interpolates \${{ github."*) ;;
+  *) fail "--scan did not reject \${{ github. }} in a run body: $out" ;;
+esac
+
+# structural + behavioural: the apk-sign dispatch inputs are validated from
+# env, and the commit_sha input is actually wired (it used to be declared and
+# then ignored, so the gate recorded the run's SHA instead of the pin commit).
+APKSIGN="$ROOT/.github/workflows/apk-sign.yml"
+python3 "$CHECK" --release "$APKSIGN" --print-step sign "Validate dispatch inputs" > "$TMP/apk-validate.sh" \
+  || fail "cannot extract the apk-sign input validator"
+apk_validate() { # <want-rc> <commit-sha>
+  local want="$1" csha="$2" rc=0
+  ( cd "$ROOT" && \
+    MODE_IN=production RELEASE_TAG_IN=v0.2.10 \
+    APK_RELEASE_ASSET_IN=goshisen-0.2.10-r1.apk \
+    EXPECTED_SHA256_IN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
+    ANCHOR_IN=keys/goshisen-apk.pub.pem \
+    FINGERPRINT_IN=542bb7ae9058fee9b4d37ed30b0af44f234ea7cb8866daa1ffc71a7bc37c839d \
+    COMMIT_SHA_IN="$csha" \
+    bash "$TMP/apk-validate.sh" ) >"$TMP/apk-validate.out" 2>&1 || rc=$?
+  [ "$rc" -eq "$want" ] || { cat "$TMP/apk-validate.out" >&2; fail "apk validator exit $rc, want $want (commit_sha='$csha')"; }
+}
+apk_validate 0 0123456789abcdef0123456789abcdef01234567
+apk_validate 0 ''
+apk_validate 1 not-a-sha
+apk_validate 1 0123456789ABCDEF0123456789abcdef01234567
+
+python3 - "$APKSIGN" <<'PY' || fail "apk-sign does not route commit_sha/ref/sha through env"
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+steps = doc["jobs"]["sign"]["steps"]
+gate = [s for s in steps if s.get("name") == "Run APK release gate"]
+assert len(gate) == 1, "gate step missing"
+env = gate[0].get("env", {})
+assert "inputs.commit_sha" in str(env.get("COMMIT_SHA", "")), "COMMIT_SHA not wired to inputs.commit_sha"
+assert "github.ref" in str(env.get("REF_IN", "")), "REF_IN not wired"
+assert "github.sha" in str(env.get("SHA_IN", "")), "SHA_IN not wired"
+validate = [s for s in steps if str(s.get("name", "")).startswith("Validate dispatch inputs")]
+assert len(validate) == 1, "validator step missing"
+assert "COMMIT_SHA_IN" in validate[0].get("env", {}), "validator does not receive commit_sha"
+PY
+
 # structural: the CLI key must not appear in ANY other workflow without the
 # environment, even when release.yml itself is clean (repo-wide rule).
 cat > "$TMP/rogue.yml" <<'YAML'
