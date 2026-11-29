@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -218,10 +219,17 @@ type Options struct {
 // explicitly present, so the load layer can honor an explicit 0
 // (disable). Unknown keys, and the known key spelled in a non-mapping
 // form, are rejected.
+//
+// The outer decoder's KnownFields(true) does not reach the inner
+// node.Decode below (the custom unmarshaler replaces it), so the
+// strictness is re-applied by checkKnownKeys.
 func (f *File) UnmarshalYAML(node *yaml.Node) error {
 	type rawFile File
 	if node.Kind != yaml.MappingNode {
 		return fmt.Errorf("config file: expected a mapping of settings, got %s", node.ShortTag())
+	}
+	if err := checkKnownKeys(reflect.TypeOf(File{}), node, ""); err != nil {
+		return err
 	}
 	var raw rawFile
 	if err := node.Decode(&raw); err != nil {
@@ -247,6 +255,104 @@ func (f *File) UnmarshalYAML(node *yaml.Node) error {
 		}
 	}
 	return nil
+}
+
+// checkKnownKeys returns an error naming the first setting in node that t
+// does not declare, descending into nested mappings and list elements. It
+// re-applies the strict decoding the file path asks for: without it a
+// typo such as require_token_for_raeds is accepted silently and the
+// operator keeps believing an opt-in is in effect.
+func checkKnownKeys(t reflect.Type, node *yaml.Node, prefix string) error {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == nil || t.Kind() != reflect.Struct || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	known := make(map[string]reflect.Type, t.NumField())
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if f.PkgPath != "" {
+			continue // unexported: not a YAML setting
+		}
+		name := strings.Split(f.Tag.Get("yaml"), ",")[0]
+		if name == "" {
+			name = strings.ToLower(f.Name)
+		}
+		if name == "-" {
+			continue
+		}
+		known[name] = f.Type
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, val := node.Content[i], node.Content[i+1]
+		if key.Kind != yaml.ScalarNode {
+			return fmt.Errorf("config file: setting name must be a scalar, got %s (line %d)", key.ShortTag(), key.Line)
+		}
+		if key.Value == "<<" {
+			// yaml.v3 merge key: never a setting, but the mappings it
+			// brings in are still validated at this level, exactly as
+			// the library does.
+			if err := checkMergedKeys(t, val, prefix); err != nil {
+				return err
+			}
+			continue
+		}
+		fieldType, ok := known[key.Value]
+		if !ok {
+			name := key.Value
+			if prefix != "" {
+				name = prefix + "." + name
+			}
+			return fmt.Errorf("config file: unknown setting %q (line %d)", name, key.Line)
+		}
+		child := key.Value
+		if prefix != "" {
+			child = prefix + "." + key.Value
+		}
+		elem := fieldType
+		for elem.Kind() == reflect.Pointer || elem.Kind() == reflect.Slice {
+			elem = elem.Elem()
+		}
+		if val.Kind == yaml.SequenceNode {
+			for _, item := range val.Content {
+				if err := checkKnownKeys(elem, item, child); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if err := checkKnownKeys(elem, val, child); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkMergedKeys validates the mappings a `<<` merge key contributes to
+// the current level: a mapping, an alias to one, or a sequence of either
+// (yaml.v3 accepts all three, and still rejects an unknown key inside
+// them). Anything else — a scalar or sequence of scalars — is an error, as
+// in the library.
+func checkMergedKeys(t reflect.Type, node *yaml.Node, prefix string) error {
+	switch node.Kind {
+	case yaml.MappingNode:
+		return checkKnownKeys(t, node, prefix)
+	case yaml.AliasNode:
+		if node.Alias == nil {
+			return fmt.Errorf("config file: merge key \"<<\" at line %d has no target", node.Line)
+		}
+		return checkKnownKeys(t, node.Alias, prefix)
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			if err := checkMergedKeys(t, item, prefix); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("config file: merge key \"<<\" at line %d must be a mapping, an alias to one, or a sequence of them, got %s", node.Line, node.ShortTag())
+	}
 }
 
 // Load merges the four configuration layers. configFile may be empty to

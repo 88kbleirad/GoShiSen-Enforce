@@ -55,7 +55,9 @@ queue_maxlen: 1024       # kernel NFQUEUE queue length (1..65535)
 offload_policy: warn     # warn | refuse | readiness (see below)
 ```
 
-Unknown keys are rejected at load time. `~` in `policy_file` is expanded to the user's home directory.
+Unknown keys are rejected at load time, at every level including nested sections, so a typo
+(for example `require_token_for_raeds`) fails startup instead of silently leaving the setting
+at its default. `~` in `policy_file` is expanded to the user's home directory.
 
 ### Environment variables
 
