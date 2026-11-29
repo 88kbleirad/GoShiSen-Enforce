@@ -50,11 +50,11 @@ func ParseLine(line string) (QueueStats, bool) {
 		nums[i] = n
 	}
 	return QueueStats{
-		QueueNum:    uint16(nums[0]),
-		Total:       uint32(nums[2]),
-		Dropped:     uint32(nums[5]),
-		UserDropped: uint32(nums[6]),
-		Sequence:    uint32(nums[7]),
+		QueueNum:    uint16(nums[0]), // #nosec G115 -- queue id is a u16 in the NFQUEUE UAPI
+		Total:       uint32(nums[2]), // #nosec G115 -- kernel prints %u fields, so the value is <= 2^32-1
+		Dropped:     uint32(nums[5]), // #nosec G115 -- same %u field (see the format note above)
+		UserDropped: uint32(nums[6]), // #nosec G115 -- same %u field (see the format note above)
+		Sequence:    uint32(nums[7]), // #nosec G115 -- same %u field (see the format note above)
 	}, true
 }
 

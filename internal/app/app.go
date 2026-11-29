@@ -542,7 +542,7 @@ func (d *Daemon) serveMetrics(ctx context.Context, port int) {
 		return
 	}
 	d.metricsAddr.Store(ln.Addr().String())
-	go func() {
+	go func() { // #nosec G118 -- shutdown-only goroutine; the parent ctx is already cancelled
 		<-ctx.Done()
 		shCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

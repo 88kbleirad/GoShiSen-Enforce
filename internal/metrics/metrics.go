@@ -168,7 +168,7 @@ func (r *Registry) ObserveQueueOverflow(cause OverflowCause, n uint64) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.counters["goshisen_queue_overflow_total"].values[overflowNames[cause]] += int64(n)
+	r.counters["goshisen_queue_overflow_total"].values[overflowNames[cause]] += int64(n) // #nosec G115 -- n comes from delta32, so it is <= 2^32-1
 }
 
 // ObservePolicyUpdate records one policy publish attempt outcome.
@@ -223,7 +223,7 @@ func (r *Registry) SetFlowTableHits(hitsAvailable bool, packets uint64) {
 	defer r.mu.Unlock()
 	v := int64(-1)
 	if hitsAvailable {
-		v = int64(packets)
+		v = int64(packets) // #nosec G115 -- accepted risk: u64 kernel counter, -1 is the documented sentinel
 	}
 	r.gauges["goshisen_flowtable_hits_packets"].value = v
 	avail := int64(0)

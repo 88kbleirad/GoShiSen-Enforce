@@ -107,18 +107,18 @@ func (s *Store) WritePolicy(version string, data []byte) error {
 		return fmt.Errorf("store: policy %q already exists", version)
 	}
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- tmp is the store dir + sanitized version (or a constant) + ".tmp"
 	if err != nil {
 		return fmt.Errorf("store: create temp: %w", err)
 	}
 	cleanup := func() { _ = os.Remove(tmp) }
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		f.Close() // #nosec G104 -- close error is secondary to the returned write error
 		cleanup()
 		return fmt.Errorf("store: write temp: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		f.Close() // #nosec G104 -- close error is secondary to the returned fsync error
 		cleanup()
 		return fmt.Errorf("store: fsync temp: %w", err)
 	}
@@ -225,18 +225,18 @@ func (s *Store) NextVersion() (string, error) {
 
 func atomicWrite(path string, data []byte) error {
 	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- tmp is the store dir + sanitized version (or a constant) + ".tmp"
 	if err != nil {
 		return fmt.Errorf("store: create temp: %w", err)
 	}
 	cleanup := func() { _ = os.Remove(tmp) }
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		f.Close() // #nosec G104 -- close error is secondary to the returned write error
 		cleanup()
 		return fmt.Errorf("store: write temp: %w", err)
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		f.Close() // #nosec G104 -- close error is secondary to the returned fsync error
 		cleanup()
 		return fmt.Errorf("store: fsync temp: %w", err)
 	}
@@ -252,7 +252,7 @@ func atomicWrite(path string, data []byte) error {
 }
 
 func syncDir(dir string) error {
-	d, err := os.Open(dir)
+	d, err := os.Open(dir) // #nosec G304 -- dir is the store directory being fsynced, not user input
 	if err != nil {
 		return err
 	}
