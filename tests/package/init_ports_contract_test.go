@@ -16,6 +16,7 @@
 package package_test
 
 import (
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,7 +41,19 @@ func renderPorts(t *testing.T, uci map[string]string) (yaml, stderr string, rc i
 	if err := os.WriteFile(policy, []byte("version: 1\ndefault_action: DROP\nrules: []\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	uci["policy_file"] = policy
+	return renderConfig(t, uci, policy)
+}
+
+// renderConfig is renderPorts with an explicit policy_file value, so a
+// test can present a policy path whose name itself must be validated.
+// The caller's map is not mutated.
+func renderConfig(t *testing.T, uci map[string]string, policyFile string) (yaml, stderr string, rc int) {
+	t.Helper()
+	vals := maps.Clone(uci)
+	if vals == nil {
+		vals = map[string]string{}
+	}
+	vals["policy_file"] = policyFile
 	script := initScriptPath(t)
 	data, err := os.ReadFile(script)
 	if err != nil {
@@ -63,7 +76,7 @@ config_get() {
 		sec="$1"; opt="$2"
 	fi
 	case "$sec:$opt" in
-` + stubCases(uci) + `
+` + stubCases(vals) + `
 	esac
 	if [ -n "$var" ]; then
 		eval "$var=\$val"
@@ -120,11 +133,11 @@ cat "$CONFIG_PATH"
 func stubCases(uci map[string]string) string {
 	var b strings.Builder
 	for opt, val := range uci {
-		if val == "" {
-			b.WriteString("\t\tmain:" + opt + ") val='' ;;\n")
-		} else {
-			b.WriteString("\t\tmain:" + opt + ") val='" + val + "' ;;\n")
-		}
+		// Single-quote the value for the generated bash; a literal quote in
+		// the value would otherwise end the string early (hostile-value
+		// tests rely on this).
+		quoted := "'" + strings.ReplaceAll(val, "'", `'\''`) + "'"
+		b.WriteString("\t\tmain:" + opt + ") val=" + quoted + " ;;\n")
 	}
 	b.WriteString("\t\t*) val='' ;;\n")
 	return b.String()

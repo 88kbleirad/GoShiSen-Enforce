@@ -75,6 +75,54 @@ normalize_port() {
 	echo "$bare"
 }
 
+# validate_plain <option-name> <value>
+#
+# For free-text values rendered into the daemon YAML as bare scalars
+# (policy_file). A control character (newline, tab, CR) would append YAML
+# keys, a quote/backslash could change how the scalar parses, and '$',
+# backtick and '#' are shell/comment metacharacters; all are refused by
+# name (fail-closed). Internal spaces are allowed — a plain scalar
+# preserves them, and real policy paths contain them — but leading or
+# trailing whitespace is refused because YAML would silently trim it.
+# Empty is allowed here; each caller decides what an unset option means.
+validate_plain() {
+	local opt="$1" val="$2"
+
+	if [ "$(printf '%s' "$val" | tr -d '[:cntrl:]')" != "$val" ]; then
+		uci_err "$opt '$val' contains control characters; refusing to start"
+		return 1
+	fi
+	if printf '%s' "$val" | grep -qF -e '"' -e "'" -e '`' -e '$' -e '#' -e '\'; then
+		uci_err "$opt '$val' contains quotes, '#' or shell metacharacters; refusing to start"
+		return 1
+	fi
+	case "$val" in
+		" "* | *" ")
+			uci_err "$opt '$val' has leading or trailing whitespace; refusing to start"
+			return 1
+			;;
+	esac
+	return 0
+}
+
+# validate_netdev <option-name> <value>
+#
+# interface / api_host are rendered as bare YAML scalars too, but their
+# grammars are narrower: a netdev name or a host/IP literal. Anything
+# outside letters, digits, and . _ : @ + - is refused (this also rules out
+# spaces and every structural or shell character).
+validate_netdev() {
+	local opt="$1" val="$2"
+
+	case "$val" in
+		*[!A-Za-z0-9._:@+-]*)
+			uci_err "$opt '$val' contains characters outside [A-Za-z0-9._:@+-]; refusing to start"
+			return 1
+			;;
+	esac
+	return 0
+}
+
 # service_enabled returns 0 when UCI says the service is enabled
 # (goshisen.main.enabled=1). start/reload must refuse otherwise: the
 # packaged default is disabled.
@@ -89,7 +137,7 @@ service_enabled() {
 }
 
 validate_uci() {
-	local queue_num scope log_level policy
+	local queue_num scope log_level policy iface host qmaxlen
 
 	config_get queue_num main queue_num
 	[ -n "$queue_num" ] || {
@@ -100,6 +148,14 @@ validate_uci() {
 		uci_err "queue_num $queue_num out of range 0-65534"
 		return 1
 	}
+
+	config_get qmaxlen main queue_maxlen
+	if [ -n "$qmaxlen" ]; then
+		[ "$qmaxlen" -ge 1 ] 2>/dev/null && [ "$qmaxlen" -le 65535 ] 2>/dev/null || {
+			uci_err "queue_maxlen $qmaxlen out of range 1-65535"
+			return 1
+		}
+	fi
 
 	config_get scope main hook_scope
 	case "$scope" in
@@ -120,11 +176,18 @@ validate_uci() {
 	esac
 
 	config_get policy main policy_file
+	validate_plain policy_file "$policy" || return 1
 	POLICY_PATH="$policy"
 	[ -n "$policy" ] && [ -f "$policy" ] || {
 		uci_err "policy_file '$policy' does not exist"
 		return 1
 	}
+
+	config_get iface main interface
+	validate_netdev interface "$iface" || return 1
+
+	config_get host main api_host
+	validate_netdev api_host "$host" || return 1
 
 	# Normalize both listener ports once, up front: a bad value must
 	# block the start instead of reaching the daemon's YAML.
