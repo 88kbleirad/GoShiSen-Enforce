@@ -18,6 +18,7 @@ package safefile
 import (
 	"fmt"
 	"io"
+	"os"
 )
 
 // MaxBytes bounds a single configuration/policy read. The schemas are
@@ -36,7 +37,20 @@ const MaxBytes = 16 << 20
 // mode is what counts, which is the documented behavior for the config
 // and policy paths.)
 func ReadBounded(path string) ([]byte, error) {
-	f, err := openNoBlock(path)
+	return readBounded(path, openNoBlock)
+}
+
+// ReadBoundedNoFollow is ReadBounded plus a refusal to follow a symlink at
+// the final path component (O_NOFOLLOW on unix). It is for files the
+// daemon owns inside a private directory — the policy store's active
+// pointer — where a link is not a supported configuration and following
+// one would let a planted link redirect the daemon's privileged read.
+func ReadBoundedNoFollow(path string) ([]byte, error) {
+	return readBounded(path, openNoFollow)
+}
+
+func readBounded(path string, opener func(string) (*os.File, error)) ([]byte, error) {
+	f, err := opener(path)
 	if err != nil {
 		return nil, err
 	}

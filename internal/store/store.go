@@ -152,8 +152,15 @@ func (s *Store) SetActive(version string) error {
 }
 
 // Active returns the active version ("", empty if none).
+//
+// active.json is a file the daemon owns inside its private store
+// directory, so the read refuses to follow a symlink (O_NOFOLLOW) and the
+// pointer's contents are validated: a link or a pointer naming an unsafe
+// version/file is an error, never a policy the daemon trusts. Callers
+// treat the error as "no active policy" and fall back to the configured
+// policy file (fail-closed).
 func (s *Store) Active() (string, error) {
-	data, err := safefile.ReadBounded(filepath.Join(s.dir, "active.json"))
+	data, err := safefile.ReadBoundedNoFollow(filepath.Join(s.dir, "active.json"))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
@@ -163,6 +170,15 @@ func (s *Store) Active() (string, error) {
 	var ptr ActivePointer
 	if err := json.Unmarshal(data, &ptr); err != nil {
 		return "", fmt.Errorf("store: parse active: %w", err)
+	}
+	if ptr.Version == "" {
+		return "", nil
+	}
+	if err := ValidateVersion(ptr.Version); err != nil {
+		return "", fmt.Errorf("store: active pointer: %w", err)
+	}
+	if want := filepath.Base(s.VersionPath(ptr.Version)); ptr.Filename != "" && ptr.Filename != want {
+		return "", fmt.Errorf("store: active pointer names %q but version %q maps to %q", ptr.Filename, ptr.Version, want)
 	}
 	return ptr.Version, nil
 }
