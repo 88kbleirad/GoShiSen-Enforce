@@ -66,18 +66,38 @@ lỗi lớn) nếu thiếu:
      -in goshisen-linux-amd64.tar.gz -sigfile goshisen-linux-amd64.tar.gz.sig
    ```
 
-   Lệnh phải in `Signature Verified Successfully`. Mỗi bản phát hành kèm chính
-   khóa đã ký nó dưới dạng asset `public_key.pem` — hãy tải từ bản phát hành bạn
-   đang cài, **không** lấy từ `main`, vì anchor có thể được xoay. So sánh vân tay
-   khóa một cách độc lập: `openssl pkey -pubin -in public_key.pem -outform DER |
-   sha256sum` phải bằng vân tay in trong release notes của bản đó:
+   Lệnh phải in `Signature Verified Successfully`, nhưng điều đó chỉ nói *một*
+   khóa nào đó đã ký tệp: `public_key.pem` đi kèm bản phát hành, nên phải kiểm
+   tra **danh tính** của khóa. Tải khóa từ đúng bản phát hành bạn đang cài,
+   **không** lấy từ `main` (anchor có thể được xoay), rồi so vân tay với cả hai
+   nơi mà pipeline công bố — mục `## Verification key` trong release notes (các
+   bản sau v0.2.9) và anchor được commit tại đúng tag bạn cài:
+
+   ```bash
+   # a) vân tay của khóa bạn vừa tải
+   openssl pkey -pubin -in public_key.pem -outform DER | sha256sum
+   # b) anchor được commit tại tag đó (lịch sử git, không phải asset phát hành)
+   git show <TAG>:keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
+   ```
+
+   Điều phép kiểm này chứng minh, và điều nó không chứng minh: khối trong release
+   notes được sinh từ chính `keys/goshisen-release.pub.pem` mà pipeline phát hành
+   dưới tên `public_key.pem`, còn (b) đọc đúng tệp đó từ lịch sử của tag — nên
+   hai giá trị khớp nhau **theo cách dựng**, không phải nhờ hai nguồn độc lập.
+   Phép kiểm bắt được bản tải bị thay, khóa cũ, hoặc archive phát hành dưới sai
+   khóa; nhưng nó **không** phải một trust root độc lập: kẻ ghi được vào
+   repository trước khi phát hành có thể đổi cả khóa, release notes và tag cùng
+   lúc. Ký tag (đã dự kiến, chưa bật) mới là thứ tạo ra trust root độc lập đó.
+
+   Cả hai phải bằng
    `e9b4bf1194ce90d2377720102748460404eacbc7aba9aa8ad48532cd63294fb9`
    (key ID `bdda690b97a4f49e`; SHA-256 của DER SubjectPublicKeyInfo) cho các bản
    phát hành sau v0.2.9, và
    `24215e016621925215dec0ad6ea14ac74253a4e97249a973e89d649a2217cca0`
-   (key ID `f955ede984245d64`, khóa tạo 2026-11-13) cho v0.2.1–v0.2.9 — anchor
-   cũ vẫn được commit tại
-   `keys/goshisen-release-2026-11-13.pub.pem`. Xem
+   (key ID `f955ede984245d64`, khóa tạo 2026-11-13) cho v0.2.1–v0.2.9 — tại các
+   tag đó, anchor được commit *chính là* khóa ấy, và `main` giữ nó dưới tên
+   `keys/goshisen-release-2026-11-13.pub.pem`; v0.2.9 trở về trước chưa có mục
+   notes, nên dùng (b) ở đó. Xem
    [`docs/release/release-key-rotation-2026-11-28.md`](../../../../docs/release/release-key-rotation-2026-11-28.md).
 
    Anchor đó **chỉ** là khóa phát hành CLI. Gói OpenWrt được ký bằng khóa khác —
