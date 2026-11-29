@@ -1,9 +1,18 @@
-# Proposal — v0.2.6 scope (after v0.2.5)
+# Proposal — v0.2.6 scope (after v0.2.5) — COMPLETED (historic)
 
-**Status: COMPLETED (v0.2.6 published 2026-11-19, S-005 fixed and
-post-publish verified).** Historic planning document; see
+**Status: COMPLETED — v0.2.6 published 2026-11-19, S-005 fixed and
+post-publish verified.** Historic planning document; see
 `docs/release/v0.2.6-notes.md` and the S-005 advisory for the outcome.
 Base: main at `9a303e1` (post-PR #76; the v0.2.5 tag is `79927ca`).
+
+This file **is the v0.2.6 scope proposal**; the generic
+`next-version-scope` filename predates the per-version naming
+(`proposal-v0.2.8-scope.md`). It is not the scope of any later release,
+and **no v0.2.10 scope document exists**. After this one, the next shipped
+scope file is `docs/release/proposal-v0.2.8-scope.md` (shipped); v0.2.9
+shipped without a separate scope file (`docs/release/v0.2.9-notes.md`),
+and open items live in `docs/release/next-backlog.md`. The section at the
+bottom of this file is the **also completed** v0.2.7 scope.
 
 ## v0.2.5 status (previous scope, completed 2026-11-17)
 
