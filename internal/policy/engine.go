@@ -198,7 +198,7 @@ func newTupleKey(p Packet) tupleKey {
 		k.hi = uint64(b16[0])<<56 | uint64(b16[1])<<48 | uint64(b16[2])<<40 | uint64(b16[3])<<32 |
 			uint64(b16[4])<<24 | uint64(b16[5])<<16 | uint64(b16[6])<<8 | uint64(b16[7])
 	}
-	k.ppm = uint64(p.Protocol)<<32 | uint64(sport)<<16 | uint64(dport)
+	k.ppm = uint64(p.Protocol)<<32 | uint64(sport)<<16 | uint64(dport) // #nosec G115 -- Proto enum + uint16 ports: packing is injective
 	return k
 }
 

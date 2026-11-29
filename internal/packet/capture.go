@@ -107,7 +107,7 @@ func attr(typ uint16, payload []byte) []byte {
 	pad := (4 - l%4) % 4
 	out := make([]byte, l+pad)
 	// Native endian (host order) for the attribute header.
-	binary.NativeEndian.PutUint16(out[0:], uint16(l+pad))
+	binary.NativeEndian.PutUint16(out[0:], uint16(l+pad)) // #nosec G115 -- nla_len <= 19: all four attr() call sites pass <=8-byte payloads
 	binary.NativeEndian.PutUint16(out[2:], typ)
 	copy(out[4:], payload)
 	return out
@@ -239,13 +239,13 @@ func Open(opts Options) (*Backend, error) {
 	}
 	c6, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
 	if err != nil {
-		c.Close()
+		c.Close() // #nosec G104 -- cleanup close after the v6 dial failed
 		return nil, fmt.Errorf("netlink dial (v6): %w", err)
 	}
 	b := &Backend{conn: c, conn6: c6, queue: uint16(opts.Queue), maxlen: opts.Maxlen}
 	if err := b.configure(); err != nil {
-		c.Close()
-		c6.Close()
+		c.Close()  // #nosec G104 -- cleanup close after configure failed
+		c6.Close() // #nosec G104 -- cleanup close after configure failed
 		return nil, err
 	}
 	return b, nil
@@ -405,12 +405,12 @@ func (b *Backend) Run(ctx context.Context) error {
 }
 
 func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) error {
-	c.SetDeadline(time.Time{}) // clear any lingering deadline
+	c.SetDeadline(time.Time{}) // #nosec G104 -- clearing a lingering deadline cannot fail meaningfully
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		c.SetDeadline(time.Now().Add(500 * time.Millisecond))
+		c.SetDeadline(time.Now().Add(500 * time.Millisecond)) // #nosec G104 -- a deadline failure surfaces as a Receive error
 		msgs, err := c.Receive()
 		if err != nil {
 			if ctx.Err() != nil {
@@ -499,7 +499,7 @@ func parseNFQueueAttrs(b []byte) nfqueueAttrs {
 			// nla_put_be32(..., htonl(ctinfo))). Reading only the first
 			// byte would always yield 0 for valid ctinfo values.
 			if len(p) >= 4 {
-				a.ctInfo = byte(binary.BigEndian.Uint32(p[0:4]))
+				a.ctInfo = byte(binary.BigEndian.Uint32(p[0:4])) // #nosec G115 -- NFQA_CT_INFO carries ctinfo in the low byte (see the comment above)
 				a.ctInfoPresent = true
 			}
 		case nfqaCT:
@@ -633,7 +633,7 @@ func (b *Backend) sendVerdict(family uint8, pktID uint32, verdict int) error {
 	buf = binary.BigEndian.AppendUint16(buf, queue)
 	buf = binary.NativeEndian.AppendUint16(buf, 12) // nla_len: 4+8
 	buf = binary.NativeEndian.AppendUint16(buf, nfqaVerdictHdr)
-	buf = binary.BigEndian.AppendUint32(buf, uint32(verdict))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(verdict)) // #nosec G115 -- verdict is an nfqnl enum constant
 	buf = binary.BigEndian.AppendUint32(buf, pktID)
 	m := netlink.Message{
 		Header: netlink.Header{

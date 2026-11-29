@@ -113,7 +113,7 @@ func listenTCPEchoReport(port int) {
 // connectTCPEchoReport connects, reads the "from" greeting, prints it,
 // and exits 0.
 func connectTCPEchoReport(host string, port int) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("connect tcp-echo-report %s:%d: %v", host, port, err)
 	}
@@ -134,7 +134,7 @@ func connectTCPEchoReport(host string, port int) {
 // talkHold connects to the target, exchanges one byte, then stays
 // connected for hold seconds (keeps the conntrack entry alive).
 func talkHold(host string, port, hold int) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("dial hold: %v", err)
 	}
@@ -175,16 +175,16 @@ func listenUDP(port int) {
 }
 
 func connectTCP(host string, port int) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("connect tcp %s:%d: %v", host, port, err)
 	}
-	conn.Close()
+	conn.Close() // #nosec G104 -- lab probe close on a success path; not a product call
 	fmt.Println("CONNECTED")
 }
 
 func connectTCPEcho(host string, port int) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second)
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("connect tcp-echo %s:%d: %v", host, port, err)
 	}
@@ -203,7 +203,7 @@ func connectTCPEcho(host string, port int) {
 
 // connectUDP sends one datagram and waits for an echo.
 func connectUDP(host string, port int) {
-	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second)
+	conn, err := net.DialTimeout("udp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("dial udp: %v", err)
 	}
@@ -223,7 +223,7 @@ func connectUDP(host string, port int) {
 // replies, as fast as the kernel accepts them. It is used to overflow
 // the NFQUEUE queue: the kernel drops what the daemon cannot absorb.
 func floodUDP(host string, port, count int) {
-	conn, err := net.Dial("udp", net.JoinHostPort(host, strconv.Itoa(port)))
+	conn, err := net.Dial("udp", net.JoinHostPort(host, strconv.Itoa(port))) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("dial udp flood: %v", err)
 	}
@@ -245,7 +245,7 @@ func floodUDP(host string, port, count int) {
 func httpGet(host string, port int, path string) {
 	url := fmt.Sprintf("http://%s:%d%s", host, port, path)
 	client := &http.Client{Timeout: 2 * time.Second}
-	resp, err := client.Get(url)
+	resp, err := client.Get(url) // #nosec G704 -- lab probe calls an operator-supplied host:port
 	if err != nil {
 		die("http get %s: %v", url, err)
 	}
