@@ -183,12 +183,17 @@ func (s *Store) Active() (string, error) {
 	return ptr.Version, nil
 }
 
-// ReadPolicy returns a stored policy's raw bytes.
+// ReadPolicy returns a stored policy's raw bytes. Like Active, it refuses
+// to follow a symlink at the final path component: the store is the
+// daemon's own directory, a version file is written by WritePolicy, and a
+// planted link there would redirect the read (a symlinked *parent* — e.g.
+// /var -> /tmp on OpenWrt — is fine, because only the final component is
+// checked).
 func (s *Store) ReadPolicy(version string) ([]byte, error) {
 	if err := ValidateVersion(version); err != nil {
 		return nil, err
 	}
-	data, err := safefile.ReadBounded(s.VersionPath(version))
+	data, err := safefile.ReadBoundedNoFollow(s.VersionPath(version))
 	if err != nil {
 		return nil, fmt.Errorf("store: read policy %q: %w", version, err)
 	}
