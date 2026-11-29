@@ -287,7 +287,16 @@ func checkKnownKeys(t reflect.Type, node *yaml.Node, prefix string) error {
 	for i := 0; i+1 < len(node.Content); i += 2 {
 		key, val := node.Content[i], node.Content[i+1]
 		if key.Kind != yaml.ScalarNode {
-			return fmt.Errorf("config file: setting name must be a scalar, got %s", key.ShortTag())
+			return fmt.Errorf("config file: setting name must be a scalar, got %s (line %d)", key.ShortTag(), key.Line)
+		}
+		if key.Value == "<<" {
+			// yaml.v3 merge key: never a setting, but the mappings it
+			// brings in are still validated at this level, exactly as
+			// the library does.
+			if err := checkMergedKeys(t, val, prefix); err != nil {
+				return err
+			}
+			continue
 		}
 		fieldType, ok := known[key.Value]
 		if !ok {
@@ -295,7 +304,7 @@ func checkKnownKeys(t reflect.Type, node *yaml.Node, prefix string) error {
 			if prefix != "" {
 				name = prefix + "." + name
 			}
-			return fmt.Errorf("config file: unknown setting %q", name)
+			return fmt.Errorf("config file: unknown setting %q (line %d)", name, key.Line)
 		}
 		child := key.Value
 		if prefix != "" {
@@ -318,6 +327,32 @@ func checkKnownKeys(t reflect.Type, node *yaml.Node, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// checkMergedKeys validates the mappings a `<<` merge key contributes to
+// the current level: a mapping, an alias to one, or a sequence of either
+// (yaml.v3 accepts all three, and still rejects an unknown key inside
+// them). Anything else — a scalar or sequence of scalars — is an error, as
+// in the library.
+func checkMergedKeys(t reflect.Type, node *yaml.Node, prefix string) error {
+	switch node.Kind {
+	case yaml.MappingNode:
+		return checkKnownKeys(t, node, prefix)
+	case yaml.AliasNode:
+		if node.Alias == nil {
+			return fmt.Errorf("config file: merge key \"<<\" at line %d has no target", node.Line)
+		}
+		return checkKnownKeys(t, node.Alias, prefix)
+	case yaml.SequenceNode:
+		for _, item := range node.Content {
+			if err := checkMergedKeys(t, item, prefix); err != nil {
+				return err
+			}
+		}
+		return nil
+	default:
+		return fmt.Errorf("config file: merge key \"<<\" at line %d must be a mapping, an alias to one, or a sequence of them, got %s", node.Line, node.ShortTag())
+	}
 }
 
 // Load merges the four configuration layers. configFile may be empty to
