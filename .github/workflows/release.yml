@@ -342,3 +342,31 @@ jobs:
               dist/provenance-index.txt.sig \
               dist/public_key.pem
           fi
+
+      - name: Name the CLI signing key in the release body (fingerprint + key ID)
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A user must be able to check the *identity* of public_key.pem, not
+          # only that the .sig files verify against it, so the body prints the
+          # key's fingerprint and key ID. The wording lives in
+          # scripts/release-notes-verification-key.sh, which
+          # scripts/release-run.sh step 10 reuses when the maintainer replaces
+          # the body with docs/release/<tag>-notes.md. Idempotent: a re-run
+          # leaves a body that already carries the fingerprint untouched.
+          tag="$RELEASE_TAG"
+          fp="$(openssl pkey -pubin -in dist/public_key.pem -outform DER | sha256sum | cut -d' ' -f1)"
+          [ -n "$fp" ] || { echo "FAIL: cannot compute the CLI key fingerprint" >&2; exit 1; }
+          body="$(gh release view "$tag" --json body --jq .body)"
+          if grep -qF "$fp" <<<"$body"; then
+            echo "OK: release body already names the CLI key fingerprint $fp"
+            exit 0
+          fi
+          notes="$RUNNER_TEMP/notes-with-verification-key.md"
+          {
+            printf '%s\n\n' "$body"
+            bash scripts/release-notes-verification-key.sh dist/public_key.pem
+          } > "$notes"
+          gh release edit "$tag" --notes-file "$notes"
+          echo "OK: release body now names the CLI key fingerprint $fp"

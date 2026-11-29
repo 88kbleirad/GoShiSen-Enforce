@@ -66,19 +66,29 @@ if missing:
      -in goshisen-linux-amd64.tar.gz -sigfile goshisen-linux-amd64.tar.gz.sig
    ```
 
-   The command must print `Signature Verified Successfully`. Every release ships
-   the key it was signed with as the `public_key.pem` asset — fetch it from the
-   release you are installing, not from `main`, because the anchor rotates.
-   Compare its fingerprint independently: `openssl pkey -pubin -in
-   public_key.pem -outform DER | sha256sum` must equal the fingerprint printed
-   in that release's notes:
+   The command must print `Signature Verified Successfully`, but that only says
+   *a* key signed the file: `public_key.pem` ships with the release, so check
+   its **identity** too. Fetch the key from the release you are installing, not
+   from `main` (the anchor rotates), and compare its fingerprint against two
+   independent sources — the release notes' `## Verification key` section
+   (releases after v0.2.9) and the anchor committed at the tag you install:
+
+   ```bash
+   # a) fingerprint of the key you downloaded
+   openssl pkey -pubin -in public_key.pem -outform DER | sha256sum
+   # b) the anchor committed at that tag (git history, not the release asset)
+   git show <TAG>:keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
+   ```
+
+   Both must equal
    `e9b4bf1194ce90d2377720102748460404eacbc7aba9aa8ad48532cd63294fb9`
    (key ID `bdda690b97a4f49e`; SHA-256 of the DER SubjectPublicKeyInfo) for
    releases after v0.2.9, and the pre-rotation
    `24215e016621925215dec0ad6ea14ac74253a4e97249a973e89d649a2217cca0`
-   (key ID `f955ede984245d64`, key created 2026-11-13) for v0.2.1–v0.2.9 —
-   that older anchor stays committed as
-   `keys/goshisen-release-2026-11-13.pub.pem`. See
+   (key ID `f955ede984245d64`, key created 2026-11-13) for v0.2.1–v0.2.9 — at
+   those tags the committed anchor *is* that key, and `main` keeps it archived
+   as `keys/goshisen-release-2026-11-13.pub.pem`. v0.2.9 and earlier predate
+   the notes section, so use (b) there. See
    [`release-key-rotation-2026-11-28.md`](release/release-key-rotation-2026-11-28.md).
 
    That anchor is the **CLI release** key only. OpenWrt packages are signed with
