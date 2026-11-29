@@ -246,10 +246,10 @@ queue_maxlen: 64
 
 func TestValidateQueueMaxlen(t *testing.T) {
 	const maxUint32 = 1<<32 - 1
-	// The config cap (1..65535) sits far below the kernel's __u32, so every
-	// value that could wrap the uint32 conversion in packet.configure is
-	// rejected here first; packet.normalizeOptions bounds the direct-API path
-	// separately (TestNormalizeOptions in internal/packet).
+	// Two bounds run here: the defence-in-depth kernel-limit check (the __u32
+	// NFQA_CFG_QUEUE_MAXLEN carries, repeated in packet.normalizeOptions for
+	// direct API callers) and the 1..65535 config cap. Values past the __u32
+	// trip the kernel-limit check first, so its message stays observable.
 	for _, bad := range []int{0, -1, 65536, maxUint32, maxUint32 + 1} {
 		o := &Options{File: File{PolicyFile: "/etc/goshisen/policy.yaml", PolicyDir: "x", QueueMaxlen: bad}}
 		if err := o.validate(); err == nil || !strings.Contains(err.Error(), "queue_maxlen") {
@@ -261,6 +261,10 @@ func TestValidateQueueMaxlen(t *testing.T) {
 		if err := o.validate(); err != nil && strings.Contains(err.Error(), "queue_maxlen") {
 			t.Errorf("validate queue_maxlen=%d: unexpected queue_maxlen error %v", good, err)
 		}
+	}
+	o := &Options{File: File{PolicyFile: "/etc/goshisen/policy.yaml", PolicyDir: "x", QueueMaxlen: maxUint32 + 1}}
+	if err := o.validate(); err == nil || !strings.Contains(err.Error(), "exceeds the kernel limit") {
+		t.Errorf("validate queue_maxlen=%d: err=%v, want the kernel-limit error", maxUint32+1, err)
 	}
 }
 

@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"net/netip"
 	"os"
@@ -617,6 +618,14 @@ func (o *Options) validate() error {
 	}
 	if o.PolicyDir == "" {
 		errs = append(errs, fmt.Errorf("policy_dir is empty (set it with %sPOLICY_DIR, or in the config file)", EnvPrefix))
+	}
+	// Defence in depth in front of the __u32 the kernel reads for
+	// NFQA_CFG_QUEUE_MAXLEN: a larger value would wrap in the conversion in
+	// packet.normalizeOptions, which enforces the same bound for direct API
+	// callers. Unreachable while the 1..65535 cap below stands, so it is
+	// checked first - both bounds stay observably distinct in errors.
+	if int64(o.QueueMaxlen) > math.MaxUint32 {
+		errs = append(errs, fmt.Errorf("queue_maxlen %d exceeds the kernel limit %d", o.QueueMaxlen, math.MaxUint32))
 	}
 	if o.QueueMaxlen < 1 || o.QueueMaxlen > 65535 {
 		errs = append(errs, fmt.Errorf("queue_maxlen %d out of range 1..65535", o.QueueMaxlen))
