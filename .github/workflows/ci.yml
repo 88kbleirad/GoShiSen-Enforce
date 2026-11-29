@@ -397,6 +397,10 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # The runner's sha reaches the sign/verify commands through env, never by
+    # interpolation into a run body (rule no-github-context-in-run).
+    env:
+      SHA_IN: ${{ github.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -422,11 +426,11 @@ jobs:
           openssl pkey -in "$RUNNER_TEMP/k.pem" -pubout -out "$RUNNER_TEMP/k.pub.pem"
           bash scripts/sign-artifacts.sh \
             --dist dist --key "$RUNNER_TEMP/k.pem" --public-key "$RUNNER_TEMP/k.pub.pem" \
-            --commit "${{ github.sha }}" --tag 0.2.1-sigtest \
+            --commit "$SHA_IN" --tag 0.2.1-sigtest \
             --builder ci --toolchain "1.25" --sign
           bash scripts/verify-signatures.sh \
             --dist dist --public-key "$RUNNER_TEMP/k.pub.pem" \
-            --commit "${{ github.sha }}" --require-sign
+            --commit "$SHA_IN" --require-sign
       - name: Tamper must fail (fail-closed proof)
         run: |
           set +e
@@ -435,7 +439,7 @@ jobs:
           echo tampered >> /tmp/dist2/goshisen-linux-amd64.tar.gz
           bash scripts/verify-signatures.sh --dist /tmp/dist2 \
             --public-key "$RUNNER_TEMP/k.pub.pem" \
-            --commit "${{ github.sha }}" --require-sign \
+            --commit "$SHA_IN" --require-sign \
             > /tmp/verify-tamper.log 2>&1
           rc=$?
           set -e

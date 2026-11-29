@@ -1,0 +1,22 @@
+# Negative fixture for rule no-github-context-in-run applied through --scan:
+# a ref-derived context interpolated straight into a `run:` body. A git ref
+# may contain `"` and `;`, and the runner substitutes the value before the
+# shell parses the body, so it can break out of the quoting — the S-003 class
+# the release workflow already bans. The rule is reached via --scan (it also
+# runs on the release workflow itself).
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    environment: signing
+    permissions:
+      contents: write
+    steps:
+      - name: Ref interpolated into the shell (bad)
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ github.ref }}" in
+            refs/heads/main) echo ok ;;
+          esac

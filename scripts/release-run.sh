@@ -275,10 +275,10 @@ cmds_5() {
   cat <<EOF
 scripts/build-apk-release.sh --commit $PIN \\
   --label A --canonical-name \\
-  --go-root $GO_ROOT --out $OUT --work $OUT/work-A
+  --go-root $GO_ROOT --out $OUT --work $OUT/work-A && \\
 scripts/build-apk-release.sh --commit $PIN \\
   --label B \\
-  --go-root $GO_ROOT --out $OUT --work $OUT/work-B
+  --go-root $GO_ROOT --out $OUT --work $OUT/work-B && \\
 scripts/check-apk-build-manifest.sh \\
   --manifest $OUT/build-manifest-A.json --compare $OUT/build-manifest-B.json
 EOF
@@ -306,7 +306,7 @@ cmds_6() {
   cat <<EOF
 APK_TOOL=apk scripts/check-apk-build-manifest.sh \\
   --manifest $OUT/build-manifest-A.json --compare $OUT/build-manifest-B.json \\
-  --apk $OUT/goshisen-$VER-r1.apk --payload $OUT/daemon-A.bin
+  --apk $OUT/goshisen-$VER-r1.apk --payload $OUT/daemon-A.bin && \\
 GATE_S005_CHECKS=1 scripts/release-pin-gate.sh \\
   --apk $OUT/goshisen-$VER-r1.apk --tag $TAG \\
   --payload $OUT/daemon-A.bin --manifest $OUT/build-manifest-A.json
@@ -416,11 +416,13 @@ cmds_10() {
 #   install -m 0644 goshisen-apk.pub.pem /etc/apk/keys/
 #   apk add --no-network ./goshisen-$VER-r1.apk      # signature verified
 #   upgrade over the previous release; probes must never pass while stopping
-gh release upload $TAG $SIGNED_APK --clobber
 # Replacing the body would drop the release workflow's "Verification key"
 # block, which prints the CLI key fingerprint + key ID a user can check;
-# re-append it with the same generator the workflow uses.
-{ cat docs/release/$TAG-notes.md; printf '\n'; bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md
+# re-append it with the same generator the workflow uses. Chained with &&:
+# a missing docs/release/$TAG-notes.md must abort BEFORE the release edit,
+# never publish a body that lost the notes.
+gh release upload $TAG $SIGNED_APK --clobber && \\
+{ cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
 gh release edit $TAG --notes-file /tmp/$TAG-notes.md
 EOF
 }
