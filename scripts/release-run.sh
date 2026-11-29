@@ -417,13 +417,18 @@ cmds_10() {
 #   apk add --no-network ./goshisen-$VER-r1.apk      # signature verified
 #   upgrade over the previous release; probes must never pass while stopping
 gh release upload $TAG $SIGNED_APK --clobber
-gh release edit $TAG --notes-file docs/release/$TAG-notes.md
+# Replacing the body would drop the release workflow's "Verification key"
+# block, which prints the CLI key fingerprint + key ID a user can check;
+# re-append it with the same generator the workflow uses.
+{ cat docs/release/$TAG-notes.md; printf '\n'; bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md
+gh release edit $TAG --notes-file /tmp/$TAG-notes.md
 EOF
 }
 expect_10() {
   cat <<'EOF'
 apk verify --keys-dir /etc/apk/keys -> OK
 published draft carries the signed goshisen-<ver>-r1.apk and the notes
+the published body prints the CLI signing key fingerprint + key ID (## Verification key)
 EOF
 }
 note_10() {
