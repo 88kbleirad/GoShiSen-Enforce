@@ -1,0 +1,49 @@
+# Positive fixture for rule no-inputs-context-in-run (S-003 class:
+# dispatcher-controlled script injection). Dispatch inputs reach the shell
+# only through `env:`, and are validated before use — the shape apk-sign.yml
+# must keep, because its `sign` job holds the APK signing key.
+name: apk-sign-fixture
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "test | production"
+        default: production
+      release_tag:
+        description: "draft release tag"
+        default: ""
+      expected_sha256:
+        description: "expected apk sha256"
+        default: ""
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    environment: signing
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate dispatch inputs (fail-closed, before any input is used)
+        shell: bash
+        env:
+          MODE_IN: ${{ inputs.mode }}
+          RELEASE_TAG_IN: ${{ inputs.release_tag }}
+          EXPECTED_SHA256_IN: ${{ inputs.expected_sha256 }}
+        run: |
+          set -euo pipefail
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+          case "$MODE_IN" in
+            test|production) ;;
+            *) fail "input 'mode' must be 'test' or 'production', got '$MODE_IN'" ;;
+          esac
+          if [ -n "$RELEASE_TAG_IN" ]; then
+            bash scripts/validate-release-tag.sh "$RELEASE_TAG_IN" >/dev/null \
+              || fail "input 'release_tag' '$RELEASE_TAG_IN' is not ^v[0-9]+\.[0-9]+\.[0-9]+$"
+          fi
+          if [ -n "$EXPECTED_SHA256_IN" ]; then
+            [[ "$EXPECTED_SHA256_IN" =~ ^[0-9a-f]{64}$ ]] \
+              || fail "input 'expected_sha256' must be 64 lowercase hex chars"
+          fi
+          echo "OK: dispatch inputs validated (mode=$MODE_IN)"

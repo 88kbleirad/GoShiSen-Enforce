@@ -29,6 +29,12 @@ tests/ci/release-workflow-guard-test.sh):
                            `contents: read`.
   no-github-context-in-run no `run:` body interpolates `${{ github.* }}`
                            (S-003 class: ref-name script injection).
+  no-inputs-context-in-run no `run:` body interpolates `${{ inputs.* }}` or
+                           `${{ github.event.inputs.* }}` (S-003 class:
+                           dispatcher-controlled script injection). Applied
+                           to the release workflow and, through --scan, to
+                           every other workflow — notably apk-sign.yml,
+                           whose `sign` job holds the APK signing key.
   dry-run-signs-with-key   the dry-run path signs with the real key via
                            scripts/release-sign.sh under the environment.
   dry-run-no-writes        dry-run steps never run `gh release`, `git
@@ -57,6 +63,7 @@ ENVIRONMENT = "signing"
 SIGN_JOB = "sign"
 RELEASE_WRITE_RE = re.compile(r"\bgh\s+release\b")
 GITHUB_CTX_RE = re.compile(r"\$\{\{\s*github\.")
+INPUTS_CTX_RE = re.compile(r"\$\{\{\s*(?:github\.event\.)?inputs\.")
 MAIN_GUARD_RE = re.compile(r"refs/heads/main")
 
 violations: list[str] = []
@@ -207,6 +214,23 @@ def rule_no_github_context_in_run(wf: dict) -> None:
                 add("no-github-context-in-run", f"{name}.steps[{idx}] `run:` interpolates {m.group(0)}... (S-003); pass it via env")
 
 
+def rule_no_inputs_context_in_run(wf: dict, label: str | None = None) -> None:
+    """S-003: no `run:` body may interpolate a dispatcher-controlled input.
+
+    `${{ inputs.* }}` (and the legacy `${{ github.event.inputs.* }}`) is
+    substituted by the runner BEFORE the shell parses the body, so a value
+    containing `"; cmd; "` executes inside the step — which is exactly the
+    step that holds the signing key in apk-sign.yml. Applied to the release
+    workflow and to every --scan file (message prefixed with the path).
+    """
+    where = f"{label}: " if label else ""
+    for name, job in jobs_of(wf).items():
+        for idx, step in enumerate(steps_of(job)):
+            m = INPUTS_CTX_RE.search(run_body(step))
+            if m:
+                add("no-inputs-context-in-run", f"{where}{name}.steps[{idx}] `run:` interpolates {m.group(0)}... (S-003); pass it via env")
+
+
 def rule_dry_run_signs_with_key(wf: dict) -> None:
     jobs = jobs_of(wf)
     sign = jobs.get(SIGN_JOB)
@@ -304,11 +328,13 @@ def main() -> int:
     rule_secret_not_in_shell(wf)
     rule_build_readonly(wf)
     rule_no_github_context_in_run(wf)
+    rule_no_inputs_context_in_run(wf)
     rule_dry_run_signs_with_key(wf)
     rule_dry_run_no_writes(wf)
     rule_release_step_guarded(wf)
     rule_dry_run_main_only(wf)
     for other_path, other in others:
+        rule_no_inputs_context_in_run(other, other_path)
         for name, job in jobs_of(other).items():
             for idx, step in enumerate(steps_of(job)):
                 if SECRET_NAME in run_body(step):

@@ -59,6 +59,18 @@ expect_fail bad-dryrun-no-sign.yml         "dry-run-signs-with-key"
 expect_fail bad-dryrun-upload.yml          "dry-run-no-writes"
 expect_fail bad-release-unprotected.yml    "release-step-guarded"
 expect_fail bad-dryrun-noguard.yml         "dry-run-main-only"
+expect_fail bad-inputs-interp.yml          "no-inputs-context-in-run"
+expect_fail bad-inputs-interp.yml          "interpolates \${{ inputs."
+
+# structural: the inputs rule must also fire through --scan (this is how the
+# real apk-sign.yml is covered) and must accept inputs routed via env.
+python3 "$CHECK" --release "$REAL" --scan "$REAL" --scan "$FIX/good-inputs-env.yml" >/dev/null \
+  || fail "good-inputs-env.yml (inputs via env) was REJECTED by the --scan path"
+out="$(python3 "$CHECK" --release "$REAL" --scan "$FIX/bad-inputs-interp.yml" 2>&1 || true)"
+case "$out" in
+  *"no-inputs-context-in-run"*"bad-inputs-interp.yml"*"interpolates \${{ inputs."*) ;;
+  *) fail "--scan did not reject \${{ inputs. }} in a run body: $out" ;;
+esac
 
 # structural: the CLI key must not appear in ANY other workflow without the
 # environment, even when release.yml itself is clean (repo-wide rule).
