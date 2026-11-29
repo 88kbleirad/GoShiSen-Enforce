@@ -250,6 +250,27 @@ func (d *Daemon) Logger() *slog.Logger { return d.log }
 // and NFQUEUE bound). The API's /readyz handler reads this.
 func (d *Daemon) Ready() bool { return d.ready.Load() }
 
+// apiOptions maps the resolved configuration onto the REST API options.
+// It is a method, not an inline literal, so the config -> server wiring
+// (the D1 read-auth opt-ins in particular) is covered end to end: the
+// per-package fixtures each build their own options and stayed green when
+// either opt-in was dropped here.
+func (d *Daemon) apiOptions() api.Options {
+	return api.Options{
+		Host:                 d.opts.APIHost,
+		Port:                 d.opts.APIPort,
+		Token:                d.opts.APIToken,
+		Store:                d.store,
+		King:                 d.king,
+		Metrics:              d.metrics,
+		Log:                  d.log,
+		Ready:                d.Ready,
+		Mu:                   &d.reloadMu,
+		RequireTokenForReads: d.opts.RequireTokenForReads,
+		MetricsTokenRequired: d.opts.MetricsTokenRequired,
+	}
+}
+
 // Run starts the daemon and blocks until a termination signal arrives or
 // ctx is cancelled. In Phase 3 it installs the nftables hook, binds
 // NFQUEUE, and hands every queued packet to the policy engine. Any
@@ -298,20 +319,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	apiCtx, apiCancel := context.WithCancel(ctx)
 	defer apiCancel()
 	if d.opts.APIPort != 0 {
-		srv, err := api.New(api.Options{
-			Host:    d.opts.APIHost,
-			Port:    d.opts.APIPort,
-			Token:   d.opts.APIToken,
-			Store:   d.store,
-			King:    d.king,
-			Metrics: d.metrics,
-			Log:     d.log,
-			Ready:   d.Ready,
-			Mu:      &d.reloadMu,
-
-			RequireTokenForReads: d.opts.RequireTokenForReads,
-			MetricsTokenRequired: d.opts.MetricsTokenRequired,
-		})
+		srv, err := api.New(d.apiOptions())
 		if err != nil {
 			return fmt.Errorf("api: %w", err)
 		}

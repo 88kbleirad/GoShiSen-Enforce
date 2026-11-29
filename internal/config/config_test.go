@@ -149,10 +149,52 @@ func TestLoadInvalidEnvValueErrors(t *testing.T) {
 	}
 }
 
+// TestLoadRejectsUnknownFileFields pins the strict decoding of the config
+// file at every level. The fixture must carry a readable policy_file,
+// otherwise Load fails on that unrelated field and the assertion below
+// would hold even with the strictness removed.
 func TestLoadRejectsUnknownFileFields(t *testing.T) {
-	p := writeTemp(t, "goshisen.yaml", "interface: eth0\nprocol: tcp\n")
-	if _, err := Load(p, envStub(nil), Overrides{}); err == nil {
-		t.Fatal("Load succeeded, want error for unknown field")
+	pol := writeTemp(t, "policy.yaml", "version: 1\ndefault_action: DROP\nrules: []\n")
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"top level", "policy_file: " + pol + "\nprocol: tcp\n"},
+		{"nested section", "policy_file: " + pol + "\nnat:\n  enabld: true\n"},
+		{"nested sub-section", "policy_file: " + pol + "\nnat:\n  masquerade:\n    out_ifac: eth0\n"},
+		{"list element", "policy_file: " + pol + "\nnat:\n  dnat:\n    - name: a\n      protocoll: tcp\n"},
+		{"typo'd opt-in", "policy_file: " + pol + "\napi_token: t\nrequire_token_for_raeds: true\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := writeTemp(t, "goshisen.yaml", c.body)
+			_, err := Load(p, envStub(nil), Overrides{})
+			if err == nil {
+				t.Fatal("Load succeeded, want error for unknown field")
+			}
+			if !strings.Contains(err.Error(), "unknown setting") {
+				t.Errorf("error %q does not name the unknown setting", err)
+			}
+		})
+	}
+
+	// The same settings spelled correctly, nested included, must load.
+	valid := writeTemp(t, "goshisen.yaml",
+		"policy_file: "+pol+"\n"+
+			"nat:\n"+
+			"  enabled: true\n"+
+			"  masquerade:\n"+
+			"    enabled: true\n"+
+			"    out_iface: eth0\n"+
+			"  dnat:\n"+
+			"    - name: a\n"+
+			"      protocol: tcp\n"+
+			"      pub_ip: 1.2.3.4\n"+
+			"      pub_port: 80\n"+
+			"      target_ip: 10.0.0.1\n"+
+			"      target_port: 8080\n")
+	if _, err := Load(valid, envStub(nil), Overrides{}); err != nil {
+		t.Fatalf("Load(fully populated config): %v", err)
 	}
 }
 
