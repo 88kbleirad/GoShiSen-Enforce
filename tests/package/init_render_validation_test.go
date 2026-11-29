@@ -42,7 +42,6 @@ func TestInitRejectsUnsafeRenderValues(t *testing.T) {
 		{"backtick", "api_host", "`reboot`", "api_host"},
 		{"space", "interface", "br lan", "interface"},
 		{"queue_maxlen not numeric", "queue_maxlen", "abc", "queue_maxlen"},
-		{"queue_maxlen zero", "queue_maxlen", "0", "queue_maxlen"},
 		{"queue_maxlen too large", "queue_maxlen", "65536", "queue_maxlen"},
 	}
 	for _, c := range cases {
@@ -103,5 +102,71 @@ func TestInitRendersValidValuesUnchanged(t *testing.T) {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("rendered config missing %q:\n%s", want, rendered)
 		}
+	}
+}
+
+// TestInitRendersLegitimateValues pins the values the validators must never
+// reject: Linux/OpenWrt netdev names, the host literals the daemon treats
+// as loopback, realistic policy paths, and the queue_maxlen bounds. A
+// rejection here is a startup regression for a working config.
+func TestInitRendersLegitimateValues(t *testing.T) {
+	interfaces := []string{
+		"eth0", "eth0.10", "eth0.4094", "br-lan", "br-lan.5", "wlan0",
+		"wlan0-1", "wlan1-2", "phy0-ap0", "pppoe-wan", "eth0:1", "lo", "tun0", "wg0", "veth0@if3",
+	}
+	for _, iface := range interfaces {
+		uci := uciBase()
+		uci["interface"] = iface
+		if _, stderr, rc := renderPorts(t, uci); rc != 0 {
+			t.Errorf("interface %q rejected: %s", iface, stderr)
+		}
+	}
+	for _, host := range []string{"127.0.0.1", "::1", "localhost", "192.168.1.1"} {
+		uci := uciBase()
+		uci["api_host"] = host
+		if _, stderr, rc := renderPorts(t, uci); rc != 0 {
+			t.Errorf("api_host %q rejected: %s", host, stderr)
+		}
+	}
+	for _, q := range []string{"0", "1", "1024", "65535"} {
+		uci := uciBase()
+		uci["queue_maxlen"] = q
+		if _, stderr, rc := renderPorts(t, uci); rc != 0 {
+			t.Errorf("queue_maxlen %q rejected: %s", q, stderr)
+		}
+	}
+
+	// Policy paths: characters real paths carry (- _ . digits, spaces,
+	// parentheses, a leading ~). The file must exist for validate_uci, so
+	// each case is a real temp file.
+	dir := t.TempDir()
+	shapes := []string{
+		"policy.yaml", "policy-v1_2.yaml", "policy.2024.01.yaml",
+		"policy with space.yaml", "policy(1).yaml",
+	}
+	for _, name := range shapes {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("version: 1\ndefault_action: DROP\nrules: []\n"), 0o644); err != nil {
+			t.Fatalf("%q: %v", name, err)
+		}
+		if _, stderr, rc := renderConfig(t, uciBase(), p); rc != 0 {
+			t.Errorf("policy_file %q rejected: %s", p, stderr)
+		}
+	}
+}
+
+// TestInitQueueMaxlenZeroKeepsWorking pins the one value the first cut of
+// the validator rejected but the daemon accepts: 0 means "use the default
+// 1024" (internal/config/config.go: `if f.QueueMaxlen != 0`), so it must
+// keep rendering and the daemon keeps starting.
+func TestInitQueueMaxlenZeroKeepsWorking(t *testing.T) {
+	uci := uciBase()
+	uci["queue_maxlen"] = "0"
+	rendered, stderr, rc := renderPorts(t, uci)
+	if rc != 0 {
+		t.Fatalf("queue_maxlen 0 rejected: %s", stderr)
+	}
+	if !strings.Contains(rendered, "queue_maxlen: 0\n") {
+		t.Errorf("rendered config does not carry queue_maxlen: 0:\n%s", rendered)
 	}
 }

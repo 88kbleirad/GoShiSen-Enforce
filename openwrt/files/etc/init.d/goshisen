@@ -151,8 +151,11 @@ validate_uci() {
 
 	config_get qmaxlen main queue_maxlen
 	if [ -n "$qmaxlen" ]; then
-		[ "$qmaxlen" -ge 1 ] 2>/dev/null && [ "$qmaxlen" -le 65535 ] 2>/dev/null || {
-			uci_err "queue_maxlen $qmaxlen out of range 1-65535"
+		# 0 is not a queue length but the daemon's "use the default"
+		# value (internal/config/config.go: QueueMaxlen 0 keeps 1024),
+		# so a config carrying it keeps working exactly as before.
+		[ "$qmaxlen" -ge 0 ] 2>/dev/null && [ "$qmaxlen" -le 65535 ] 2>/dev/null || {
+			uci_err "queue_maxlen $qmaxlen out of range 0-65535"
 			return 1
 		}
 	fi
