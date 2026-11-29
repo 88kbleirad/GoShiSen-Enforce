@@ -69,9 +69,10 @@ if missing:
    The command must print `Signature Verified Successfully`, but that only says
    *a* key signed the file: `public_key.pem` ships with the release, so check
    its **identity** too. Fetch the key from the release you are installing, not
-   from `main` (the anchor rotates), and compare its fingerprint against two
-   independent sources — the release notes' `## Verification key` section
-   (releases after v0.2.9) and the anchor committed at the tag you install:
+   from `main` (the anchor rotates), and compare its fingerprint against both
+   places the pipeline publishes it — the release notes' `## Verification key`
+   section (releases after v0.2.9) and the anchor committed at the tag you
+   install:
 
    ```bash
    # a) fingerprint of the key you downloaded
@@ -79,6 +80,16 @@ if missing:
    # b) the anchor committed at that tag (git history, not the release asset)
    git show <TAG>:keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
    ```
+
+   What this proves, and what it does not: the notes block is generated from the
+   same `keys/goshisen-release.pub.pem` that the release pipeline ships as
+   `public_key.pem`, and (b) reads that same file from the tag's history, so the
+   two values agree **by construction**. The check catches a substituted
+   download, a stale key, or an archive published under the wrong key — but it
+   is not an independent trust root: an attacker who can write to the repository
+   before the release could change the key, the notes and the tag together. Tag
+   signing (planned, not enabled yet) is what would provide that independent
+   root.
 
    Both must equal
    `e9b4bf1194ce90d2377720102748460404eacbc7aba9aa8ad48532cd63294fb9`
