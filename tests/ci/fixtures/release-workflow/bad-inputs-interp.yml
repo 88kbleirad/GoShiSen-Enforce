@@ -1,0 +1,26 @@
+# Negative fixture for rule no-inputs-context-in-run: a dispatcher-controlled
+# workflow_dispatch input interpolated straight into a `run:` body. The runner
+# substitutes it before the shell parses the body, so a value containing
+# `"; cmd; "` executes inside the step — the defect this rule (and the
+# apk-sign.yml env plumbing) closes. Both the current and the legacy
+# expression forms must be caught.
+permissions:
+  contents: read
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    environment: signing
+    permissions:
+      contents: write
+    steps:
+      - name: Input interpolated into the shell (bad)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mode="${{ inputs.mode }}"
+          echo "$mode"
+      - name: Legacy event-inputs form interpolated into the shell (bad)
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "${{ github.event.inputs.release_tag }}"

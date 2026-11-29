@@ -100,6 +100,64 @@ jobs:
               ;;
           esac
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate dispatch inputs (fail-closed, before any input is used)
+        shell: bash
+        env:
+          MODE_IN: ${{ inputs.mode }}
+          RELEASE_TAG_IN: ${{ inputs.release_tag }}
+          APK_RELEASE_ASSET_IN: ${{ inputs.apk_release_asset }}
+          EXPECTED_SHA256_IN: ${{ inputs.expected_sha256 }}
+          ANCHOR_IN: ${{ inputs.anchor }}
+          FINGERPRINT_IN: ${{ inputs.fingerprint }}
+        run: |
+          set -euo pipefail
+          # S-003 class: workflow_dispatch inputs are dispatcher-controlled.
+          # They never reach a command line by interpolation — an input
+          # expression inside a `run:` body is banned by rule
+          # no-inputs-context-in-run in
+          # scripts/check-release-workflow-structure.py. Each value arrives
+          # via env and is validated here, before any step uses it. The
+          # patterns are the ones the repo already uses:
+          # scripts/validate-release-tag.sh for tags, the ^[0-9a-f]{64}$
+          # and ^[A-Za-z0-9._-]+$ checks from scripts/build-apk-release.sh.
+          fail() { echo "FAIL: $*" >&2; exit 1; }
+
+          case "$MODE_IN" in
+            test|production) ;;
+            *) fail "input 'mode' must be 'test' or 'production', got '$MODE_IN'" ;;
+          esac
+
+          if [ -n "$RELEASE_TAG_IN" ]; then
+            bash scripts/validate-release-tag.sh "$RELEASE_TAG_IN" >/dev/null \
+              || fail "input 'release_tag' '$RELEASE_TAG_IN' is not ^v[0-9]+\.[0-9]+\.[0-9]+$"
+          fi
+
+          if [ -n "$APK_RELEASE_ASSET_IN" ]; then
+            case "$APK_RELEASE_ASSET_IN" in
+              */*) fail "input 'apk_release_asset' must be a bare file name, got '$APK_RELEASE_ASSET_IN'" ;;
+            esac
+            [[ "$APK_RELEASE_ASSET_IN" =~ ^[A-Za-z0-9._-]+$ ]] \
+              || fail "input 'apk_release_asset' '$APK_RELEASE_ASSET_IN' is not ^[A-Za-z0-9._-]+$"
+          fi
+
+          if [ -n "$EXPECTED_SHA256_IN" ]; then
+            [[ "$EXPECTED_SHA256_IN" =~ ^[0-9a-f]{64}$ ]] \
+              || fail "input 'expected_sha256' must be 64 lowercase hex chars"
+          fi
+
+          [ -n "$ANCHOR_IN" ] || fail "input 'anchor' must not be empty"
+          case "$ANCHOR_IN" in
+            /*|*..*) fail "input 'anchor' must be a relative path inside the repo, got '$ANCHOR_IN'" ;;
+          esac
+          [[ "$ANCHOR_IN" =~ ^[A-Za-z0-9._/-]+$ ]] \
+            || fail "input 'anchor' '$ANCHOR_IN' is not ^[A-Za-z0-9._/-]+$"
+
+          if [ -n "$FINGERPRINT_IN" ]; then
+            [[ "$FINGERPRINT_IN" =~ ^[0-9a-f]{64}$ ]] \
+              || fail "input 'fingerprint' must be 64 lowercase hex chars"
+          fi
+
+          echo "OK: dispatch inputs validated (mode=$MODE_IN)"
       # The S-005 payload gate reads the embedded Go buildinfo with the
       # `go` toolchain (S-001-pinned version in CI); the SDK container
       # does not ship one on PATH.
@@ -116,10 +174,12 @@ jobs:
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_TAG_IN: ${{ inputs.release_tag }}
+          APK_RELEASE_ASSET_IN: ${{ inputs.apk_release_asset }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.release_tag }}"
-          asset="${{ inputs.apk_release_asset }}"
+          tag="$RELEASE_TAG_IN"
+          asset="$APK_RELEASE_ASSET_IN"
           [ -n "$tag" ] || { echo "FAIL: release_tag is required in production" >&2; exit 1; }
           [ -n "$asset" ] || { echo "FAIL: apk_release_asset is required in production" >&2; exit 1; }
           python3 scripts/fetch-release-asset.py "$tag" "$asset" "$asset"
@@ -130,6 +190,7 @@ jobs:
         shell: bash
         env:
           APK_TOOL: /builder/staging_dir/host/bin/apk
+          APK_RELEASE_ASSET_IN: ${{ inputs.apk_release_asset }}
         run: |
           set -euo pipefail
           # The apk payload is built by the SDK's golang/host feed, not
@@ -140,12 +201,13 @@ jobs:
           # plain tar extracts the payload; the script falls back to the
           # SDK's apk-tools v3 (APK_TOOL) for signed apks.
           bash scripts/check-apk-payload-go.sh \
-            "${{ inputs.apk_release_asset }}"
+            "$APK_RELEASE_ASSET_IN"
       - name: S-005 gate — govulncheck binary-mode on the payload (allowlist-reviewed)
         if: inputs.mode == 'production'
         shell: bash
         env:
           APK_TOOL: /builder/staging_dir/host/bin/apk
+          APK_RELEASE_ASSET_IN: ${{ inputs.apk_release_asset }}
         run: |
           set -euo pipefail
           # govulncheck pinned (not @latest): the DB is updated by the
@@ -155,34 +217,39 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           export PATH="$(go env GOPATH)/bin:$PATH"
           bash scripts/check-apk-payload-govuln.sh \
-            "${{ inputs.apk_release_asset }}"
+            "$APK_RELEASE_ASSET_IN"
       - name: Run APK release gate
         shell: bash
         env:
           APK_SIGN_KEY: ${{ inputs.mode == 'production' && secrets.GH_RELEASE_APK_SIGNING_KEY || '' }}
           APK_TOOL: /builder/staging_dir/host/bin/apk
+          MODE_IN: ${{ inputs.mode }}
+          APK_RELEASE_ASSET_IN: ${{ inputs.apk_release_asset }}
+          EXPECTED_SHA256_IN: ${{ inputs.expected_sha256 }}
+          ANCHOR_IN: ${{ inputs.anchor }}
+          FINGERPRINT_IN: ${{ inputs.fingerprint }}
         run: |
           set -euo pipefail
-          mode="${{ inputs.mode }}"
+          mode="$MODE_IN"
           # In production the apk is fetched ONLY from THIS repository's
           # draft release (no other host/repository is ever contacted).
           # `gh api` is unauthenticated-safe only for public repos, but we
           # require the token-based API against api.github.com and this
           # repo; the asset id is resolved from the release, never from a
           # free-form URL.
-          apk_file="${{ inputs.apk_release_asset }}"
+          apk_file="$APK_RELEASE_ASSET_IN"
           if [ "$mode" = "production" ]; then
             case "${{ github.ref }}" in
               refs/heads/main|refs/tags/v*) ;;
               *) echo "FAIL: production APK signing allowed only from main or v* tags (ref=${{ github.ref }})" >&2; exit 1 ;;
             esac
             [ -n "$apk_file" ] || { echo "FAIL: apk_release_asset is required in production" >&2; exit 1; }
-            [ -n "${{ inputs.expected_sha256 }}" ] || { echo "FAIL: expected_sha256 is required in production" >&2; exit 1; }
+            [ -n "$EXPECTED_SHA256_IN" ] || { echo "FAIL: expected_sha256 is required in production" >&2; exit 1; }
             # The apk was fetched from THIS repository's draft release in the
             # previous step (never from a free-form URL). Integrity gate:
             # must match expected_sha256 exactly, else fail closed.
             [ -f "$apk_file" ] || { echo "FAIL: apk $apk_file not present in workspace" >&2; exit 1; }
-            expected="${{ inputs.expected_sha256 }}"
+            expected="$EXPECTED_SHA256_IN"
             got=$(sha256sum "$apk_file" | awk '{print $1}')
             if [ "$got" != "$expected" ]; then
               echo "FAIL: apk sha256 mismatch (expected $expected, got $got)" >&2
@@ -221,8 +288,8 @@ jobs:
                 --commit "${COMMIT_SHA:-${{ github.sha }}}" --tag "${GITHUB_REF_NAME:-dev}" \
                 --builder workflow/apk-sign-test --outdir dist-apk
           else
-            anchor="${{ inputs.anchor }}"
-            fp="${{ inputs.fingerprint }}"
+            anchor="$ANCHOR_IN"
+            fp="$FINGERPRINT_IN"
             if [ -z "${APK_SIGN_KEY:-}" ]; then
               echo "FAIL: GH_RELEASE_APK_SIGNING_KEY missing; production APK signing BLOCKED" >&2
               exit 1
