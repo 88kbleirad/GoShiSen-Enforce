@@ -11,7 +11,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=goshisen
-PKG_VERSION:=0.2.9
+PKG_VERSION:=0.2.10
 # Package version is independent of the CLI release, but for this release
 # it is aligned with the CLI tag (v0.2.9). The daemon source is pinned by
 # PKG_SOURCE_VERSION below (the v0.2.9 tag commit; set by the post-tag pin
