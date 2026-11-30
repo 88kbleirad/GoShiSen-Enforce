@@ -36,10 +36,9 @@
 #   2  usage (missing/conflicting arguments)
 #   4  tag rejected by scripts/validate-release-tag.sh (S-003)
 #   5  stopped at a `maintainer` step: run the printed commands, then re-run
-#      with --from-step <next>
+#      with --from-step N (the step number in the STOP message)
 #   6  stopped at a `manual` step (interactive lab/smoke), same resume rule
-#   7  a step needs an input you did not pass (a <placeholder> would have been
-#      executed); nothing was run for that step
+#   7  a step needs an input you did not pass; nothing was run for that step
 #   8  preflight failed (dirty tree, not on main, main != origin/main, or
 #      PKG_VERSION != the tag version)
 set -euo pipefail
@@ -131,35 +130,49 @@ EVIDRUN="$EVID/run.md"
 
 git_repo() { git -C "$REPO" "$@"; }
 
-# Best-effort values for the printed plan; a value that is still unknown stays
-# a <placeholder>, and --execute refuses to run a step whose block contains one.
+# Values the runner knows are printed as concrete assignments; a value it does
+# not know stays empty and the printed block opens with a guard
+#   : "${VAR:?set VAR ...}"
+# so a paste with the value unset aborts instead of running a wrong literal.
+# --execute refuses such a step (exit 7) before it runs anything.
 PIN=""
 if git_repo rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1; then
   PIN="$(git_repo rev-parse "$TAG^{commit}")"
 fi
-[ -n "$PIN" ]       || PIN='<pin-commit>'
-[ -n "$GO_ROOT" ]   || GO_ROOT='<go-root>'
-[ -n "$OUT" ]       || OUT='<out>'
-[ -n "$ASSETS_DIR" ] || ASSETS_DIR='<dir>'
-APK_SHA='<apk-sha256>'
-SIGNED_APK='<signed-apk>'
+APK_SHA=""        # unsigned build sha (step 9 expected_sha256), from the manifest
+SIGNED_APK=""     # signed apk path (step 10), maintainer-supplied
+SIGNED_APK_SHA="" # published signed apk sha (step 12 --apk-sha256), maintainer-supplied
 
 # A build manifest that already exists (a resumed run) supplies the apk hash.
-if [ -f "$OUT/build-manifest-A.json" ]; then
+if [ -n "$OUT" ] && [ -f "$OUT/build-manifest-A.json" ]; then
   APK_SHA="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["artifacts"]["apk"]["sha256"])' \
-    "$OUT/build-manifest-A.json" 2>/dev/null || echo '<apk-sha256>')"
+    "$OUT/build-manifest-A.json" 2>/dev/null || true)"
 fi
 
-# Placeholders still unknown for this invocation (a <...> value). --execute
-# refuses to run a step whose command block still contains one.
-UNRESOLVED=""
-add_ph() { case "$1" in '<'*) UNRESOLVED="$UNRESOLVED $2" ;; esac; }
-add_ph "$PIN" "<pin-commit>"
-add_ph "$GO_ROOT" "<go-root>"
-add_ph "$OUT" "<out>"
-add_ph "$ASSETS_DIR" "<dir>"
-add_ph "$APK_SHA" "<apk-sha256>"
-add_ph "$SIGNED_APK" "<signed-apk>"
+# Inputs each agent step cannot run without. --execute stops (exit 7) naming
+# them; the printed block's guard is the same rule for a hand-pasted step.
+REQUIRES=()
+REQUIRES[5]="GO_ROOT OUT PIN"
+REQUIRES[6]="OUT"
+REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
+
+# prologue <VAR> <message> — the first line of a printed block: a concrete
+# assignment when the runner knows the value, else an abort-if-unset guard.
+prologue() {
+  local var="$1" msg="$2" val="${!1:-}"
+  if [ -n "$val" ]; then
+    printf "%s='%s' && \\\\\n" "$var" "$val"
+  else
+    printf ': "${%s:?%s}" && \\\\\n' "$var" "$msg"
+  fi
+}
+
+# Values still unset for this invocation, listed in the dry-run header.
+UNSET_INPUTS=""
+for _v in GO_ROOT OUT ASSETS_DIR PIN APK_SHA SIGNED_APK SIGNED_APK_SHA; do
+  [ -n "${!_v:-}" ] || UNSET_INPUTS="$UNSET_INPUTS $_v"
+done
+UNSET_INPUTS="${UNSET_INPUTS# }"
 
 BLOCK=""   # command text of the step being rendered/executed
 
@@ -171,7 +184,7 @@ OWNER[1]=agent; MUTATES[1]=no
 GATE[1]="the commit to be tagged already carries PKG_VERSION=$VER, PKG_RELEASE set, and the tree is exactly a commit"
 cmds_1() {
   cat <<EOF
-bash scripts/validate-release-tag.sh $TAG
+bash scripts/validate-release-tag.sh $TAG && \\
 GATE_REPO=$REPO bash scripts/release-pretag-check.sh --tag $TAG
 EOF
 }
@@ -194,8 +207,14 @@ OWNER[2]=maintainer; MUTATES[2]=yes
 GATE[2]="step 1 green, preflight clean"
 cmds_2() {
   cat <<EOF
-git tag -a $TAG -m "GoShiSen-Enforce $TAG"
-git push origin $TAG
+# the F-01 gate runs first, on the commit that is tagged: HEAD must equal
+# origin/main, and the gate is pinned to "\$SHA" (never to a re-read HEAD)
+SHA="\$(git rev-parse HEAD)" && \\
+[ "\$SHA" = "\$(git rev-parse origin/main)" ] && \\
+bash scripts/release-pretag-check.sh --tag $TAG --commit "\$SHA" && \\
+git tag -a $TAG -m "GoShiSen-Enforce $TAG" && \\
+git push origin $TAG && \\
+git ls-remote origin refs/tags/$TAG
 EOF
 }
 expect_2() {
@@ -217,13 +236,13 @@ OWNER[3]=maintainer; MUTATES[3]=yes
 GATE[3]="the sign job is approved in environment 'signing'; the CLI key resolves from the environment secret only"
 cmds_3() {
   cat <<EOF
-RUN_ID=\$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')
-gh run watch "\$RUN_ID" --exit-status
-# approval (maintainer, after checking the pending deployment's environment)
-gh api repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments
-gh api -X POST repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments \\
-  -F environment_ids[]=<env-id-from-the-list> -F state=approved \\
-  -F comment="release-run $TAG"
+# the approval POST runs only after the watch succeeded AND ENV_ID is set:
+# a blind paste stops at the guard, after printing the pending-deployment list
+RUN_ID="\$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')" && \\
+gh run watch "\$RUN_ID" --exit-status && \\
+gh api repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments && \\
+: "\${ENV_ID:?set ENV_ID to the pending environment id printed above}" && \\
+gh api -X POST repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments -F "environment_ids[]=\$ENV_ID" -F state=approved -F comment="release-run $TAG"
 EOF
 }
 expect_3() {
@@ -245,11 +264,13 @@ OWNER[4]=maintainer; MUTATES[4]=yes
 GATE[4]="step 3 produced the draft; the pin commit is a Makefile-only follow-up on main"
 cmds_4() {
   cat <<EOF
-# openwrt/Makefile: PKG_VERSION:=$VER  PKG_RELEASE:=1
-#                  PKG_SOURCE_VERSION:=$PIN   (the tag commit)
-git switch -c pkg/pin-$TAG main
-git commit -am "pkg: pin $TAG tag commit in openwrt Makefile"
-git push -u origin pkg/pin-$TAG
+# edit openwrt/Makefile first: PKG_VERSION stays $VER, PKG_RELEASE stays 1;
+# set PKG_SOURCE_VERSION to the $TAG tag commit and PKG_MIRROR_HASH to the
+# derived value; the guard below refuses an unedited Makefile
+git switch -c pkg/pin-$TAG main && \\
+{ ! git diff --quiet -- openwrt/Makefile || { echo "FAIL: openwrt/Makefile not edited"; exit 1; }; } && \\
+git commit -am "pkg: pin $TAG tag commit in openwrt Makefile" && \\
+git push -u origin pkg/pin-$TAG && \\
 gh pr create --base main --title "pkg: pin $TAG tag commit in openwrt Makefile" --body "..."
 EOF
 }
@@ -273,22 +294,25 @@ OWNER[5]=agent; MUTATES[5]=yes
 GATE[5]="pin commit from step 4 is on main; ~10-30 min per build, ~5 GB scratch each"
 cmds_5() {
   cat <<EOF
-scripts/build-apk-release.sh --commit $PIN \\
+$(prologue GO_ROOT "set GO_ROOT to the verified go1.27.4 tree first")
+$(prologue OUT "set OUT to the build output dir first")
+$(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
+scripts/build-apk-release.sh --commit "\$PIN" \\
   --label A --canonical-name \\
-  --go-root $GO_ROOT --out $OUT --work $OUT/work-A && \\
-scripts/build-apk-release.sh --commit $PIN \\
+  --go-root "\$GO_ROOT" --out "\$OUT" --work "\$OUT/work-A" && \\
+scripts/build-apk-release.sh --commit "\$PIN" \\
   --label B \\
-  --go-root $GO_ROOT --out $OUT --work $OUT/work-B && \\
+  --go-root "\$GO_ROOT" --out "\$OUT" --work "\$OUT/work-B" && \\
 scripts/check-apk-build-manifest.sh \\
-  --manifest $OUT/build-manifest-A.json --compare $OUT/build-manifest-B.json
+  --manifest "\$OUT/build-manifest-A.json" --compare "\$OUT/build-manifest-B.json"
 EOF
 }
 expect_5() {
-  cat <<'EOF'
+  cat <<EOF
 OK: A/B manifests agree on inputs and on apk + payload hashes (labels A/B)
 APK-BUILD-MANIFEST-CHECK-PASS
-<out>/goshisen-<ver>-r1.apk  <out>/daemon-A.bin
-<out>/build-manifest-A.json  <out>/build-manifest-B.json
+\$OUT/goshisen-$VER-r1.apk  \$OUT/daemon-A.bin
+\$OUT/build-manifest-A.json  \$OUT/build-manifest-B.json
 EOF
 }
 note_5() {
@@ -304,19 +328,20 @@ OWNER[6]=agent; MUTATES[6]=no
 GATE[6]="step 5 produced byte-identical A/B outputs"
 cmds_6() {
   cat <<EOF
+$(prologue OUT "set OUT to the build output dir first")
 APK_TOOL=apk scripts/check-apk-build-manifest.sh \\
-  --manifest $OUT/build-manifest-A.json --compare $OUT/build-manifest-B.json \\
-  --apk $OUT/goshisen-$VER-r1.apk --payload $OUT/daemon-A.bin && \\
+  --manifest "\$OUT/build-manifest-A.json" --compare "\$OUT/build-manifest-B.json" \\
+  --apk "\$OUT/goshisen-$VER-r1.apk" --payload "\$OUT/daemon-A.bin" && \\
 GATE_S005_CHECKS=1 scripts/release-pin-gate.sh \\
-  --apk $OUT/goshisen-$VER-r1.apk --tag $TAG \\
-  --payload $OUT/daemon-A.bin --manifest $OUT/build-manifest-A.json
+  --apk "\$OUT/goshisen-$VER-r1.apk" --tag $TAG \\
+  --payload "\$OUT/daemon-A.bin" --manifest "\$OUT/build-manifest-A.json"
 EOF
 }
 expect_6() {
   cat <<EOF
 PASS (manifest: self-consistent, recipe == the $TAG recipe, hashes match)
 PASS ($TAG: pin ancestor/equal, empty runtime diff, payload --version == $VER,
-       filename == $VER-r<PKG_RELEASE>, S-005 clean)
+       filename == $VER-\$PKG_RELEASE (PKG_RELEASE from the Makefile), S-005 clean)
 EOF
 }
 note_6() {
@@ -337,14 +362,14 @@ sudo scripts/openwrt-lab.sh up
 #   goshisen --version ; sha256sum /usr/sbin/goshisen
 #   nft list ruleset | grep -E 'queue (to|num) 10[01]'
 #   DROP default: 3 probes blocked ; paired ACCEPT/DROP controls
-#   kill -9 <daemon pid>  -> procd respawn, queues rebound, ACCEPT still passes
+#   kill -9 "$(pidof goshisen)" -> procd respawn, queues rebound, ACCEPT still passes
 #   apk del goshisen      -> no 'inet goshisen' table, no queue left
 sudo scripts/openwrt-lab.sh down
 EOF
 }
 expect_7() {
-  cat <<'EOF'
-installed goshisen-<ver>; guest payload sha256 == <out>/daemon-A.bin sha256
+  cat <<EOF
+installed goshisen-$VER; guest payload sha256 == \$OUT/daemon-A.bin sha256
 queues 100 and 101 bound to the daemon pid; teardown leaves no QEMU/netns/TAP
 EOF
 }
@@ -362,7 +387,8 @@ OWNER[8]=maintainer; MUTATES[8]=yes
 GATE[8]="step 6 green; the workflow fetches the asset by name from the draft, so it must exist first"
 cmds_8() {
   cat <<EOF
-gh release upload $TAG $OUT/goshisen-$VER-r1.apk
+$(prologue OUT "set OUT to the step-5 build output dir first")
+gh release upload $TAG "\$OUT/goshisen-$VER-r1.apk" && \\
 gh release view $TAG --json assets --jq '.assets[].name'
 EOF
 }
@@ -374,8 +400,8 @@ EOF
 note_8() {
   cat <<'EOF'
 credential-gated (needs a token with write access). This is why the unsigned
-artifact reaches the draft: apk-sign.yml's production mode starts with
-  python3 scripts/fetch-release-asset.py <tag> <asset> <asset>
+artifact reaches the draft: apk-sign.yml's production mode fetches the asset by
+name from THIS repository's draft release (scripts/fetch-release-asset.py).
 EOF
 }
 
@@ -384,14 +410,20 @@ OWNER[9]=maintainer; MUTATES[9]=yes
 GATE[9]="unsigned apk sha256 known; anchor fingerprint is the APK key (542bb7ae..., never rotated)"
 cmds_9() {
   cat <<EOF
+$(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
+$(prologue APK_SHA "set APK_SHA to the unsigned apk sha256 from the step-5 manifest first")
+SINCE="\$(date -u +%Y-%m-%dT%H:%M:%SZ)" && \\
 gh workflow run apk-sign.yml --ref main \\
   -f mode=production \\
   -f release_tag=$TAG \\
   -f apk_release_asset=goshisen-$VER-r1.apk \\
-  -f expected_sha256=$APK_SHA \\
+  -f expected_sha256="\$APK_SHA" \\
   -f fingerprint=542bb7ae9058fee9b4d37ed30b0af44f234ea7cb8866daa1ffc71a7bc37c839d \\
-  -f commit_sha=$PIN
-gh run watch "\$(gh run list --workflow apk-sign.yml --limit 1 --json databaseId --jq '.[0].databaseId')" --exit-status
+  -f commit_sha="\$PIN" && \\
+RUN_ID="" && \\
+for i in 1 2 3 4 5 6; do RUN_ID="\$(gh run list --workflow apk-sign.yml --event workflow_dispatch --created ">=\$SINCE" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"; [ -n "\$RUN_ID" ] && break; sleep 5; done && \\
+[ -n "\$RUN_ID" ] && \\
+gh run watch "\$RUN_ID" --exit-status
 EOF
 }
 expect_9() {
@@ -421,15 +453,16 @@ cmds_10() {
 # re-append it with the same generator the workflow uses. Chained with &&:
 # a missing docs/release/$TAG-notes.md must abort BEFORE the release edit,
 # never publish a body that lost the notes.
-gh release upload $TAG $SIGNED_APK --clobber && \\
+$(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
+gh release upload $TAG "\$SIGNED_APK" --clobber && \\
 { cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
 gh release edit $TAG --notes-file /tmp/$TAG-notes.md
 EOF
 }
 expect_10() {
-  cat <<'EOF'
+  cat <<EOF
 apk verify --keys-dir /etc/apk/keys -> OK
-published draft carries the signed goshisen-<ver>-r1.apk and the notes
+published draft carries the signed goshisen-$VER-r1.apk and the notes
 the published body prints the CLI signing key fingerprint + key ID (## Verification key)
 EOF
 }
@@ -445,7 +478,9 @@ OWNER[11]=maintainer; MUTATES[11]=yes
 GATE[11]="steps 3-10 all green; the draft is complete"
 cmds_11() {
   cat <<EOF
-gh release view $TAG --json isDraft,assets --jq '{draft:.isDraft,n:(.assets|length)}'
+# the gate must pass (non-zero exit on a short or wrong asset list) before
+# the irreversible flip; jq -e exits 1 unless the expression is true
+gh release view $TAG --json isDraft,assets | jq -e '.isDraft == true and ([.assets[].name] | sort == ["checksums.txt","checksums.txt.provenance.json","checksums.txt.provenance.json.sig","checksums.txt.sig","goshisen-$VER-r1.apk","goshisen-linux-amd64.tar.gz","goshisen-linux-amd64.tar.gz.provenance.json","goshisen-linux-amd64.tar.gz.provenance.json.sig","goshisen-linux-amd64.tar.gz.sig","goshisen-linux-arm64.tar.gz","goshisen-linux-arm64.tar.gz.provenance.json","goshisen-linux-arm64.tar.gz.provenance.json.sig","goshisen-linux-arm64.tar.gz.sig","provenance-index.txt","provenance-index.txt.sig","public_key.pem","sbom.spdx.json","sbom.spdx.json.provenance.json","sbom.spdx.json.provenance.json.sig","sbom.spdx.json.sig"])' && \\
 gh release edit $TAG --draft=false
 EOF
 }
@@ -466,17 +501,20 @@ OWNER[12]=agent; MUTATES[12]=no
 GATE[12]="the release is public; no credential needed"
 cmds_12() {
   cat <<EOF
-scripts/verify-release-assets.sh --dir $ASSETS_DIR \\
-  --cli-key $ASSETS_DIR/public_key.pem \\
-  --apk-anchor keys/goshisen-apk.pub.pem --commit $PIN \\
-  --apk-sha256 $APK_SHA
-curl -fsSL https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG
+$(prologue ASSETS_DIR "set ASSETS_DIR to the downloaded-assets dir first")
+$(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
+$(prologue SIGNED_APK_SHA "set SIGNED_APK_SHA to the published signed apk sha256 from step 9 first")
+scripts/verify-release-assets.sh --dir "\$ASSETS_DIR" \\
+  --cli-key "\$ASSETS_DIR/public_key.pem" \\
+  --apk-anchor keys/goshisen-apk.pub.pem --commit "\$PIN" \\
+  --apk-sha256 "\$SIGNED_APK_SHA" && \\
+curl -fsSL https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG | jq -e '.draft == false and .prerelease == false and ([.assets[].name] | length) == 20'
 EOF
 }
 expect_12() {
   cat <<EOF
 VERIFY-PASS (exit 0)
-draft=false, prerelease=false, 20 assets, tag peel == $PIN
+draft=false, prerelease=false, 20 assets, tag peel == \$PIN
 EOF
 }
 note_12() {
@@ -586,21 +624,26 @@ exec_step() { # n
       halt_reason="manual step required at step $n"; halt_code=6; return 1 ;;
   esac
 
-  # An unresolved <placeholder> means an input was not supplied: never run it.
-  if printf '%s' "$block" | grep -q '<'; then
-    local ph; ph="$(printf '%s' "$block" | grep -o '<[^>]*>' | sort -u | tr '\n' ' ')"
-    printf '\nSTOP — step %s needs input: %s\n' "$n" "$ph"
-    printf 'Re-run with the matching flag (see --help), then --from-step %s.\n' "$n"
+  # An input the step cannot run without means it must not run: stop (7) and
+  # name it. The block's own `: "${VAR:?}"` guard is the same rule for a paste.
+  local req="${REQUIRES[$n]:-}" missing="" _v
+  if [ -n "$req" ]; then
+    for _v in $req; do [ -n "${!_v:-}" ] || missing="$missing $_v"; done
+    missing="${missing# }"
+  fi
+  if [ -n "$missing" ]; then
+    printf '\nSTOP — step %s needs input: %s\n' "$n" "$missing"
+    printf 'set it (the matching flag is in --help), then --from-step %s.\n' "$n"
     ev_row "$n" agent input-required - "-"
-    ev_detail "$n" input-required ", needs $ph" "$block"
-    halt_reason="input required at step $n: $ph"; halt_code=7; return 1
+    ev_detail "$n" input-required ", needs $missing" "$block"
+    halt_reason="input required at step $n: $missing"; halt_code=7; return 1
   fi
 
   slug="$(printf '%02d' "$n")"
   log="$EVID/outputs/$slug-step.log"
   printf '\n── step %s — %s\n' "$n" "${TITLE[$n]}"
   set +e
-  ( cd "$REPO" && OUT="$OUT" bash -euo pipefail -c "$block" ) >"$log" 2>&1
+  ( cd "$REPO" && export OUT GO_ROOT PIN APK_SHA ASSETS_DIR SIGNED_APK SIGNED_APK_SHA && bash -euo pipefail -c "$block" ) >"$log" 2>&1
   local rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then
@@ -620,7 +663,7 @@ release-run — $TAG (dry-run)
   repo:         $REPO
   github:       $REPO_SLUG
   evidence:     $EVID (would be created by --execute; nothing written now)
-  unresolved:  ${UNRESOLVED:- none}
+  unset inputs: ${UNSET_INPUTS:- none}   # each is printed with a : \${VAR:?...} guard
 EOF
   printf '\npreflight (read-only; --execute refuses to start if any fails)\n'
   cat <<'EOF'
@@ -641,7 +684,8 @@ EOF
   printf 'DRY-RUN: %s steps planned, 0 commands executed, 0 files written.\n' "$STEPS"
   printf 'Nothing was tagged, built, signed, uploaded, published or modified.\n'
   printf -- 'Resume semantics of --execute: it runs the `agent` steps and stops at the\n'
-  printf -- 'first `maintainer`/`manual` one; re-invoke with --from-step <next>.\n'
+  printf -- 'first `maintainer`/`manual` one; re-invoke with --from-step N (the\n'
+  printf -- 'step number in the STOP message).\n'
   exit 0
 fi
 
