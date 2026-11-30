@@ -27,7 +27,7 @@ PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/88kbleirad/GoShiSen-Enforce.git
-# Daemon source SHA = the v0.2.10 tag commit (4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e, tag object 2311b6e),
+# Daemon source SHA = the v0.2.10 tag commit (4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e, tag object 86a5daa),
 # set by the post-tag pin PR after the tag exists.
 # This is the ONLY daemon source pin; the packaging recipe lives in this
 # checkout (Makefile + files/) and is versioned independently.
