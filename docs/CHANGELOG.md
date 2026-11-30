@@ -44,6 +44,15 @@ the evidence it must produce.
 - The tag name goes through `scripts/validate-release-tag.sh` (S-003) before it
   is used in any printed command; three hard stops are never crossed
   automatically (F-01 pre-tag gate, A/B hash mismatch, manifest/pin gate).
+- Step 5 builds at the **post-tag pin commit**, never the tag commit: the
+  runner takes `BUILD_COMMIT` (it never guesses it) and prints
+  `scripts/check-apk-build-pin.sh --tag <T> --commit <pin>` as the first command
+  of the block, and `build-apk-release.sh --tag <T>` runs the same check before
+  any container work. A tag cannot contain its own hash, so the tag's Makefile
+  still pins the previous release; a release that changes Go code would
+  otherwise ship an apk without its own fix. Guarded by
+  `tests/ci/check-apk-build-pin-test.sh` and the step-5 order assertion in
+  `tests/ci/release-run-test.sh`.
 - The plan is codified from the v0.2.9 run, not invented; the two steps the last
   run could not drive from committed code (the VM smoke) are marked `manual` and
   say so.

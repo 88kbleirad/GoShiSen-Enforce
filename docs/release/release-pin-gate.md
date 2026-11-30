@@ -89,12 +89,27 @@ reconstruction and the exact provenance of that (uncommitted) recipe are in
   clean SDK download/verify step (release checklist §5/OpenWrt release gates).
 - Binary reproducibility or apk signature/anchor validity — that is
   the job of the builds and `scripts/apk-release-gate.sh`.
-- That the build ran at the tag commit: the manifest is self-consistent with
-  the commit it records, and step 9 anchors its *recipe* to the tag. The
-  caller must point `--apk`/`--payload` at the actual artifacts of the run.
+- That the build ran at the pin commit: the manifest is self-consistent with
+  the commit it records and step 9 anchors its *recipe* to the tag, so this
+  gate cannot tell which commit was built. `scripts/check-apk-build-pin.sh` is
+  the pre-build half of that claim (the recipe at `--commit` must pin
+  `PKG_SOURCE_VERSION` to the tag commit); the caller must still point
+  `--apk`/`--payload` at the actual artifacts of the run.
 - (Step 9 only) that the mirror download was uncompromised beyond the
   SDK's sha256 check, or that a *signed* apk is trustworthy — that is
   the anchor's job (`scripts/apk-verify.sh`, `apk-sign.yml`).
+
+## Pre-build: the source-pin guard (before any artifact exists)
+
+`scripts/check-apk-build-pin.sh --tag T --commit F` proves the one claim this
+gate cannot: that the commit about to be built **pins T**. A tag cannot contain
+its own hash, so `T`'s Makefile still pins the previous release; the post-tag
+pin commit `F` is the commit whose `PKG_SOURCE_VERSION` is `T`. Release step 5
+prints this check before either A/B build and passes `--tag T` to
+`scripts/build-apk-release.sh`, which runs the same check before any container
+work. Without it, a build at `T` would embed the previous daemon and only step
+3 here would notice — after ~25 minutes of builds. Fixtures:
+`tests/ci/check-apk-build-pin-test.sh`.
 
 ## Step 9: the recipe anchor (post-tag pin PR)
 

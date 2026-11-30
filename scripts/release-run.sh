@@ -55,6 +55,7 @@ FROM_STEP=1
 GO_ROOT=""
 OUT=""
 ASSETS_DIR=""
+BUILD_COMMIT=""
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -73,6 +74,10 @@ usage: scripts/release-run.sh --tag vX.Y.Z --dry-run [options]
   --repo DIR            tree the run is performed in (default: this checkout)
   --go-root DIR         verified go1.27.4 tree for the apk build (step 5)
   --out DIR             build output dir (steps 5-6: manifests, apk, payload)
+  --build-commit REF    step 5's BUILD_COMMIT: the post-tag pin commit from
+                        step 4 (never the tag commit — a tag cannot contain its
+                        own hash; scripts/check-apk-build-pin.sh proves it)
+                        Required for --execute --from-step 5.
   --assets-dir DIR      dir holding the downloaded release assets (step 12)
   --evidence-dir DIR    evidence dir (execute only; default
                         $HOME/release-evidence/<tag>-<UTC>, deliberately outside
@@ -100,6 +105,8 @@ while [ $# -gt 0 ]; do
     --go-root=*)    GO_ROOT="${1#*=}"; shift ;;
     --out)          [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
     --out=*)        OUT="${1#*=}"; shift ;;
+    --build-commit)   [ $# -ge 2 ] || usage; BUILD_COMMIT="$2"; shift 2 ;;
+    --build-commit=*) BUILD_COMMIT="${1#*=}"; shift ;;
     --assets-dir)   [ $# -ge 2 ] || usage; ASSETS_DIR="$2"; shift 2 ;;
     --assets-dir=*) ASSETS_DIR="${1#*=}"; shift ;;
     --evidence-dir) [ $# -ge 2 ] || usage; EVID="$2"; shift 2 ;;
@@ -139,6 +146,18 @@ PIN=""
 if git_repo rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null 2>&1; then
   PIN="$(git_repo rev-parse "$TAG^{commit}")"
 fi
+# BUILD_COMMIT is what step 5 must build at: the post-tag PIN COMMIT from step 4
+# (the openwrt/Makefile-only commit whose PKG_SOURCE_VERSION is the TAG commit).
+# It is NOT the tag commit: a tag cannot contain its own hash, so the tagged
+# Makefile still pins the previous release, and building there would embed the
+# previous daemon (v0.2.9 got away with that only because it changed no Go code).
+# The runner never guesses it — being one commit off is exactly the defect this
+# replaces — so it stays a guard unless the caller supplies it, and step 5's
+# first command (scripts/check-apk-build-pin.sh) proves it before any build.
+if [ -n "$BUILD_COMMIT" ]; then
+  BUILD_COMMIT="$(git_repo rev-parse --verify --quiet "$BUILD_COMMIT^{commit}")" \
+    || { echo "invalid --build-commit: not a commit in $REPO" >&2; exit 2; }
+fi
 APK_SHA=""        # unsigned build sha (step 9 expected_sha256), from the manifest
 SIGNED_APK=""     # signed apk path (step 10), maintainer-supplied
 SIGNED_APK_SHA="" # published signed apk sha (step 12 --apk-sha256), maintainer-supplied
@@ -152,7 +171,7 @@ fi
 # Inputs each agent step cannot run without. --execute stops (exit 7) naming
 # them; the printed block's guard is the same rule for a hand-pasted step.
 REQUIRES=()
-REQUIRES[5]="GO_ROOT OUT PIN"
+REQUIRES[5]="GO_ROOT OUT BUILD_COMMIT"
 REQUIRES[6]="OUT"
 REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
 
@@ -169,7 +188,7 @@ prologue() {
 
 # Values still unset for this invocation, listed in the dry-run header.
 UNSET_INPUTS=""
-for _v in GO_ROOT OUT ASSETS_DIR PIN APK_SHA SIGNED_APK SIGNED_APK_SHA; do
+for _v in GO_ROOT OUT BUILD_COMMIT ASSETS_DIR PIN APK_SHA SIGNED_APK SIGNED_APK_SHA; do
   [ -n "${!_v:-}" ] || UNSET_INPUTS="$UNSET_INPUTS $_v"
 done
 UNSET_INPUTS="${UNSET_INPUTS# }"
@@ -291,16 +310,17 @@ EOF
 
 TITLE[5]="apk build A/B (reproducibility)"
 OWNER[5]=agent; MUTATES[5]=yes
-GATE[5]="pin commit from step 4 is on main; ~10-30 min per build; measured 2026-11-30 on /data with go1.27.4 (one build of d8c629d, --pkg-release 99, mirror hash derived): peak growth ~896 MiB, work scratch 822 MB (dl 585 + tmp 193 + bin 44), 758 s; A/B ~1.7 GB — the second build's scratch is inferred from the first, shared --out/clone counted once; the 12 GB free-space figure is separate policy, not this measurement"
+GATE[5]="pin commit from step 4 is on main; BUILD_COMMIT is that pin commit, and scripts/check-apk-build-pin.sh refuses the tag commit before any build; ~10-30 min per build; measured 2026-11-30 on /data with go1.27.4 (one build of d8c629d, --pkg-release 99, mirror hash derived): peak growth ~896 MiB, work scratch 822 MB (dl 585 + tmp 193 + bin 44), 758 s; A/B ~1.7 GB — the second build's scratch is inferred from the first, shared --out/clone counted once; the 12 GB free-space figure is separate policy, not this measurement"
 cmds_5() {
   cat <<EOF
 $(prologue GO_ROOT "set GO_ROOT to the verified go1.27.4 tree first")
 $(prologue OUT "set OUT to the build output dir first")
-$(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
-scripts/build-apk-release.sh --commit "\$PIN" \\
+$(prologue BUILD_COMMIT "set BUILD_COMMIT to the post-tag pin commit from step 4 (the openwrt/Makefile-only commit that pins PKG_SOURCE_VERSION to $TAG), NOT the $TAG tag commit")
+bash scripts/check-apk-build-pin.sh --tag $TAG --commit "\$BUILD_COMMIT" && \\
+scripts/build-apk-release.sh --commit "\$BUILD_COMMIT" --tag $TAG \\
   --label A --canonical-name \\
   --go-root "\$GO_ROOT" --out "\$OUT" --work "\$OUT/work-A" && \\
-scripts/build-apk-release.sh --commit "\$PIN" \\
+scripts/build-apk-release.sh --commit "\$BUILD_COMMIT" --tag $TAG \\
   --label B \\
   --go-root "\$GO_ROOT" --out "\$OUT" --work "\$OUT/work-B" && \\
 scripts/check-apk-build-manifest.sh \\
@@ -309,6 +329,7 @@ EOF
 }
 expect_5() {
   cat <<EOF
+PIN-CHECK-PASS: build commit \$BUILD_COMMIT pins PKG_SOURCE_VERSION == the $TAG tag commit
 OK: A/B manifests agree on inputs and on apk + payload hashes (labels A/B)
 APK-BUILD-MANIFEST-CHECK-PASS
 \$OUT/goshisen-$VER-r1.apk  \$OUT/daemon-A.bin
@@ -317,9 +338,12 @@ EOF
 }
 note_5() {
   cat <<'EOF'
-refusal: the compare fails ("A/B mismatch on .artifacts.apk.sha256: ... vs ...",
-or "both manifests carry label ...") -> STOP. Nothing is signed, uploaded or
-published from a non-reproducible build. The build never publishes or signs.
+refusal: scripts/check-apk-build-pin.sh fails when BUILD_COMMIT is the tag
+commit (or any commit whose Makefile pins another release) -> STOP before a
+build starts. The builds themselves never publish or sign. The compare fails
+("A/B mismatch on .artifacts.apk.sha256: ... vs ...", or "both manifests carry
+label ...") -> STOP. Nothing is signed, uploaded or published from a
+non-reproducible build.
 EOF
 }
 
@@ -643,7 +667,7 @@ exec_step() { # n
   log="$EVID/outputs/$slug-step.log"
   printf '\n── step %s — %s\n' "$n" "${TITLE[$n]}"
   set +e
-  ( cd "$REPO" && export OUT GO_ROOT PIN APK_SHA ASSETS_DIR SIGNED_APK SIGNED_APK_SHA && bash -euo pipefail -c "$block" ) >"$log" 2>&1
+  ( cd "$REPO" && export OUT GO_ROOT BUILD_COMMIT PIN APK_SHA ASSETS_DIR SIGNED_APK SIGNED_APK_SHA && bash -euo pipefail -c "$block" ) >"$log" 2>&1
   local rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then

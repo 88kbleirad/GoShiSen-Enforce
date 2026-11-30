@@ -45,7 +45,7 @@ interpolate it, so a specially-named tag must not reach a shell.
 | 2 | annotated tag + push | maintainer | yes |
 | 3 | release workflow `validate`→`build`→`sign` (draft, `environment: signing` approval) | maintainer | yes |
 | 4 | post-tag pin PR (`openwrt/Makefile` only) | maintainer | yes |
-| 5 | apk build A/B with `scripts/build-apk-release.sh`, compared by `check-apk-build-manifest.sh --compare` | agent (runs) | yes |
+| 5 | `scripts/check-apk-build-pin.sh` (the build commit must pin the tag commit), then apk build A/B at the **post-tag pin commit** (`scripts/build-apk-release.sh --tag <T> --commit <pin>`), compared by `check-apk-build-manifest.sh --compare` | agent (runs) | yes |
 | 6 | `check-apk-build-manifest.sh` + `release-pin-gate.sh --manifest` | agent (runs) | no |
 | 7 | unsigned VM smoke (privileged QEMU lab) | **manual** | yes |
 | 8 | upload the unsigned apk into the draft | maintainer | yes |
