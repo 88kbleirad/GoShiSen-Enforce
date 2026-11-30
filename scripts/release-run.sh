@@ -291,7 +291,7 @@ EOF
 
 TITLE[5]="apk build A/B (reproducibility)"
 OWNER[5]=agent; MUTATES[5]=yes
-GATE[5]="pin commit from step 4 is on main; ~10-30 min per build, ~5 GB scratch each"
+GATE[5]="pin commit from step 4 is on main; ~10-30 min per build; measured 2026-11-30 on /data with go1.27.4 (one build of d8c629d, --pkg-release 99, mirror hash derived): peak growth ~896 MiB, work scratch 822 MB (dl 585 + tmp 193 + bin 44), 758 s; A/B ~1.7 GB — the second build's scratch is inferred from the first, shared --out/clone counted once; the 12 GB free-space figure is separate policy, not this measurement"
 cmds_5() {
   cat <<EOF
 $(prologue GO_ROOT "set GO_ROOT to the verified go1.27.4 tree first")

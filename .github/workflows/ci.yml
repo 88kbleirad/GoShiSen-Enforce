@@ -234,7 +234,9 @@ jobs:
     #
     # Why CI does not build the apk itself: the build needs the 3.18 GB
     # digest-pinned OpenWrt SDK image, a network clone of every pinned feed
-    # plus the package source, ~5 GB of scratch space and 10-30 min per build
+    # plus the package source, ~0.9 GB of scratch per build (measured
+    # 2026-11-30: 896 MiB peak on /data, 822 MB work scratch, 758 s —
+    # scripts/release-run.sh step 5) and 10-30 min per build
     # (twice for A/B), and the smoke test needs privileged QEMU. That is a
     # release-host step (scripts/build-apk-release.sh); CI runs the fixtures
     # here and the payload gates (apk-payload-go-gate / apk-payload-govuln-gate)
