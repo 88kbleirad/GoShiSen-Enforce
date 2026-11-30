@@ -224,7 +224,7 @@ The policy YAML schema and semantics are specified in `docs/design/architecture.
 - **Stateful semantics:** the kernel's conntrack metadata decides a packet's state and direction. `NEW` packets are the acceptance event; `ESTABLISHED`/`RELATED` only match connections the policy already accepted (an accepted-tracking set records them). Reply/smuggling traffic for unaccepted connections is dropped even if the tuple matches.
 - Unknown fields, duplicate IDs, malformed CIDRs/ports, invalid states, and port matchers without a protocol are compile errors. `in_iface`/`out_iface` remain reserved and rejected.
 - Check a policy without applying it: `goshisen policy validate --policy-file policies/examples/allow-lab.yaml`.
-- Simulate with state: `goshisen policy simulate --state established ...` (default: stateless).
+- Simulate with state: `goshisen policy simulate --state established ...` (default: stateless). `simulate` builds no accepted set, so an `ESTABLISHED`/`RELATED` rule cannot match there for any input: it requires a connection the daemon's own path accepted earlier. Use `--state new` to check the rules that accept a connection; the reply rule is reachable only in the running daemon.
 
 ## Examples
 

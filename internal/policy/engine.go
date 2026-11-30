@@ -163,8 +163,9 @@ type King struct {
 // tupleKey is an allocation-free 5-tuple key: two 64-bit words carry the
 // address pair (IPv4 in lo/hi as 32-bit halves; IPv6 as the full 128-bit
 // pair) and one 64-bit word carries protocol + both ports
-// (protocol<<32 | srcPort<<16 | dstPort). Unlike the previous
-// fmt.Sprintf-based string key, building it neither allocates nor
+// (protocol<<32 | srcPort<<16 | dstPort) plus an address-family tag in its
+// top bit, so an IPv4 and an IPv6 packet can never share a key. Unlike the
+// previous fmt.Sprintf-based string key, building it neither allocates nor
 // formats, and every field occupies its own bit range, so distinct
 // connections can never alias.
 type tupleKey struct {
@@ -199,6 +200,16 @@ func newTupleKey(p Packet) tupleKey {
 			uint64(b16[4])<<24 | uint64(b16[5])<<16 | uint64(b16[6])<<8 | uint64(b16[7])
 	}
 	k.ppm = uint64(p.Protocol)<<32 | uint64(sport)<<16 | uint64(dport) // #nosec G115 -- Proto enum + uint16 ports: packing is injective
+	if !src.Is4() {
+		// Address-family tag. Without it an IPv4 and an IPv6 packet whose
+		// packed words coincide -- both addresses inside 0.0.0.0/8 and
+		// ::/32, e.g. 10.0.0.5 -> 10.0.0.2 and 0:0:a00:5:1:2:3:4 ->
+		// 0:0:a00:2:5:6:7:8 -- would share an accepted-set key, so a
+		// crafted IPv6 connection could inherit an accepted IPv4
+		// connection's state. Bit 63 of ppm is otherwise free: protocol
+		// occupies bits 32..33 and the ports bits 0..31.
+		k.ppm |= 1 << 63
+	}
 	return k
 }
 
