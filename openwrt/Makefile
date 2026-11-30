@@ -13,32 +13,32 @@ include $(TOPDIR)/rules.mk
 PKG_NAME:=goshisen
 PKG_VERSION:=0.2.10
 # Package version is independent of the CLI release, but for this release
-# it is aligned with the CLI tag (v0.2.9). The daemon source is pinned by
-# PKG_SOURCE_VERSION below (the v0.2.9 tag commit; set by the post-tag pin
+# it is aligned with the CLI tag (v0.2.10). The daemon source is pinned by
+# PKG_SOURCE_VERSION below (the v0.2.10 tag commit; set by the post-tag pin
 # PR after the tag exists — a tag cannot contain its own hash).
 # PKG_RELEASE=1 restarts the package release counter for the new
-# PKG_VERSION (0.2.9-r1 > 0.2.8-r1 under apk ordering).
+# PKG_VERSION (0.2.10-r1 > 0.2.9-r1 under apk ordering).
 PKG_RELEASE:=1
 # NOTE: PKG_SOURCE_VERSION / PKG_MIRROR_HASH are deliberately NOT bumped in
-# this pre-tag PR. They are the POST-tag pin PR's job (pin = the v0.2.9 tag
+# this pre-tag PR. They are the POST-tag pin PR's job (pin = the v0.2.10 tag
 # commit + derived mirror hash), so that the tagged commit's Makefile
-# already carries PKG_VERSION:=0.2.9 — what scripts/release-pretag-check.sh
+# already carries PKG_VERSION:=0.2.10 — what scripts/release-pretag-check.sh
 # (F-01) demands before the tag is created.
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/88kbleirad/GoShiSen-Enforce.git
-# Daemon source SHA = the v0.2.9 tag commit (8e2ae79, tag object aca4823),
+# Daemon source SHA = the v0.2.10 tag commit (4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e, tag object 2311b6e),
 # set by the post-tag pin PR after the tag exists.
 # This is the ONLY daemon source pin; the packaging recipe lives in this
 # checkout (Makefile + files/) and is versioned independently.
-PKG_SOURCE_VERSION:=8e2ae79f6800188d621d292d2311be75f1f2d00a
+PKG_SOURCE_VERSION:=4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e
 # sha256 of the source tarball the SDK produces from a git clone of the
 # pinned commit (PKG_SOURCE_PROTO=git); lets the SDK verify the download
 # (mirror hash). Derived with the committed recipe in the digest-pinned SDK
 # container (scripts/build-apk-release.sh, zero-hash two-pass): pass 1
 # reports `got <hash>`, pass 2 exits 0 with sha256sum of
-# dl/goshisen-0.2.9.tar.zst (516,776 B) equal to the pin.
-PKG_MIRROR_HASH:=590c129f01fcc0fe0fc814b960b140dcc0545ff8758e383ee13cf9acb2e16a64
+# dl/goshisen-0.2.10.tar.zst (573086 B) equal to the pin.
+PKG_MIRROR_HASH:=68eb133c5ab6fff139dbd54a0d09e8051f41255425a5c1bea6b43722f4d18dd0
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 
 # Go binary architecture for the SDK target (amd64 for x86/64, arm64 for
