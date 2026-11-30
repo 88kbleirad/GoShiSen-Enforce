@@ -200,8 +200,10 @@ Run in order. Every item must pass before tagging.
   `scripts/check-apk-build-manifest.sh --manifest build-manifest-A.json
   --compare build-manifest-B.json`). What this does and does not prove:
   `docs/release/release-pin-gate.md` and `packaging/apk-build/README.md`.
-  CI does **not** build the apk (3.18 GB SDK image, feed clones, ~5 GB
-  scratch, 10-30 min per build, privileged QEMU for the smoke); CI runs
+  CI does **not** build the apk (3.18 GB SDK image, feed clones, ~0.9 GB
+  scratch per build — measured 2026-11-30: 896 MiB peak / 822 MB work
+  scratch / 758 s, so A/B ~1.7 GB (the second scratch inferred) — 10-30 min
+  per build, privileged QEMU for the smoke); CI runs
   `tests/ci/apk-build-manifest-test.sh` on every PR
   (`apk-build-manifest-gate (F-01)`) and the payload gates on any apk
   artifact, so recipe regressions still fail before a release.
