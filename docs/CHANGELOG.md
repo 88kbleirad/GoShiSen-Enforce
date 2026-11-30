@@ -17,7 +17,14 @@ validated OpenWrt UCI rendering (`interface`/`api_host`/`policy_file`/
 passed through `env:` and validated (plus a repo-wide guard rule), and release
 notes that print the CLI signing key fingerprint + key ID from this release
 onward. Merged on `main` as #169, #170, #171, #172 and #168; each PR carries
-its planted-bug proof. Scope, upgrade note and pre-tag gates:
+its planted-bug proof. Also in this release: #181 — the stateful
+accepted-connection key (`tupleKey`) could collide across address families (an
+IPv4 address pair and an IPv6 address pair packed to the same words when both
+addresses sat inside `0.0.0.0/8` and `::/32`), so a packet could match a
+connection the policy had accepted for the other family; the key now carries an
+address-family tag, with regression tests in
+`internal/policy/tuplekey_family_test.go` and the P9 invariant in
+`internal/policy/properties_test.go`. Scope, upgrade note and pre-tag gates:
 [`docs/release/proposal-v0.2.10-scope.md`](release/proposal-v0.2.10-scope.md).
 No release is cut yet; v0.2.9 remains the latest.
 
