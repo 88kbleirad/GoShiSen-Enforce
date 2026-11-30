@@ -70,4 +70,21 @@ func TestTupleKeySemantics(t *testing.T) {
 		}
 		seen[newTupleKey(p)] = true
 	}
+
+	// Regression: the address family must be part of the key. With both
+	// addresses inside 0.0.0.0/8 and ::/32 the packed words coincide, so
+	// without a family tag these two distinct connections alias and a
+	// crafted IPv6 packet inherits an accepted IPv4 connection's state.
+	fam4 := pkt("10.0.0.5", "10.0.0.2", 12345, 8080, DirOriginal)
+	fam6 := pkt("0:0:a00:5:1:2:3:4", "0:0:a00:2:5:6:7:8", 12345, 8080, DirOriginal)
+	if newTupleKey(fam4) == newTupleKey(fam6) {
+		t.Errorf("address-family aliasing: %+v == %+v", fam4, fam6)
+	}
+	dhcp4 := pkt("0.0.0.0", "255.255.255.255", 68, 67, DirOriginal)
+	dhcp4.Protocol = ProtoUDP
+	dhcp6 := pkt("::", "0:0:ffff:ffff:1:2:3:4", 68, 67, DirOriginal)
+	dhcp6.Protocol = ProtoUDP
+	if newTupleKey(dhcp4) == newTupleKey(dhcp6) {
+		t.Errorf("address-family aliasing: %+v == %+v", dhcp4, dhcp6)
+	}
 }

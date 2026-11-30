@@ -69,11 +69,11 @@ already zero-alloc. The hot cost was the **stateful accepted-set**:
 1. `internal/policy/engine.go` — `tupleKey` string → struct `tupleKey
    {lo, hi uint64; ppm uint64}` (5-tuple packed: v4 as two 32-bit
    halves; v6 as full 128-bit pair; protocol<<32 | srcPort<<16 |
-   dstPort in 64 bits). Reply
+   dstPort, plus an address-family tag in ppm bit 63, in 64 bits). Reply
    canonicalization preserved (swap src/dst + ports when
    `Direction == DirReply`). `sync.Map` → `sync.RWMutex` + map.
    Pinned by `internal/policy/tuplekey_test.go` (v4/v6 reply mapping,
-   distinct-connection non-collision).
+   distinct-connection non-collision, v4/v6 family non-collision).
 2. `internal/policy/engine.go` — `Rule` compacted: `States []State` →
    `StateMask uint16` (single bit test, no slice scan); `*PortRange` →
    value `PortRange` + `HasSrcPort`/`HasDstPort` bools.
