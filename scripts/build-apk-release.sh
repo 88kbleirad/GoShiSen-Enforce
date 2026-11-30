@@ -23,6 +23,12 @@
 # Inputs are explicit and pinned; every one is verified before use:
 #   --commit <sha|ref>   commit whose openwrt/ + packaging/apk-build/ files
 #                        are used (default HEAD of the repo)
+#   --tag <vX.Y.Z>       release tag this build is for. Runs
+#                        scripts/check-apk-build-pin.sh first and refuses a
+#                        commit whose openwrt/Makefile does not pin
+#                        PKG_SOURCE_VERSION to that tag's commit — i.e. the
+#                        post-tag pin commit, never the tag commit (a tag
+#                        cannot contain its own hash). Omit for test builds.
 #   --sdk-image <ref>    default: the digest pinned in
 #                        .github/workflows/apk-sign.yml (read at run time,
 #                        so script and workflow cannot drift apart)
@@ -68,6 +74,7 @@ SDK_CONFIG_REL="packaging/apk-build/sdk-x86_64.config"
 APK_SIGN_WORKFLOW="$ROOT/.github/workflows/apk-sign.yml"
 
 COMMIT="HEAD"
+TAG_REF=""
 SDK_IMAGE=""
 GO_ROOT=""
 PKG_VERSION_OVERRIDE=""
@@ -85,7 +92,7 @@ PRINT_CONTAINER_SCRIPT=""
 usage() {
   sed -n '/^# Usage (two independent builds/,/^#     --work/p' "$0" >&2
   echo "usage: $0 --out DIR [--commit REF] [--label A|B] [--work DIR]" >&2
-  echo "         [--pkg-version V] [--pkg-source-version SHA] [--mirror-hash SHA256]" >&2
+  echo "         [--tag vX.Y.Z] [--pkg-version V] [--pkg-source-version SHA] [--mirror-hash SHA256]" >&2
   echo "         [--go-root DIR | download the pinned tarball] [--sdk-image REF] [--keep-work]" >&2
   echo "         [--print-container-script derive|derive2|build]   # pre-flight: pipe it to bash -n" >&2
   exit 2
@@ -94,6 +101,7 @@ usage() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --commit) COMMIT="${2:?}"; shift 2 ;;
+    --tag) TAG_REF="${2:?}"; shift 2 ;;
     --sdk-image) SDK_IMAGE="${2:?}"; shift 2 ;;
     --go-root) GO_ROOT="${2:?}"; shift 2 ;;
     --pkg-version) PKG_VERSION_OVERRIDE="${2:?}"; shift 2 ;;
@@ -258,6 +266,16 @@ for d in "$OUT" "$WORK"; do
 done
 if [ -n "$MIRROR_HASH" ]; then
   [[ "$MIRROR_HASH" =~ ^[0-9a-f]{64}$ ]] || die "--mirror-hash must be 64 lowercase hex chars"
+fi
+
+# Pre-build source-pin guard (release step 5): the recipe at the commit being
+# built must pin the release tag's commit. A tag cannot contain its own hash
+# (openwrt/Makefile), so the tag commit's Makefile still pins the PREVIOUS
+# release; building there would embed the previous daemon. Refuse before any
+# container work instead of letting release-pin-gate.sh notice after the build.
+if [ -n "$TAG_REF" ]; then
+  bash "$ROOT/scripts/check-apk-build-pin.sh" --tag "$TAG_REF" --repo "$ROOT" --commit "$COMMIT_SHA" \
+    || die "--commit $COMMIT_SHA does not carry the $TAG_REF source pin (see the check above)"
 fi
 
 command -v docker >/dev/null 2>&1 || die "docker not available"

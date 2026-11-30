@@ -76,6 +76,8 @@ run 2 --tag "$TAG" --dry-run --execute
 grep_out "usage:"
 
 run 2 --tag "$TAG" --frobnicate
+run 2 --tag "$TAG" --dry-run --build-commit deadbeef
+grep_out "invalid --build-commit"
 run 2 --tag "$TAG" --dry-run --from-step 0
 grep_out "1..12"
 
@@ -117,7 +119,8 @@ grep_out "Resume semantics of --execute"
 grep_out "bash scripts/release-pretag-check.sh --tag $TAG"
 grep_out "git tag -a $TAG"
 grep_out "gh run watch"
-grep_out 'scripts/build-apk-release.sh --commit "$PIN"'
+grep_out 'bash scripts/check-apk-build-pin.sh --tag '"$TAG"' --commit "$BUILD_COMMIT"'
+grep_out 'scripts/build-apk-release.sh --commit "$BUILD_COMMIT" --tag '"$TAG"
 grep_out '--manifest "$OUT/build-manifest-A.json" --compare "$OUT/build-manifest-B.json"'
 deny_out "import json"          # the A/B compare is the committed gate, not a snippet
 grep_out "A/B mismatch on .artifacts.apk.sha256"
@@ -141,6 +144,7 @@ if grep -nE '<[A-Za-z][A-Za-z0-9._-]*>' <<<"$OUT"; then
 fi
 grep_out ': "${GO_ROOT:?set GO_ROOT'
 grep_out ': "${OUT:?set OUT'
+grep_out ': "${BUILD_COMMIT:?set BUILD_COMMIT'
 grep_out ': "${PIN:?set PIN'
 grep_out ': "${ASSETS_DIR:?set ASSETS_DIR'
 grep_out ': "${ENV_ID:?set ENV_ID'
@@ -199,6 +203,15 @@ tag_line="$(grep -n "git tag -a $TAG" <<<"$tag_block" | cut -d: -f1 || true)"
 [ "$gate_line" -lt "$tag_line" ] || fail "step 2 tags before the pre-tag gate (D-3)"
 grep -q 'git rev-parse origin/main' <<<"$tag_block" || fail "step 2 does not require HEAD == origin/main (D-3)"
 grep -q 'git ls-remote origin refs/tags/'"$TAG" <<<"$tag_block" || fail "step 2 does not verify the pushed tag (D-3)"
+
+# Step 5: the source-pin guard runs before the first build, so a wrong
+# BUILD_COMMIT stops in seconds instead of after two container builds.
+b5="$(run_block 5)"
+pin_line="$(grep -n 'check-apk-build-pin.sh' <<<"$b5" | head -n1 | cut -d: -f1 || true)"
+build_line="$(grep -n 'scripts/build-apk-release.sh' <<<"$b5" | head -n1 | cut -d: -f1 || true)"
+[ -n "$pin_line" ] || fail "step 5 has no pre-build source-pin check"
+[ -n "$build_line" ] || fail "step 5 has no build command"
+[ "$pin_line" -lt "$build_line" ] || fail "step 5 builds before checking the source pin"
 
 # D-1: step 11's flip is gated by the asset check in the same chain.
 flip_block="$(run_block 11)"
@@ -331,16 +344,17 @@ grep -q '| 1 | agent | skipped | - |' "$TMP/ev1/run.md" || fail "step 1 not reco
 # ---- execute: a step whose inputs are missing never runs -----------------
 run 7 --tag "$TAG" --execute --repo "$FX" --from-step 5 --evidence-dir "$TMP/ev2"
 grep_out "needs input"
-grep_out "GO_ROOT OUT PIN"
+grep_out "GO_ROOT OUT BUILD_COMMIT"
 grep -q '| 5 | agent | input-required | - |' "$TMP/ev2/run.md" || fail "missing-input step not recorded"
 [ ! -e "$TMP/ev2/outputs/05-step.log" ] || fail "a missing-input step ran anyway"
 
 # ... and the same step prints concrete assignments when the inputs are given
 # (dry-run shape check only: the real build needs the SDK image and ~30 min,
 # so this asserts the guard/assignment, not a build).
-run 0 --tag "$TAG" --dry-run --repo "$FX" --go-root /tmp/go --out /tmp/out
+run 0 --tag "$TAG" --dry-run --repo "$FX" --go-root /tmp/go --out /tmp/out --build-commit HEAD
 grep_out "GO_ROOT='/tmp/go'"
 grep_out "OUT='/tmp/out'"
+grep_out "BUILD_COMMIT='$(git -C "$FX" rev-parse HEAD)'"
 deny_out "<go-root>"
 
 # ---- the signing dispatch's expected_sha256 comes from the build manifest --
