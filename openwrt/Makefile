@@ -27,18 +27,18 @@ PKG_RELEASE:=1
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/88kbleirad/GoShiSen-Enforce.git
-# Daemon source SHA = the v0.2.10 tag commit (4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e, tag object 86a5daa),
+# Daemon source SHA = the v0.2.10 tag commit (4bd3e6be93d165ea93bf9c2d6cbfb4e3a96ff543, tag object 223e446),
 # set by the post-tag pin PR after the tag exists.
 # This is the ONLY daemon source pin; the packaging recipe lives in this
 # checkout (Makefile + files/) and is versioned independently.
-PKG_SOURCE_VERSION:=4e08ba8391c8b74d0b83e9a7cb320f87c7e5693e
+PKG_SOURCE_VERSION:=4bd3e6be93d165ea93bf9c2d6cbfb4e3a96ff543
 # sha256 of the source tarball the SDK produces from a git clone of the
 # pinned commit (PKG_SOURCE_PROTO=git); lets the SDK verify the download
 # (mirror hash). Derived with the committed recipe in the digest-pinned SDK
 # container (scripts/build-apk-release.sh, zero-hash two-pass): pass 1
 # reports `got <hash>`, pass 2 exits 0 with sha256sum of
-# dl/goshisen-0.2.10.tar.zst (573086 B) equal to the pin.
-PKG_MIRROR_HASH:=68eb133c5ab6fff139dbd54a0d09e8051f41255425a5c1bea6b43722f4d18dd0
+# dl/goshisen-0.2.10.tar.zst (573666 B) equal to the pin.
+PKG_MIRROR_HASH:=41f097f41c0c042e923f9caf5aa6641c1b0442ec6467781dc8596af74497957b
 PKG_SOURCE_SUBDIR:=$(PKG_NAME)-$(PKG_VERSION)
 
 # Go binary architecture for the SDK target (amd64 for x86/64, arm64 for
