@@ -170,3 +170,34 @@ func TestInitQueueMaxlenZeroKeepsWorking(t *testing.T) {
 		t.Errorf("rendered config does not carry queue_maxlen: 0:\n%s", rendered)
 	}
 }
+
+// TestInitValidationSurvivesBusyBoxTr pins the control-character check to
+// behaviour the target actually has. The daemon starts from a BusyBox init
+// script, and BusyBox tr does not implement POSIX classes: `tr -d
+// '[:cntrl:]'` deletes the literal characters [, :, c, n, t, r, l, ]
+// instead of the control bytes, so a class-based check rejects every
+// realistic policy path on OpenWrt while passing on the CI host's GNU tr.
+// Found on the v0.2.10 lab: the packaged `/etc/goshisen/policy.yaml` was
+// refused at start. The run below shims `tr` to fail on a SET carrying
+// "[:" — BusyBox cannot honour one — so a reintroduced class-based check
+// fails this test.
+func TestInitValidationSurvivesBusyBoxTr(t *testing.T) {
+	shim := t.TempDir()
+	trShim := "#!/bin/sh\n" +
+		`case "$2" in *"[:"*) echo "tr: POSIX character classes are not supported" >&2; exit 1 ;; esac` + "\n" +
+		"exec /usr/bin/tr \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(shim, "tr"), []byte(trShim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	policy := filepath.Join(t.TempDir(), "policy.yaml")
+	if err := os.WriteFile(policy, []byte("version: 1\ndefault_action: DROP\nrules: []\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rendered, stderr, rc := renderConfigPath(t, uciBase(), policy, shim+":/usr/bin:/bin")
+	if rc != 0 {
+		t.Fatalf("render refused a clean policy path when tr cannot handle a POSIX class (BusyBox): %s", stderr)
+	}
+	if !strings.Contains(rendered, "policy_file: "+policy+"\n") {
+		t.Errorf("rendered config does not carry the policy path %q:\n%s", policy, rendered)
+	}
+}

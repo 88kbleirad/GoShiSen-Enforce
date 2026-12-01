@@ -88,10 +88,17 @@ normalize_port() {
 validate_plain() {
 	local opt="$1" val="$2"
 
-	if [ "$(printf '%s' "$val" | tr -d '[:cntrl:]')" != "$val" ]; then
+	# A shell pattern, not `tr -d '[:cntrl:]'`: the target's BusyBox tr does
+	# not implement POSIX classes and deletes the literal characters of the
+	# class instead — which rejected every realistic policy path on OpenWrt
+	# while passing on a GNU host (found on the v0.2.10 lab). ash's case
+	# patterns do honour the class.
+	case "$val" in
+	*[[:cntrl:]]*)
 		uci_err "$opt '$val' contains control characters; refusing to start"
 		return 1
-	fi
+		;;
+	esac
 	if printf '%s' "$val" | grep -qF -e '"' -e "'" -e '`' -e '$' -e '#' -e '\'; then
 		uci_err "$opt '$val' contains quotes, '#' or shell metacharacters; refusing to start"
 		return 1
