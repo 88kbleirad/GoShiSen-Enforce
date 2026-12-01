@@ -49,6 +49,14 @@ func renderPorts(t *testing.T, uci map[string]string) (yaml, stderr string, rc i
 // The caller's map is not mutated.
 func renderConfig(t *testing.T, uci map[string]string, policyFile string) (yaml, stderr string, rc int) {
 	t.Helper()
+	return renderConfigPath(t, uci, policyFile, "/usr/bin:/bin")
+}
+
+// renderConfigPath is renderConfig with an explicit PATH for the script, so a
+// test can hand it the tools the target has (BusyBox) instead of the CI
+// host's GNU ones.
+func renderConfigPath(t *testing.T, uci map[string]string, policyFile, path string) (yaml, stderr string, rc int) {
+	t.Helper()
 	vals := maps.Clone(uci)
 	if vals == nil {
 		vals = map[string]string{}
@@ -102,7 +110,7 @@ cat "$CONFIG_PATH"
 	cfgPath := filepath.Join(t.TempDir(), "config.yaml")
 	uciCfg := filepath.Join(t.TempDir(), "goshisen-uci-config")
 	cmd.Env = append(os.Environ(),
-		"PATH=/usr/bin:/bin",
+		"PATH="+path,
 		"TEST_CONFIG_PATH="+cfgPath,
 		"UCI_CONFIG_PATH="+uciCfg,
 	)
