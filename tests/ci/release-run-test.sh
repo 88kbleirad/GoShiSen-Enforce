@@ -144,6 +144,7 @@ if grep -nE '<[A-Za-z][A-Za-z0-9._-]*>' <<<"$OUT"; then
 fi
 grep_out ': "${GO_ROOT:?set GO_ROOT'
 grep_out ': "${OUT:?set OUT'
+grep_out ': "${APK_TOOL:?set APK_TOOL'
 grep_out ': "${BUILD_COMMIT:?set BUILD_COMMIT'
 grep_out ': "${PIN:?set PIN'
 grep_out ': "${ASSETS_DIR:?set ASSETS_DIR'
@@ -347,6 +348,19 @@ grep_out "needs input"
 grep_out "GO_ROOT OUT BUILD_COMMIT"
 grep -q '| 5 | agent | input-required | - |' "$TMP/ev2/run.md" || fail "missing-input step not recorded"
 [ ! -e "$TMP/ev2/outputs/05-step.log" ] || fail "a missing-input step ran anyway"
+
+# step 6 has its own required input: an executable apk-tools v3 binary. An
+# apk v3 package is not a tar, so without it the gates fail only after the
+# ~30 min A/B build.
+run 7 --tag "$TAG" --execute --repo "$FX" --from-step 6 --out /tmp/out --evidence-dir "$TMP/ev2b"
+grep_out "STOP — step 6 needs input"
+grep_out "needs input: APK_TOOL"
+grep -q '| 6 | agent | input-required | - |' "$TMP/ev2b/run.md" || fail "step 6 missing-input not recorded"
+# a path that is not an executable is refused before anything runs
+run 2 --tag "$TAG" --execute --repo "$FX" --from-step 6 --out /tmp/out \
+  --apk-tool /nonexistent/apk --evidence-dir "$TMP/ev2c"
+grep_out "invalid --apk-tool"
+[ ! -e "$TMP/ev2c" ] || fail "an invalid --apk-tool still wrote evidence"
 
 # ... and the same step prints concrete assignments when the inputs are given
 # (dry-run shape check only: the real build needs the SDK image and ~30 min,
