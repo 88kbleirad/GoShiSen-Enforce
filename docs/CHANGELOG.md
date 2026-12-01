@@ -26,7 +26,13 @@ address-family tag, with regression tests in
 `internal/policy/tuplekey_family_test.go` and the P9 invariant in
 `internal/policy/properties_test.go`. Scope, upgrade note and pre-tag gates:
 [`docs/release/proposal-v0.2.10-scope.md`](release/proposal-v0.2.10-scope.md).
-No release is cut yet; v0.2.9 remains the latest.
+Tag `v0.2.10` exists (`86a5daa` → `4e08ba8`) and the CLI archives are built,
+but nothing is signed or published yet — v0.2.9 remains the latest. Post-tag
+fix: #186 — the OpenWrt init script's control-character check used
+`tr -d '[:cntrl:]'`, which BusyBox tr does not implement (it deletes the
+literal characters of the class), so the package refused every realistic
+`policy_file` at start; the check is now an ash `case` pattern, guarded by
+`TestInitValidationSurvivesBusyBoxTr` (found on the v0.2.10 lab smoke).
 
 ## Unreleased — release-run wrapper (P3.11, issue #142)
 
