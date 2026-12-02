@@ -194,6 +194,19 @@ jobs:
       - name: Local backup-key check fixtures
         run: bash tests/ci/check-backup-key-test.sh
 
+  apk-verify-untrusted:
+    # scripts/apk-verify.sh is the only gate between an UNTRUSTED OpenWrt
+    # package and /etc/apk/keys. Its negative exit codes (4 for UNTRUSTED,
+    # a sha256 mismatch or unrecognised output; 2 for a missing file) had no
+    # test, so a regression that printed VERIFY-FAIL and exited 0 passed CI.
+    # The fixtures use a stub APK_TOOL (no apk-tools binary needed).
+    name: apk-verify negative exit codes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: apk-verify exit-code fixtures
+        run: bash tests/ci/apk-verify-untrusted-test.sh
+
   release-notes-verification-key:
     # #168: the release body must print the CLI key fingerprint + key ID a user
     # can check, computed from the committed anchor, idempotently, and the

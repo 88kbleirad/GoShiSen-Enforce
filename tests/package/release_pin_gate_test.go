@@ -465,3 +465,68 @@ func TestGateS005ChecksFailWithOldToolchain(t *testing.T) {
 		t.Fatalf("expected Go-version failure message, got:\n%s", out)
 	}
 }
+
+// runPinGateTag mirrors runPinGate with an explicit tag: the other helpers
+// hardcode v0.2.4, so the Makefile/tag version agreement is only exercised
+// when the two can disagree.
+func runPinGateTag(t *testing.T, dir, apkName, payloadVersion, tag string) (string, error) {
+	t.Helper()
+	payload := filepath.Join(dir, "payload")
+	if err := os.WriteFile(payload, []byte("#!/bin/sh\necho \"goshisen "+payloadVersion+"\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("bash", filepath.Join(repoRoot(t), "scripts", "release-pin-gate.sh"),
+		"--apk", apkName,
+		"--tag", tag,
+		"--payload", payload)
+	cmd.Env = append(os.Environ(), "GATE_REPO="+dir)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestGateMakefileVersionMismatchFails pins the gate's first check: a tag
+// whose openwrt/Makefile still carries another PKG_VERSION must be rejected.
+// Measured gap: deleting that check left every TestGate* case green, so the
+// "the version bump must have landed before the tag" guarantee was untested.
+func TestGateMakefileVersionMismatchFails(t *testing.T) {
+	dir, _, _ := newGateRepo(t, "0.2.4", "1", pinTip, false, false)
+	// The same commit also carries v0.9.9, and the pin is that commit, so
+	// only the version comparison can fail.
+	git(t, dir, "tag", "-a", "v0.9.9", "-m", "v0.9.9")
+	out, err := runPinGateTag(t, dir, "goshisen-0.9.9-r1.apk", "0.9.9", "v0.9.9")
+	if err == nil {
+		t.Fatalf("expected failure on Makefile/tag version mismatch, got success:\n%s", out)
+	}
+	if !strings.Contains(out, "PKG_VERSION=0.2.4 does not match tag version 0.9.9") {
+		t.Fatalf("expected the version-mismatch message, got:\n%s", out)
+	}
+}
+
+// TestGatePinNotAncestorFails pins the gate's ancestry check: a pin that
+// exists but is not reachable from the tag (a commit on a side branch) must
+// fail on ancestry, not be reported as "not found". Measured gap: mutating
+// that branch to pass left every TestGate* case green.
+func TestGatePinNotAncestorFails(t *testing.T) {
+	dir, _, first := newGateRepo(t, "0.2.4", "1", pinAnc, false, true)
+	// Side commit off the first commit; the v0.2.4 tag stays on the main
+	// line, so the side commit can never be its ancestor.
+	git(t, dir, "checkout", "-q", "-b", "side", first)
+	// A file at the root: the `first` tree has no docs/ directory.
+	if err := os.WriteFile(filepath.Join(dir, "side.txt"), []byte("side\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "side")
+	side := strings.TrimSpace(git(t, dir, "rev-parse", "HEAD"))
+	// The Makefile version matches the tag, so only ancestry can fail.
+	makefileWith(t, dir, "0.2.4", "1", side)
+	git(t, dir, "add", "openwrt/Makefile")
+	git(t, dir, "commit", "-q", "-m", "makefile")
+	out, err := runPinGate(t, dir, "goshisen-0.2.4-r1.apk", "0.2.4")
+	if err == nil {
+		t.Fatalf("expected failure for a pin outside the tag history, got success:\n%s", out)
+	}
+	if !strings.Contains(out, "is not an ancestor of tag v0.2.4") {
+		t.Fatalf("expected the ancestry-failure message, got:\n%s", out)
+	}
+}
