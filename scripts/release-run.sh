@@ -196,10 +196,12 @@ REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
 # assignment when the runner knows the value, else an abort-if-unset guard.
 prologue() {
   local var="$1" msg="$2" val="${!1:-}"
+  # One trailing backslash (a line continuation). The previous form emitted two,
+  # so a pasted block ran a stray "\" command after the guard.
   if [ -n "$val" ]; then
-    printf "%s='%s' && \\\\\n" "$var" "$val"
+    printf "%s='%s' && %s\n" "$var" "$val" '\'
   else
-    printf ': "${%s:?%s}" && \\\\\n' "$var" "$msg"
+    printf ': "${%s:?%s}" && %s\n' "$var" "$msg" '\'
   fi
 }
 
@@ -499,7 +501,8 @@ cmds_10() {
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
 gh release upload $TAG "\$SIGNED_APK" --clobber && \\
 { cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
-gh release edit $TAG --notes-file /tmp/$TAG-notes.md
+gh release edit $TAG --notes-file /tmp/$TAG-notes.md && \\
+scripts/release-verdict.sh write --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK"
 EOF
 }
 expect_10() {
@@ -507,35 +510,74 @@ expect_10() {
 apk verify --keys-dir /etc/apk/keys -> OK
 published draft carries the signed goshisen-$VER-r1.apk and the notes
 the published body prints the CLI signing key fingerprint + key ID (## Verification key)
+the step-10 verdict file is written; step 11 refuses to publish without it
 EOF
 }
 note_10() {
-  cat <<'EOF'
+  cat <<EOF
 the signed artifact is attached by hand: apk-sign.yml deliberately cannot
 publish, so the wrapper prints the upload instead of doing it.
+The verdict file is $EVID/step10-verdict.txt (scripts/release-verdict.sh
+format: verdict/tag/apk/apk_sha256/apk_created/smoke_started/recorded_at).
+scripts/openwrt-upgrade-e2e.sh writes the same file at the end of a PASS when
+RELEASE_VERDICT_FILE and RELEASE_VERDICT_TAG are exported to the lab run.
 EOF
 }
 
 TITLE[11]="Publish flip"
 OWNER[11]=maintainer; MUTATES[11]=yes
-GATE[11]="steps 3-10 all green; the draft is complete"
+GATE[11]="a recorded step-10 PASS verdict for the signed apk being published, the apk's digest in the draft and the 20-name asset list; steps 3-10 all green"
 cmds_11() {
   cat <<EOF
-# the gate must pass (non-zero exit on a short or wrong asset list) before
-# the irreversible flip; jq -e exits 1 unless the expression is true
-gh release view $TAG --json isDraft,assets | jq -e '.isDraft == true and ([.assets[].name] | sort == ["checksums.txt","checksums.txt.provenance.json","checksums.txt.provenance.json.sig","checksums.txt.sig","goshisen-$VER-r1.apk","goshisen-linux-amd64.tar.gz","goshisen-linux-amd64.tar.gz.provenance.json","goshisen-linux-amd64.tar.gz.provenance.json.sig","goshisen-linux-amd64.tar.gz.sig","goshisen-linux-arm64.tar.gz","goshisen-linux-arm64.tar.gz.provenance.json","goshisen-linux-arm64.tar.gz.provenance.json.sig","goshisen-linux-arm64.tar.gz.sig","provenance-index.txt","provenance-index.txt.sig","public_key.pem","sbom.spdx.json","sbom.spdx.json.provenance.json","sbom.spdx.json.provenance.json.sig","sbom.spdx.json.sig"])' && \\
+# Refuses to publish unless step 10 recorded a verdict for THIS tag: a PASS
+# naming the sha256 of the signed apk being published, recorded later than the
+# apk's creation. Order matters: verdict check, then the apk digest in the
+# draft, then the asset list, then the irreversible flip. Every command is
+# chained with && so a failure never reaches the flip.
+$(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
+RECORDED_SHA="\$(scripts/release-verdict.sh check --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK")" && \\
+DRAFT_JSON="\$(mktemp)" && ASSET_NAMES="\$(mktemp)" && \\
+gh release view $TAG --json isDraft,assets > "\$DRAFT_JSON" && \\
+printf '%s\n' \\
+checksums.txt \\
+checksums.txt.provenance.json \\
+checksums.txt.provenance.json.sig \\
+checksums.txt.sig \\
+goshisen-$VER-r1.apk \\
+goshisen-linux-amd64.tar.gz \\
+goshisen-linux-amd64.tar.gz.provenance.json \\
+goshisen-linux-amd64.tar.gz.provenance.json.sig \\
+goshisen-linux-amd64.tar.gz.sig \\
+goshisen-linux-arm64.tar.gz \\
+goshisen-linux-arm64.tar.gz.provenance.json \\
+goshisen-linux-arm64.tar.gz.provenance.json.sig \\
+goshisen-linux-arm64.tar.gz.sig \\
+provenance-index.txt \\
+provenance-index.txt.sig \\
+public_key.pem \\
+sbom.spdx.json \\
+sbom.spdx.json.provenance.json \\
+sbom.spdx.json.provenance.json.sig \\
+sbom.spdx.json.sig > "\$ASSET_NAMES" && \\
+jq -e --arg sha "\$RECORDED_SHA" '[.assets[] | select(.name == "goshisen-$VER-r1.apk") | .digest] | .[0] == "sha256:" + \$sha' "\$DRAFT_JSON" && \\
+jq -e --rawfile want "\$ASSET_NAMES" '.isDraft == true and (([.assets[].name] | sort) == (\$want | split("\n") | map(select(length > 0)) | sort))' "\$DRAFT_JSON" && \\
 gh release edit $TAG --draft=false
 EOF
 }
 expect_11() {
   cat <<EOF
-draft=true with 20 assets before the flip; published after it
+verdict PASS naming the published apk sha256, recorded after that apk existed
+draft=true with the 20 expected assets and that digest before the flip; published after it
 EOF
 }
 note_11() {
-  cat <<'EOF'
-irreversible in practice (a published release may be re-edited, never
-silently withdrawn): only the maintainer flips it.
+  cat <<EOF
+without the recorded verdict the block cannot reach the flip: a missing file,
+verdict=FAIL, this tag missing, a different apk sha256 or a recorded_at that is
+not later than the apk's creation all exit non-zero first. The verdict file is
+$EVID/step10-verdict.txt (format: scripts/release-verdict.sh header); the asset
+list is one name per line in a temp file, so a wrapped paste cannot silently
+shorten it.
 EOF
 }
 

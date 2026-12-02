@@ -433,5 +433,21 @@ apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
 stop_serve
 stop_server
 
+# Optional verdict record: scripts/release-run.sh step 11 refuses to publish
+# without a step-10 verdict (a PASS naming the signed apk's sha256, recorded
+# later than the apk's creation). Opt-in and additive: with the variables unset
+# this does nothing, and it cannot change a check or this script's exit status.
+if [ -n "${RELEASE_VERDICT_FILE:-}" ]; then
+    if [ -z "${RELEASE_VERDICT_TAG:-}" ]; then
+        note "WARN: RELEASE_VERDICT_FILE is set without RELEASE_VERDICT_TAG; no verdict written"
+    elif "$ROOT/scripts/release-verdict.sh" write --file "$RELEASE_VERDICT_FILE" \
+            --tag "$RELEASE_VERDICT_TAG" --apk "$NEW_APK" \
+            --probes-leaked "0/$PROBE_TOTAL" >/dev/null; then
+        note "step-10 verdict written: $RELEASE_VERDICT_FILE"
+    else
+        note "WARN: could not write the step-10 verdict ($RELEASE_VERDICT_FILE); step 11 will refuse to publish"
+    fi
+fi
+
 note "PASS: upgrade switched running daemon to new binary (pid $OLD_PID -> $NEW_PID; exe $NEW_EXE); 0/$PROBE_TOTAL deny probes passed during upgrade; queues 100/101 bound; positive control on new binary passed."
 exit 0
