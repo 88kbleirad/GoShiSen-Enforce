@@ -107,7 +107,12 @@ set -euo pipefail
 case "${1:-}" in
   release)
     case "${2:-}" in
-      view) cat "$STUB_BODY" ;;
+      view)
+        case "$*" in
+          *"--json isDraft"*) echo "${STUB_ISDRAFT:-true}" ;;
+          *) cat "$STUB_BODY" ;;
+        esac
+        ;;
       edit)
         shift 2
         while [ "$#" -gt 0 ]; do
@@ -141,9 +146,10 @@ cond = str(step[0].get("if", ""))
 assert "inputs.dry_run" in cond and "!" in cond, f"unexpected guard: {cond!r}"
 PY
 
-run_step() {
+run_step() { # run_step [isDraft] — a draft release unless told otherwise
   ( cd "$TMP/ws" \
     && RELEASE_TAG=v0.2.10 RUNNER_TEMP="$TMP/runner-temp" STUB_BODY="$TMP/body.md" \
+       STUB_ISDRAFT="${1:-true}" \
        PATH="$TMP/bin:$PATH" bash "$TMP/step.sh" > "$TMP/step.out" 2>&1 )
 }
 
@@ -155,6 +161,17 @@ grep -qF "$FP" "$TMP/body.md" || fail "the draft body does not carry the anchor 
 run_step || { cat "$TMP/step.out" >&2; fail "the workflow step failed on its re-run"; }
 headings="$(grep -c '^## Verification key$' "$TMP/body.md" || true)"
 [ "$headings" -eq 1 ] || fail "re-run duplicated the block ($headings headings); it must be idempotent"
+
+# A published release's body is frozen: the step must make no edit at all.
+# The body deliberately lacks the fingerprint block, so a step without the
+# isDraft guard would append it (and fail here).
+printf 'published body without the block\n' > "$TMP/body.md"
+cp "$TMP/body.md" "$TMP/body-before-published.md"
+run_step false || { cat "$TMP/step.out" >&2; fail "the step failed on a published release"; }
+cmp -s "$TMP/body-before-published.md" "$TMP/body.md" \
+  || fail "the step rewrote the body of a published release"
+grep -q 'leaving its body untouched' "$TMP/step.out" \
+  || fail "the step did not report leaving a published release's body untouched"
 
 # --- 5. release-run.sh step 10 reuses the same generator -------------------
 grep -q 'release-notes-verification-key.sh' "$RUNNER" \
