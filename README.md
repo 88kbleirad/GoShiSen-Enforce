@@ -66,6 +66,34 @@ sudo make integration    # real netns scenarios, needs root (CAP_NET_ADMIN)
 
 CI runs the full integration suite on GitHub-hosted runners.
 
+## Verifying releases
+
+Each release body carries a `## Verification key` block, and the same keys are
+committed in `keys/`:
+
+| Role | Fingerprint (SHA-256 of the DER SubjectPublicKeyInfo) | Key ID (first 16 hex of the raw key) |
+| --- | --- | --- |
+| CLI release key, v0.2.10 and later | `e9b4bf1194ce90d2377720102748460404eacbc7aba9aa8ad48532cd63294fb9` | `bdda690b97a4f49e` |
+| CLI release key, v0.2.1–v0.2.9 (retired) | `24215e016621925215dec0ad6ea14ac74253a4e97249a973e89d649a2217cca0` | `f955ede984245d64` |
+| OpenWrt apk anchor (never rotated) | `542bb7ae9058fee9b4d37ed30b0af44f234ea7cb8866daa1ffc71a7bc37c839d` | — |
+
+Releases through v0.2.9 were signed with the retired CLI key, whose public half
+is kept as `keys/goshisen-release-2026-11-13.pub.pem`; v0.2.10 and later use
+`keys/goshisen-release.pub.pem`, which is also the `public_key.pem` shipped with
+each release. OpenWrt packages are signed with the apk anchor — the CLI key
+never belongs in `/etc/apk/keys/`.
+
+What this proves, and what it does not: the fingerprint in the repository and
+the one in the release body are generated from the same repository file by the
+same pipeline, and the tag's committed anchor is that same file, so the values
+agree **by construction**. The checks catch a substituted download, a stale key
+or an archive signed with the wrong key; they are **not** an independent trust
+root — someone who can alter the repository before a release could change the
+key, the notes and the tag together. Tag signing is planned but not enabled.
+
+Commands: [`docs/installation.md`](docs/installation.md) (install from release
+binaries) and [`docs/openwrt.md`](docs/openwrt.md) (apk signing and install).
+
 ## Documentation
 
 | Document | Contents |
