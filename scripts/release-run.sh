@@ -27,8 +27,8 @@
 # Usage:
 #   scripts/release-run.sh --tag vX.Y.Z --dry-run
 #   scripts/release-run.sh --tag vX.Y.Z --execute [--from-step N]
-#     [--repo DIR] [--go-root DIR] [--out DIR] [--assets-dir DIR]
-#     [--evidence-dir DIR] [--repo-slug OWNER/NAME]
+#     [--repo DIR] [--go-root DIR] [--apk-tool PATH] [--out DIR]
+#     [--assets-dir DIR] [--evidence-dir DIR] [--repo-slug OWNER/NAME]
 #
 # Exit codes:
 #   0  PASS (dry-run printed, or every agent step completed)
@@ -56,6 +56,7 @@ GO_ROOT=""
 OUT=""
 ASSETS_DIR=""
 BUILD_COMMIT=""
+APK_TOOL=""
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -74,6 +75,11 @@ usage: scripts/release-run.sh --tag vX.Y.Z --dry-run [options]
   --repo DIR            tree the run is performed in (default: this checkout)
   --go-root DIR         verified go1.27.4 tree for the apk build (step 5)
   --out DIR             build output dir (steps 5-6: manifests, apk, payload)
+  --apk-tool PATH       executable apk-tools v3 binary for step 6's payload,
+                        pin and S-005 gates. The host usually has no `apk`
+                        and the gates cannot read an apk v3 package with tar;
+                        extract the SDK image's (docs/release/release-run.md).
+                        Required for --execute --from-step 6.
   --build-commit REF    step 5's BUILD_COMMIT: the post-tag pin commit from
                         step 4 (never the tag commit — a tag cannot contain its
                         own hash; scripts/check-apk-build-pin.sh proves it)
@@ -105,6 +111,8 @@ while [ $# -gt 0 ]; do
     --go-root=*)    GO_ROOT="${1#*=}"; shift ;;
     --out)          [ $# -ge 2 ] || usage; OUT="$2"; shift 2 ;;
     --out=*)        OUT="${1#*=}"; shift ;;
+    --apk-tool)     [ $# -ge 2 ] || usage; APK_TOOL="$2"; shift 2 ;;
+    --apk-tool=*)   APK_TOOL="${1#*=}"; shift ;;
     --build-commit)   [ $# -ge 2 ] || usage; BUILD_COMMIT="$2"; shift 2 ;;
     --build-commit=*) BUILD_COMMIT="${1#*=}"; shift ;;
     --assets-dir)   [ $# -ge 2 ] || usage; ASSETS_DIR="$2"; shift 2 ;;
@@ -158,6 +166,15 @@ if [ -n "$BUILD_COMMIT" ]; then
   BUILD_COMMIT="$(git_repo rev-parse --verify --quiet "$BUILD_COMMIT^{commit}")" \
     || { echo "invalid --build-commit: not a commit in $REPO" >&2; exit 2; }
 fi
+# Step 6's gates extract the payload from the apk. An apk v3 package is not a
+# tar, so they need an executable apk-tools v3 binary, and the host usually has
+# no `apk`. Resolve it here so a bad path fails before any step runs.
+if [ -n "$APK_TOOL" ]; then
+  APK_TOOL="$(realpath "$APK_TOOL" 2>/dev/null)" \
+    || { echo "invalid --apk-tool: cannot resolve the path" >&2; exit 2; }
+  [ -x "$APK_TOOL" ] \
+    || { echo "invalid --apk-tool: $APK_TOOL is not executable" >&2; exit 2; }
+fi
 APK_SHA=""        # unsigned build sha (step 9 expected_sha256), from the manifest
 SIGNED_APK=""     # signed apk path (step 10), maintainer-supplied
 SIGNED_APK_SHA="" # published signed apk sha (step 12 --apk-sha256), maintainer-supplied
@@ -172,7 +189,7 @@ fi
 # them; the printed block's guard is the same rule for a hand-pasted step.
 REQUIRES=()
 REQUIRES[5]="GO_ROOT OUT BUILD_COMMIT"
-REQUIRES[6]="OUT"
+REQUIRES[6]="OUT APK_TOOL"
 REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
 
 # prologue <VAR> <message> — the first line of a printed block: a concrete
@@ -188,7 +205,7 @@ prologue() {
 
 # Values still unset for this invocation, listed in the dry-run header.
 UNSET_INPUTS=""
-for _v in GO_ROOT OUT BUILD_COMMIT ASSETS_DIR PIN APK_SHA SIGNED_APK SIGNED_APK_SHA; do
+for _v in GO_ROOT OUT BUILD_COMMIT APK_TOOL ASSETS_DIR PIN APK_SHA SIGNED_APK SIGNED_APK_SHA; do
   [ -n "${!_v:-}" ] || UNSET_INPUTS="$UNSET_INPUTS $_v"
 done
 UNSET_INPUTS="${UNSET_INPUTS# }"
@@ -349,11 +366,13 @@ EOF
 
 TITLE[6]="Manifest + pin/version gates"
 OWNER[6]=agent; MUTATES[6]=no
-GATE[6]="step 5 produced byte-identical A/B outputs"
+GATE[6]="step 5 produced byte-identical A/B outputs, and APK_TOOL is an executable apk-tools v3 binary (an apk v3 package is not a tar, so the gates cannot read it otherwise)"
 cmds_6() {
   cat <<EOF
 $(prologue OUT "set OUT to the build output dir first")
-APK_TOOL=apk scripts/check-apk-build-manifest.sh \\
+$(prologue APK_TOOL "set APK_TOOL to an executable apk-tools v3 binary (the host has no apk; see docs/release/release-run.md)")
+export APK_TOOL && \\
+scripts/check-apk-build-manifest.sh \\
   --manifest "\$OUT/build-manifest-A.json" --compare "\$OUT/build-manifest-B.json" \\
   --apk "\$OUT/goshisen-$VER-r1.apk" --payload "\$OUT/daemon-A.bin" && \\
 GATE_S005_CHECKS=1 scripts/release-pin-gate.sh \\
@@ -667,7 +686,7 @@ exec_step() { # n
   log="$EVID/outputs/$slug-step.log"
   printf '\n── step %s — %s\n' "$n" "${TITLE[$n]}"
   set +e
-  ( cd "$REPO" && export OUT GO_ROOT BUILD_COMMIT PIN APK_SHA ASSETS_DIR SIGNED_APK SIGNED_APK_SHA && bash -euo pipefail -c "$block" ) >"$log" 2>&1
+  ( cd "$REPO" && export OUT GO_ROOT BUILD_COMMIT APK_TOOL PIN APK_SHA ASSETS_DIR SIGNED_APK SIGNED_APK_SHA && bash -euo pipefail -c "$block" ) >"$log" 2>&1
   local rc=$?
   set -e
   if [ "$rc" -ne 0 ]; then

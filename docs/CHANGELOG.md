@@ -2,12 +2,12 @@
 
 Status and notable history for GoShiSen-Enforce. Per-release detail lives in `docs/release/` (e.g. `v0.2.6-notes.md`, `proposal-next-version-scope.md`).
 
-## Release status (snapshot, 2026-11-27)
+## Release status (snapshot, 2026-12-02)
 
-- **v0.2.9** — latest release (published 2026-11-27): release-engineering / CI-hardening release with **no runtime change** (the CLI behaves exactly as v0.2.8): F-02 approval gate on the `sign` job, hardened OpenWrt e2e harness, bounded CI network steps, fail-closed S-005 govulncheck gates, the codified apk build recipe + build manifest gate, and the post-tag pin + step-9 recipe anchor. Notes: [`docs/release/v0.2.9-notes.md`](release/v0.2.9-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.9).
-- **v0.2.8** — previous release (published 2026-11-22): security/hardening release — bounded file reads everywhere operator input is read, private policy store (0700/0600) with bounded metrics listener, OpenWrt `api_token` written 0600, authenticated-read opt-ins (D1), govulncheck re-balanced (D2). Notes: [`docs/release/v0.2.8-notes.md`](release/v0.2.8-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.8).
+- **v0.2.10** — latest release (published 2026-12-02): security-hardening release with runtime changes **for invalid or unsafe input only** — strict config decoding (unknown keys abort startup and name the file, setting and line), validated OpenWrt UCI rendering, a policy store that refuses symlinked `active.json` / `<version>.yaml` and validates the pointer, `apk-sign.yml` dispatch inputs passed through `env:` and validated (plus a repo-wide guard rule), and release notes that print the CLI signing-key fingerprint; it also carries #181 (the accepted-connection key now tags the address family, fixing IPv4/IPv6 aliasing) and #186 (the init script checks control characters with a shell pattern, not BusyBox `tr`). Notes: [`docs/release/v0.2.10-notes.md`](release/v0.2.10-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.10).
+- **v0.2.9** — previous release (published 2026-11-27): release-engineering / CI-hardening release with **no runtime change** (the CLI behaves exactly as v0.2.8): F-02 approval gate on the `sign` job, hardened OpenWrt e2e harness, bounded CI network steps, fail-closed S-005 govulncheck gates, the codified apk build recipe + build manifest gate, and the post-tag pin + step-9 recipe anchor. Notes: [`docs/release/v0.2.9-notes.md`](release/v0.2.9-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.9).
 
-## Unreleased — v0.2.10 scope (proposed, 2026-11-29)
+## v0.2.10 scope (proposed 2026-11-29, released 2026-12-02)
 
 Security hardening: strict config decoding (unknown keys abort startup, with
 the file, setting and line named; YAML merge keys keep yaml.v3 semantics),
@@ -26,13 +26,8 @@ address-family tag, with regression tests in
 `internal/policy/tuplekey_family_test.go` and the P9 invariant in
 `internal/policy/properties_test.go`. Scope, upgrade note and pre-tag gates:
 [`docs/release/proposal-v0.2.10-scope.md`](release/proposal-v0.2.10-scope.md).
-Tag `v0.2.10` exists (`86a5daa` → `4e08ba8`) and the CLI archives are built,
-but nothing is signed or published yet — v0.2.9 remains the latest. Post-tag
-fix: #186 — the OpenWrt init script's control-character check used
-`tr -d '[:cntrl:]'`, which BusyBox tr does not implement (it deletes the
-literal characters of the class), so the package refused every realistic
-`policy_file` at start; the check is now an ash `case` pattern, guarded by
-`TestInitValidationSurvivesBusyBoxTr` (found on the v0.2.10 lab smoke).
+Released as `v0.2.10` on 2026-12-02; assets:
+[Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.10).
 
 ## Unreleased — release-run wrapper (P3.11, issue #142)
 

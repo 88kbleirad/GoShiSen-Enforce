@@ -357,7 +357,12 @@
  {
   "slug": "docs-release-proposal-next-version-scope",
   "path": "../docs/release/proposal-next-version-scope.md",
-  "title": "Proposal — v0.2.6 scope (after v0.2.5)"
+  "title": "Proposal — v0.2.6 scope (after v0.2.5) — COMPLETED (historic)"
+ },
+ {
+  "slug": "docs-release-proposal-v0.2.10-scope",
+  "path": "../docs/release/proposal-v0.2.10-scope.md",
+  "title": "Proposal — v0.2.10 scope (after v0.2.9)"
  },
  {
   "slug": "docs-release-proposal-v0.2.3-version-alignment",
@@ -395,6 +400,11 @@
   "title": "v0.2.2 Release Readiness — Candidate Report"
  },
  {
+  "slug": "docs-release-release-run",
+  "path": "../docs/release/release-run.md",
+  "title": "Release-run wrapper (`scripts/release-run.sh`, P3.11 / issue #142)"
+ },
+ {
   "slug": "docs-release-release-validation",
   "path": "../docs/release/release-validation.md",
   "title": "Release Validation Evidence (v0.1.0)"
@@ -423,6 +433,16 @@
   "slug": "docs-release-v0.2.1-notes",
   "path": "../docs/release/v0.2.1-notes.md",
   "title": "GoShiSen-Enforce — v0.2.1 Release Notes (draft)"
+ },
+ {
+  "slug": "docs-release-v0.2.10-notes-draft",
+  "path": "../docs/release/v0.2.10-notes-draft.md",
+  "title": "GoShiSen-Enforce v0.2.10 — Release Notes (DRAFT)"
+ },
+ {
+  "slug": "docs-release-v0.2.10-notes",
+  "path": "../docs/release/v0.2.10-notes.md",
+  "title": "GoShiSen-Enforce v0.2.10 — Release Notes"
  },
  {
   "slug": "docs-release-v0.2.2-notes",
@@ -528,11 +548,6 @@
   "slug": "docs-release-v6-step1a-evidence",
   "path": "../docs/release/v6-step1a-evidence.md",
   "title": "IPv6 queue 101 proof Step 1a (evidence)"
- },
- {
-  "slug": "docs-release-release-run",
-  "path": "../docs/release/release-run.md",
-  "title": "Release-run wrapper (P3.11, issue #142)"
  },
  {
   "slug": "docs-release-vm-smoke-evidence",
