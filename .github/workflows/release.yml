@@ -295,6 +295,17 @@ jobs:
           # publish a release.
           tag="$RELEASE_TAG"
           if gh release view "$tag" >/dev/null 2>&1; then
+            # A published release's assets are frozen: `--clobber` may only
+            # ever target a draft. The repository setting immutable-releases
+            # would also block this, but a workflow must not depend on a
+            # setting a maintainer can flip off. Publishing is the maintainer's
+            # step-11 flip; a re-run of this workflow stages a DRAFT or stops.
+            isdraft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+            if [ "$isdraft" != "true" ]; then
+              echo "FAIL: release $tag is already published; refusing to replace its assets" >&2
+              echo "      bump PKG_RELEASE and tag a new release instead" >&2
+              exit 1
+            fi
             gh release upload "$tag" \
               dist/goshisen-linux-amd64.tar.gz \
               dist/goshisen-linux-arm64.tar.gz \
@@ -356,6 +367,14 @@ jobs:
           # the body with docs/release/<tag>-notes.md. Idempotent: a re-run
           # leaves a body that already carries the fingerprint untouched.
           tag="$RELEASE_TAG"
+          # Never rewrite the body of a published release: since the step-11
+          # verdict gate, the flip is the maintainer's last body writer, and a
+          # re-run of the tag's workflow must leave a published body untouched.
+          isdraft="$(gh release view "$tag" --json isDraft --jq .isDraft)"
+          if [ "$isdraft" != "true" ]; then
+            echo "OK: release $tag is published; leaving its body untouched"
+            exit 0
+          fi
           fp="$(openssl pkey -pubin -in dist/public_key.pem -outform DER | sha256sum | cut -d' ' -f1)"
           [ -n "$fp" ] || { echo "FAIL: cannot compute the CLI key fingerprint" >&2; exit 1; }
           body="$(gh release view "$tag" --json body --jq .body)"

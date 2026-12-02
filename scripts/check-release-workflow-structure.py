@@ -43,6 +43,11 @@ tests/ci/release-workflow-guard-test.sh):
                            when `inputs.dry_run` is true.
   dry-run-main-only        a dry-run step fails closed on any ref other
                            than refs/heads/main.
+  published-release-write  a `gh release upload|edit` step refuses an
+                           already-published release (an `isDraft` check
+                           precedes the first write), so a re-run of the
+                           tag's workflow cannot replace the bytes of a
+                           published release's assets or body.
 
 Usage:
   check-release-workflow-structure.py [--release PATH] [--scan PATH]...
@@ -62,6 +67,7 @@ SECRET_EXPR = "secrets.GH_RELEASE_SIGNING_KEY"
 ENVIRONMENT = "signing"
 SIGN_JOB = "sign"
 RELEASE_WRITE_RE = re.compile(r"\bgh\s+release\b")
+RELEASE_ASSET_WRITE_RE = re.compile(r"\bgh\s+release\s+(?:upload|edit)\b")
 GITHUB_CTX_RE = re.compile(r"\$\{\{\s*github\.")
 INPUTS_CTX_RE = re.compile(r"\$\{\{\s*(?:github\.event\.)?inputs\.")
 MAIN_GUARD_RE = re.compile(r"refs/heads/main")
@@ -278,6 +284,16 @@ def rule_release_step_guarded(wf: dict) -> None:
                     add("release-step-guarded", f"{name}.steps[{idx}] runs `gh release` without `if: ${{{{ !inputs.dry_run }}}}`")
 
 
+def rule_published_release_write_guarded(wf: dict) -> None:
+    for name, job in jobs_of(wf).items():
+        for idx, step in enumerate(steps_of(job)):
+            body = run_body(step)
+            first = RELEASE_ASSET_WRITE_RE.search(body)
+            if first and "--json isDraft" not in body[:first.start()]:
+                add("published-release-write",
+                    f"{name}.steps[{idx}] runs `{first.group(0)}` without an isDraft guard before the first write")
+
+
 def rule_dry_run_main_only(wf: dict) -> None:
     jobs = jobs_of(wf)
     sign = jobs.get(SIGN_JOB) or {}
@@ -341,6 +357,7 @@ def main() -> int:
     rule_dry_run_signs_with_key(wf)
     rule_dry_run_no_writes(wf)
     rule_release_step_guarded(wf)
+    rule_published_release_write_guarded(wf)
     rule_dry_run_main_only(wf)
     for other_path, other in others:
         rule_no_github_context_in_run(other, other_path)
