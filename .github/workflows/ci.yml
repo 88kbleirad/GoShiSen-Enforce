@@ -207,6 +207,40 @@ jobs:
       - name: apk-verify exit-code fixtures
         run: bash tests/ci/apk-verify-untrusted-test.sh
 
+  verify-release-assets:
+    # scripts/verify-release-assets.sh (the step-12 verifier) had no test at
+    # all before the v0.2.10 audit: only a grep in release-run-test.sh. The
+    # fixture stages a complete signed release (two cross-built ELF archives,
+    # checksums.txt, sbom, signatures + provenance from sign-artifacts.sh, and
+    # an apk answered by a stub APK_TOOL) and pins every exit code the script
+    # documents: 0/3/4/5/6/7/8.
+    name: verify-release-assets exit codes
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache: true
+      - name: Signed-release fixtures
+        run: bash tests/ci/verify-release-assets-test.sh
+
+  harness-verdict-writer:
+    # The lab harness is the ONLY writer of the step-10 verdict, and it needs a
+    # QEMU/nftables lab to run, so CI never executed its writer block: the
+    # audit named the counter/writer as untested. The block is delimited by
+    # markers in scripts/openwrt-upgrade-e2e.sh, extracted verbatim and run
+    # against the real release-verdict.sh, so every refusal (no tag,
+    # --allow-untrusted, zero counted checks, a leaked probe, missing evidence
+    # sums, no opt-in) is behavioural. The counted `ck;` assertions themselves
+    # stay lab-only.
+    name: harness verdict writer
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Harness writer refusals
+        run: bash tests/ci/harness-verdict-writer-test.sh
+
   release-notes-verification-key:
     # #168: the release body must print the CLI key fingerprint + key ID a user
     # can check, computed from the committed anchor, idempotently, and the
