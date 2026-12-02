@@ -161,6 +161,11 @@ stop_probes() {
         kill "$(cat "$f")" 2>/dev/null || true
     done
 }
+# Defined BEFORE the EXIT trap: an early `fail` (e.g. the anchor/old-apk
+# verification below) fires the trap before later definitions execute, and
+# under `set -e` the undefined name made the trap exit 127, skipping both the
+# cleanup and `rm -rf "$WORK"` and leaving the fixture http.server bound.
+stop_server() { [ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid")" 2>/dev/null || true; }
 # On any exit (incl. FAIL) report the probe stats when a probe loop ran:
 # the fail-open question (did a deny probe pass during the upgrade) is
 # answered even when a later assertion fails.
@@ -325,8 +330,6 @@ start_server() {
     vm "wget -q -O- http://$SRV_IP:$SRV_PORT/proof.txt" | grep -q "$MARKER" \
         || fail "marker server not reachable from the VM (checked $SRV_IP:$SRV_PORT)"
 }
-stop_server() { [ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid")" 2>/dev/null || true; }
-
 # ---------------------------------------------------------------------------
 # 3. Baseline: deny blocks, allow passes (both directions)
 # ---------------------------------------------------------------------------
