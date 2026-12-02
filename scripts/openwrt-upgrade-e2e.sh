@@ -132,8 +132,16 @@ printf '%s\n' "$MARKER" > "$WORK/www/proof.txt"
 if [ "$(id -u)" = 0 ]; then pkill -f "http.server $SERVE_PORT" 2>/dev/null || true
 else sudo -n pkill -f "http.server $SERVE_PORT" 2>/dev/null || true; fi
 sleep 0.5
-( cd "$WORK/www" && nohup python3 -m http.server "$SERVE_PORT" --bind 127.0.0.1 \
-    --directory "$WORK/www" > "$WORK/serve.log" 2>&1 & echo $! > "$WORK/serve.pid" )
+# Background python directly: `&` binds to a whole `cd X && cmd` AND-list, so
+# the subshell form `( cd X && cmd & echo $! > pid )` records the BACKGROUND
+# SUBSHELL's pid, not the server's. That subshell then inherits this script's
+# stdout and stays alive for the server's whole life, so `... | tee` in the
+# caller never sees EOF (the run hangs after this script exits), and stop_serve
+# kills the subshell while the server survives (residue on $SERVE_PORT).
+# `--directory` already selects the root, so no `cd` is needed.
+nohup python3 -m http.server "$SERVE_PORT" --bind 127.0.0.1 \
+    --directory "$WORK/www" > "$WORK/serve.log" 2>&1 &
+echo $! > "$WORK/serve.pid"
 sleep 1
 kill -0 "$(cat "$WORK/serve.pid")" 2>/dev/null || fail "file server did not start"
 # VM must fetch files from the host before we rely on them.
@@ -170,23 +178,27 @@ trap 'report_probes; stop_serve; stop_probes; stop_server; rm -rf "$WORK"' EXIT
 # ---------------------------------------------------------------------------
 # VM state helpers
 # ---------------------------------------------------------------------------
+# These helpers must never fail: `set -euo pipefail` makes a command
+# substitution whose pipeline exits non-zero a *fatal* shell error, so an
+# unbound/empty queue table (`grep` matching nothing) killed the whole run with
+# rc=1 and no message instead of letting the caller's poll/`fail` handle it.
 queue_peer() { # queue_peer <queue> — peer_portid or 0
     vm "awk '\$1==$1{print \$2}' /proc/net/netfilter/nfnetlink_queue" \
-        | grep -aE '^[0-9]+$' | tail -n1
+        | grep -aE '^[0-9]+$' | tail -n1 || true
 }
 
 daemon_pid() {
     vm "ps w | grep goshisen | grep -v grep" \
-        | grep -a -oE '^[[:space:]]*[0-9]+' | tr -d ' ' | tail -n1
+        | grep -a -oE '^[[:space:]]*[0-9]+' | tr -d ' ' | tail -n1 || true
 }
 
 exe_sha() { # exe_sha <pid>
     vm "sha256sum /proc/$1/exe 2>/dev/null || echo MISSING" \
-        | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1
+        | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1 || true
 }
 
 exe_link() { # exe_link <pid> — /proc/<pid>/exe target
-    vm "readlink /proc/$1/exe" | grep -a '/usr/sbin/goshisen' | tail -n1
+    vm "readlink /proc/$1/exe" | grep -a '/usr/sbin/goshisen' | tail -n1 || true
 }
 
 # apply_policy <host-policy-file> <expected-rule-count> — same reload
@@ -206,13 +218,13 @@ apply_policy() {
     pid=$(daemon_pid)
     [ -n "$pid" ] || fail "no goshisen daemon process in VM"
     before=$(vm "echo RELOAD_COUNT=\$(logread | grep -Ec 'policy (reloaded|published)\" .*source=sighup .*rules=$want([^0-9]|\$)')" \
-        | grep -aE '^RELOAD_COUNT=' | tail -n1 | sed 's/^RELOAD_COUNT=//')
+        | grep -aE '^RELOAD_COUNT=' | tail -n1 | sed 's/^RELOAD_COUNT=//' || true)
     before=${before:-0}
     vm "kill -HUP $pid" >/dev/null
     deadline=$((SECONDS + 30))
     while [ $SECONDS -lt $deadline ]; do
         now=$(vm "echo RELOAD_COUNT=\$(logread | grep -Ec 'policy (reloaded|published)\" .*source=sighup .*rules=$want([^0-9]|\$)')" \
-            | grep -aE '^RELOAD_COUNT=' | tail -n1 | sed 's/^RELOAD_COUNT=//')
+            | grep -aE '^RELOAD_COUNT=' | tail -n1 | sed 's/^RELOAD_COUNT=//' || true)
         now=${now:-0}
         [ "$now" -gt "$before" ] && { note "policy applied: rules=$want"; return 0; }
         sleep 2
@@ -302,8 +314,12 @@ start_server() {
     else sudo -n pkill -f "http.server $SRV_PORT" 2>/dev/null || true; fi
     sleep 0.5
     printf '%s\n' "$MARKER" > "$WORK/proof.txt"
-    ( cd "$WORK" && nohup python3 -m http.server "$SRV_PORT" --bind "$SRV_HOST" \
-        --directory "$WORK" > "$WORK/server.log" 2>&1 & echo $! > "$WORK/server.pid" )
+    # Same as start_serve: no `( cd ... & )` subshell — it would record the
+    # subshell's pid (so stop_server kills the wrong process) and hold this
+    # script's stdout open past exit (hanging the caller's pipeline).
+    nohup python3 -m http.server "$SRV_PORT" --bind "$SRV_HOST" \
+        --directory "$WORK" > "$WORK/server.log" 2>&1 &
+    echo $! > "$WORK/server.pid"
     sleep 1
     kill -0 "$(cat "$WORK/server.pid")" 2>/dev/null || fail "marker server did not start"
     vm "wget -q -O- http://$SRV_IP:$SRV_PORT/proof.txt" | grep -q "$MARKER" \
@@ -341,7 +357,7 @@ else
     vm "apk add --no-network /tmp/new.apk > /tmp/upgrade-out.txt 2>&1; echo APKRC=\$?" \
         | grep -a -q 'APKRC=0' || fail "new apk install command failed"
 fi
-UP_OUT=$(vm "cat /tmp/upgrade-out.txt" 45)
+UP_OUT=$(vm "cat /tmp/upgrade-out.txt" 45 || true)
 printf '%s\n' "$UP_OUT" | grep -a -q "goshisen-$NEW_VER" \
     || fail "new apk install output missing package line: $(printf '%s\n' "$UP_OUT" | tail -3)"
 printf '%s\n' "$UP_OUT" | grep -a -q 'post-upgrade' \
@@ -371,7 +387,7 @@ NEW_PID=$(daemon_pid)
 NEW_EXE=$(exe_sha "$NEW_PID")
 [ -n "$NEW_EXE" ] || fail "cannot read /proc/$NEW_PID/exe"
 NEW_LINK=$(exe_link "$NEW_PID")
-NEW_DISK=$(vm "sha256sum /usr/sbin/goshisen" | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1)
+NEW_DISK=$(vm "sha256sum /usr/sbin/goshisen" | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1 || true)
 note "new pid $NEW_PID exe $NEW_EXE link $NEW_LINK; disk /usr/sbin/goshisen $NEW_DISK"
 [ "$NEW_LINK" != *deleted* ] || fail "running exe target is a deleted inode"
 [ "$NEW_EXE" = "$NEW_DISK" ] || fail "running exe sha != on-disk sha (running old deleted inode?)"
@@ -406,8 +422,13 @@ note "positive control: deny policy blocks again"
 apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
 [ "$(probe_deny)" = BLOCKED ] || fail "post-upgrade deny probe PASSED (must be blocked)"
 
+# Narrowing the trap to `rm -rf` here used to drop the server/probe cleanup:
+# the leaked server then kept the caller's pipe open. The full EXIT trap set
+# above (report_probes; stop_serve; stop_probes; stop_server; rm -rf) is
+# idempotent and runs on both the PASS and the FAIL path, so both servers are
+# stopped before the caller's stage-9 residue check and before the script exits.
 stop_serve
-trap 'rm -rf "$WORK"' EXIT
+stop_server
 
 note "PASS: upgrade switched running daemon to new binary (pid $OLD_PID -> $NEW_PID; exe $NEW_EXE); 0/$PROBE_TOTAL deny probes passed during upgrade; queues 100/101 bound; positive control on new binary passed."
 exit 0

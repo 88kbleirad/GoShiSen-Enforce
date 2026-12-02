@@ -16,6 +16,39 @@ import sys
 import time
 
 
+PROMPT_HINT = b"root@OpenWrt"
+
+
+def read_until_prompt(sock, transcript, timeout):
+    """Read until the guest shell prompt is the last thing printed.
+
+    A fixed post-command window truncates guest commands that sleep or print
+    slowly under TCG: with the old `sleep 1.0` + `recv_until(..., 3.0)` the
+    probe transcript for `sleep 10; cat /proc/net/netfilter/nfnetlink_queue`
+    held only the echoed command line, and the runner's queue/`nft` checks
+    failed on the empty transcript even though the guest output was fine. The
+    prompt is only reprinted once the command finished, so waiting for it
+    captures the whole output; `timeout` caps the wait so a wedged guest (or a
+    prompt-less console) still returns.
+    """
+    deadline = time.time() + timeout
+    while True:
+        remaining = deadline - time.time()
+        if remaining <= 0:
+            return
+        sock.settimeout(remaining)
+        try:
+            chunk = sock.recv(4096)
+        except (socket.timeout, OSError):
+            return
+        if not chunk:
+            return
+        transcript += chunk
+        tail = bytes(transcript).rstrip(b" \t\r\n")[-64:]
+        if tail.endswith(b"#") and PROMPT_HINT in tail:
+            return
+
+
 def recv_until(sock, marker, timeout, transcript):
     sock.settimeout(timeout)
     buf = b""
@@ -63,9 +96,9 @@ def main():
         recv_until(s, args.wait, args.timeout, transcript)
     for c in args.cmd:
         send(c.encode() + b"\r")
-    # collect output
-    time.sleep(1.0)
-    recv_until(s, None, 3.0, transcript)
+    # Collect output until the guest shell prompt returns (see
+    # read_until_prompt); a fixed window truncates slow commands.
+    read_until_prompt(s, transcript, args.timeout)
     s.close()
 
     text = transcript.decode(errors="replace")
