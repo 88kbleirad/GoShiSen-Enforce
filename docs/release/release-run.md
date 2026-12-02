@@ -19,8 +19,8 @@ scripts/release-run.sh --tag vX.Y.Z --dry-run
 
 # run what needs no credential, then hand over the gated steps
 scripts/release-run.sh --tag vX.Y.Z --execute \
-  [--from-step N] [--repo DIR] [--go-root DIR] [--out DIR] [--assets-dir DIR] \
-  [--evidence-dir DIR] [--repo-slug OWNER/NAME]
+  [--from-step N] [--repo DIR] [--go-root DIR] [--apk-tool PATH] [--out DIR] \
+  [--assets-dir DIR] [--evidence-dir DIR] [--repo-slug OWNER/NAME]
 ```
 
 | exit | meaning |
@@ -88,9 +88,33 @@ Two steps are honest about gaps instead of inventing commands:
 * step 7 is `manual`: the v0.2.9 VM smoke was driven by `run-029-smoke.sh`, a
   handoff script that is **not** committed (v0.2.9 §9 says so), so the wrapper
   prints the committed lab surface (`scripts/openwrt-lab.sh`) and waits;
-* the input flags (`--go-root`, `--out`, `--assets-dir`) replace the
-  `<placeholder>`s of a plan whose values are not known yet; `--execute` refuses
-  to run a step whose block still holds one.
+* the input flags (`--go-root`, `--apk-tool`, `--out`, `--assets-dir`) replace
+  the `<placeholder>`s of a plan whose values are not known yet; `--execute`
+  refuses to run a step whose block still holds one.
+
+### `--apk-tool` (step 6)
+
+Step 6's gates read the payload back out of the built apk. An apk v3 package is
+not a tar (`tar tf` fails), so the gates need an executable apk-tools v3 binary
+and the host usually has no `apk`; without it they fail *after* the ~30 min A/B
+build. The pinned SDK image carries one — copy it out (~144 MB):
+
+```sh
+digest="$(grep -m1 -oE 'image:[[:space:]]*openwrt/sdk@sha256:[0-9a-f]{64}' \
+  .github/workflows/apk-sign.yml | grep -oE 'sha256:[0-9a-f]{64}')"
+mkdir -p /data/apk-tool
+docker run --rm -v /data/apk-tool:/dst --entrypoint sh \
+  "openwrt/sdk@$digest" -c \
+  'mkdir -p /dst/bin && cp /builder/staging_dir/host/bin/.apk.bin /dst/bin/ && cp -a /builder/staging_dir/host/lib /dst/lib'
+printf '%s\n' '#!/bin/sh' 'D="$(cd "$(dirname "$0")" && pwd)"' \
+  'exec "$D/lib/ld-linux-x86-64.so.2" --library-path "$D/lib" "$D/bin/.apk.bin" "$@"' \
+  > /data/apk-tool/apk
+chmod +x /data/apk-tool/apk
+/data/apk-tool/apk --version       # apk-tools 3.0.5, compiled for x86_64
+```
+
+Do not copy `/builder/staging_dir/host/bin/apk` alone: it is a 224-byte wrapper
+that execs the loader with `LD_PRELOAD=.../runas.so`.
 
 ## Verification
 
