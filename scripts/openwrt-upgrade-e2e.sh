@@ -441,6 +441,9 @@ ck; [ "$(probe_deny)" = BLOCKED ] || fail "post-upgrade deny probe PASSED (must 
 stop_serve
 stop_server
 
+# --- release-verdict writer (begin: extracted verbatim and executed by
+#     tests/ci/harness-verdict-writer-test.sh; do not move code across this
+#     marker without updating that test) ---
 # The ONLY writer of the step-10 verdict. It happens here, at the end of a run
 # in which every counted check passed, and nowhere else: nothing printed by
 # scripts/release-run.sh writes it, so pasting printed blocks cannot open step
@@ -465,6 +468,7 @@ if [ -n "${RELEASE_VERDICT_FILE:-}" ]; then
         note "WARN: could not write the step-10 verdict ($RELEASE_VERDICT_FILE); step 11 will refuse to publish"
     fi
 fi
+# --- release-verdict writer (end) ---
 
 note "PASS: upgrade switched running daemon to new binary (pid $OLD_PID -> $NEW_PID; exe $NEW_EXE); 0/$PROBE_TOTAL deny probes passed during upgrade; queues 100/101 bound; positive control on new binary passed."
 exit 0
