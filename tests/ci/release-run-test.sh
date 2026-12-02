@@ -214,14 +214,25 @@ build_line="$(grep -n 'scripts/build-apk-release.sh' <<<"$b5" | head -n1 | cut -
 [ -n "$build_line" ] || fail "step 5 has no build command"
 [ "$pin_line" -lt "$build_line" ] || fail "step 5 builds before checking the source pin"
 
-# D-1: step 11's flip is gated by the asset check in the same chain.
+# D-1 + the verdict gate: step 11 checks the recorded step-10 verdict first,
+# then the apk digest in the draft, then the 20-name asset list, then flips.
+run 0 --tag "$TAG" --dry-run --evidence-dir "$TMP/ev-flip"
 flip_block="$(run_block 11)"
-grep -q 'jq -e' <<<"$flip_block" || fail "step 11 has no failing asset gate (D-1)"
+grep -q 'release-verdict.sh check' <<<"$flip_block" || fail "step 11 does not check the step-10 verdict"
+grep -q 'step10-verdict.txt' <<<"$flip_block" || fail "step 11 does not name the verdict file"
+grep -q -- '--rawfile' <<<"$flip_block" || fail "step 11 has no failing rawfile asset gate (D-1)"
 grep -q 'public_key.pem' <<<"$flip_block" || fail "step 11 does not check the expected asset names (D-1)"
-gate_col="$(grep -n '| jq -e' <<<"$flip_block" | cut -d: -f1 || true)"
+v_line="$(grep -n 'release-verdict.sh check' <<<"$flip_block" | cut -d: -f1 || true)"
+d_line="$(grep -n 'jq -e --arg sha' <<<"$flip_block" | cut -d: -f1 || true)"
+a_line="$(grep -n 'jq -e --rawfile' <<<"$flip_block" | cut -d: -f1 || true)"
 flip_line="$(grep -n "gh release edit $TAG --draft=false" <<<"$flip_block" | cut -d: -f1 || true)"
-[ -n "$gate_col" ] && [ -n "$flip_line" ] && [ "$gate_col" -lt "$flip_line" ] \
-  || fail "step 11 flips the release without running its gate first (D-1)"
+[ -n "$v_line" ] && [ -n "$d_line" ] && [ -n "$a_line" ] && [ -n "$flip_line" ] \
+  || fail "step 11 is missing the verdict gate, the digest gate, the asset gate or the flip"
+[ "$v_line" -lt "$d_line" ] && [ "$d_line" -lt "$a_line" ] && [ "$a_line" -lt "$flip_line" ] \
+  || fail "step 11 runs its gates out of order (verdict, digest, assets, flip)"
+# the names are one per line, so a wrapped paste cannot shorten the list
+[ "$(grep -cE '^[A-Za-z0-9._-]+ \\$' <<<"$flip_block")" -ge 19 ] \
+  || fail "step 11's asset names are not one per line"
 
 # D-5: step 9 watches the run the dispatch created, not the newest run.
 grep -q -- '--created ">=$SINCE"' <<<"$(run_block 9)" || fail "step 9 does not filter the run by createdAt (D-5)"
@@ -231,20 +242,115 @@ grep -q 'gh run watch "\$RUN_ID"' <<<"$(run_block 9)" || fail "step 9 does not w
 grep -q "git diff --quiet -- openwrt/Makefile" <<<"$(run_block 4)" || fail "step 4 does not refuse an unedited Makefile (D-7)"
 grep -q "jq -e '.draft == false" <<<"$(run_block 12)" || fail "step 12 does not gate on the published release (D-6)"
 
-# ---- D-1 semantics: a short asset list fails the gate and never flips -----
-cat > "$TMP/bin/jq" <<'STUB'
+# ---- step 11 semantics: the verdict gate, the digest gate, the asset gate --
+# A stub `gh` serves `release view` from a fixture and records `release edit`;
+# the real verdict checker and the real jq run against it.
+mkdir -p "$TMP/flipbin"
+cat > "$TMP/flipbin/gh" <<'STUB'
 #!/usr/bin/env bash
-exit 1   # the gate expression is false (short asset list)
+echo "gh $*" >> "${GH_FLIP_LOG:?}"
+case "$1:$2" in
+  release:view) cat "${GH_DRAFT_JSON:?}"; exit 0 ;;
+  release:edit) exit 0 ;;
+esac
+exit 1
 STUB
-chmod +x "$TMP/bin/jq"
-flip_log="$TMP/gh-flip.log"; : > "$flip_log"
-set +e
-( GH_LOG="$flip_log" bash -c "$flip_block" ) >"$TMP/flip.out" 2>&1
-rc=$?
-set -e
-[ "$rc" -ne 0 ] || fail "step 11's gate does not fail on a short asset list (D-1)"
-! grep -q 'release edit' "$flip_log" || fail "step 11 flipped the release although the gate failed (D-1)"
-rm -f "$TMP/bin/jq"
+chmod +x "$TMP/flipbin/gh"
+
+FLIP_EV="$TMP/ev-flip"
+mkdir -p "$FLIP_EV"
+SIGNED_APK="$TMP/signed.apk"; printf 'fake signed apk bytes' > "$SIGNED_APK"
+touch -d '2026-12-02T06:54:21Z' "$SIGNED_APK"
+GOOD_SHA="$(sha256sum "$SIGNED_APK" | cut -d' ' -f1)"
+
+# the 20 expected names, one per line (the contract step 11's block prints)
+cat > "$TMP/names.txt" <<'NAMES'
+checksums.txt
+checksums.txt.provenance.json
+checksums.txt.provenance.json.sig
+checksums.txt.sig
+goshisen-9.9.9-r1.apk
+goshisen-linux-amd64.tar.gz
+goshisen-linux-amd64.tar.gz.provenance.json
+goshisen-linux-amd64.tar.gz.provenance.json.sig
+goshisen-linux-amd64.tar.gz.sig
+goshisen-linux-arm64.tar.gz
+goshisen-linux-arm64.tar.gz.provenance.json
+goshisen-linux-arm64.tar.gz.provenance.json.sig
+goshisen-linux-arm64.tar.gz.sig
+provenance-index.txt
+provenance-index.txt.sig
+public_key.pem
+sbom.spdx.json
+sbom.spdx.json.provenance.json
+sbom.spdx.json.provenance.json.sig
+sbom.spdx.json.sig
+NAMES
+
+draft_json() { # draft_json <out> <apk-digest> [names-file]
+  local out="$1" apkdigest="$2" names="${3:-$TMP/names.txt}" first=1 n
+  { printf '{"isDraft":true,"assets":['
+    while read -r n; do
+      [ -n "$n" ] || continue
+      [ "$first" -eq 1 ] || printf ','
+      first=0
+      if [ "$n" = "goshisen-$VER-r1.apk" ]; then
+        printf '{"name":"%s","digest":"sha256:%s"}' "$n" "$apkdigest"
+      else
+        printf '{"name":"%s","digest":"sha256:%s"}' "$n" \
+          "1111111111111111111111111111111111111111111111111111111111111111"
+      fi
+    done < "$names"
+    printf ']}'
+  } > "$out"
+}
+draft_json "$TMP/draft-good.json" "$GOOD_SHA"
+head -1 "$TMP/names.txt" > "$TMP/names-short.txt"
+draft_json "$TMP/draft-short.json" "$GOOD_SHA" "$TMP/names-short.txt"
+draft_json "$TMP/draft-otherdigest.json" \
+  "2222222222222222222222222222222222222222222222222222222222222222"
+
+# verdict_write <apk> [extra args...] -> $TMP/verdict.txt
+verdict_write() { bash "$ROOT/scripts/release-verdict.sh" write --file "$TMP/verdict.txt" --tag "$TAG" --apk "$@"; }
+
+# flip_rc <draft.json> <verdict-file|missing> — exit code of the printed block;
+# it uses its own gh stub/log, so the main GH_LOG stays untouched.
+flip_rc() {
+  local json="$1" verdict="$2" log="$TMP/gh-flip.log" rc=0
+  : > "$log"
+  rm -f "$FLIP_EV/step10-verdict.txt"
+  [ "$verdict" = missing ] || cp -f "$verdict" "$FLIP_EV/step10-verdict.txt"
+  ( cd "$ROOT" && PATH="$TMP/flipbin:$PATH" GH_FLIP_LOG="$log" GH_DRAFT_JSON="$json" \
+      SIGNED_APK="$SIGNED_APK" bash -c "$flip_block" ) >"$TMP/flip.out" 2>&1 || rc=$?
+  echo "$rc"
+}
+flips() { grep -c 'release edit' "$TMP/gh-flip.log" 2>/dev/null || true; }
+fail_case() { # fail_case <what> <draft> <verdict>
+  local rc; rc="$(flip_rc "$2" "$3")"
+  [ "$rc" -ne 0 ] || { cat "$TMP/flip.out" >&2; fail "step 11 published with $1"; }
+  [ "$(flips)" -eq 0 ] || fail "step 11 called gh release edit although $1"
+}
+
+verdict_write "$SIGNED_APK" >/dev/null
+cp -f "$TMP/verdict.txt" "$TMP/verdict-good.txt"
+# a valid verdict + the correct draft: the only path that reaches the flip
+rc="$(flip_rc "$TMP/draft-good.json" "$TMP/verdict-good.txt")"
+[ "$rc" -eq 0 ] || { cat "$TMP/flip.out" >&2; fail "step 11 refused a valid verdict (rc=$rc)"; }
+[ "$(flips)" -eq 1 ] || fail "step 11 did not flip the release with a valid verdict"
+[ "$(git -C "$ROOT" tag -l "$TAG" | wc -l)" -eq 0 ] || fail "the flip block created a tag"
+
+# the four verdict mutations must each stop the block before any gh call
+fail_case "a missing verdict file" "$TMP/draft-good.json" missing
+sed 's/^verdict=PASS/verdict=FAIL/' "$TMP/verdict-good.txt" > "$TMP/verdict-fail.txt"
+fail_case "verdict=FAIL" "$TMP/draft-good.json" "$TMP/verdict-fail.txt"
+sed 's/^apk_sha256=.*/apk_sha256=0000000000000000000000000000000000000000000000000000000000000000/' \
+  "$TMP/verdict-good.txt" > "$TMP/verdict-othersha.txt"
+fail_case "a verdict naming another apk sha256" "$TMP/draft-good.json" "$TMP/verdict-othersha.txt"
+sed 's/^recorded_at=.*/recorded_at=2026-12-02T06:00:00Z/' "$TMP/verdict-good.txt" > "$TMP/verdict-stale.txt"
+fail_case "a verdict recorded before the apk was created" "$TMP/draft-good.json" "$TMP/verdict-stale.txt"
+# ... and the two gates that follow it
+fail_case "a draft whose apk digest differs from the verdict" "$TMP/draft-otherdigest.json" "$TMP/verdict-good.txt"
+fail_case "a short asset list" "$TMP/draft-short.json" "$TMP/verdict-good.txt"
 
 # ---- D-3 semantics: a failing F-01 gate creates no tag and pushes nothing -
 make_fixture "$TMP/fx-gate" "0.0.1"

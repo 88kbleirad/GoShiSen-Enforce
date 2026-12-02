@@ -116,6 +116,35 @@ chmod +x /data/apk-tool/apk
 Do not copy `/builder/staging_dir/host/bin/apk` alone: it is a 224-byte wrapper
 that execs the loader with `LD_PRELOAD=.../runas.so`.
 
+### The step-10 verdict file (step 11's gate)
+
+Step 11 refuses to publish until the run's evidence dir holds a step-10 verdict
+for the tag being published:
+
+```
+<evidence-dir>/step10-verdict.txt
+```
+
+It is a `key=value` file, one field per line: `verdict=PASS`, `tag`,
+`apk` (file name), `apk_sha256` (the signed apk file — what is published),
+`apk_created`, `smoke_started`, `recorded_at` (UTC ISO-8601; `recorded_at` must
+be later than `apk_created`), plus optional `checks` and `probes_leaked`.
+Written by `scripts/release-verdict.sh write`; step 10's printed block calls it
+after attaching the signed apk. The lab harness writes the same file at the end
+of a PASS when these two variables are exported:
+
+```sh
+RELEASE_VERDICT_FILE="$EVID/step10-verdict.txt" RELEASE_VERDICT_TAG=v0.2.10 \
+  scripts/openwrt-upgrade-e2e.sh --old-apk ... --new-apk <SIGNED_APK> --anchor ...
+```
+
+Step 11 runs `scripts/release-verdict.sh check --file ... --tag ... --apk ...`
+first, then compares the draft's apk digest with the recorded sha256, then
+compares the draft's asset names with a one-name-per-line list (`jq --rawfile`),
+and only then flips `draft=false`. A missing file, `verdict=FAIL`, another tag or
+sha256, or a `recorded_at` that is not later than `apk_created` stops the block
+before any `gh release edit`.
+
 ## Verification
 
 ```sh
