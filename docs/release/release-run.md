@@ -119,31 +119,56 @@ that execs the loader with `LD_PRELOAD=.../runas.so`.
 ### The step-10 verdict file (step 11's gate)
 
 Step 11 refuses to publish until the run's evidence dir holds a step-10 verdict
-for the tag being published:
+for the tag being published. **Nothing printed by this wrapper writes that
+file**: the only writer is the lab harness
+`scripts/openwrt-upgrade-e2e.sh`, at the end of a run in which every counted
+check passed. Pasting the printed step-10 and step-11 blocks therefore cannot
+open the gate.
 
 ```
 <evidence-dir>/step10-verdict.txt
 ```
 
-It is a `key=value` file, one field per line: `verdict=PASS`, `tag`,
-`apk` (file name), `apk_sha256` (the signed apk file — what is published),
-`apk_created`, `smoke_started`, `recorded_at` (UTC ISO-8601; `recorded_at` must
-be later than `apk_created`), plus optional `checks` and `probes_leaked`.
-Written by `scripts/release-verdict.sh write`; step 10's printed block calls it
-after attaching the signed apk. The lab harness writes the same file at the end
-of a PASS when these two variables are exported:
+`key=value`, one field per line, all required by `check`:
+
+```
+verdict=PASS
+tag=v0.2.10
+apk=goshisen-0.2.10-r1.apk
+apk_sha256=<64 lowercase hex — the signed apk file, i.e. what is published>
+apk_created=<UTC ISO-8601>
+checks_passed=48              # == checks_total, > 0
+checks_total=48
+probes_leaked=0               # must be 0
+probes_total=60               # > 0
+harness_sha256=<sha256 of scripts/openwrt-upgrade-e2e.sh>
+evidence_sums_sha256=<sha256 of the evidence dir's SHA256SUMS>
+signature_mode=trusted-anchor # the apk was installed without --allow-untrusted
+smoke_started=<UTC ISO-8601>
+recorded_at=<UTC ISO-8601, later than apk_created>
+```
+
+Produce it by exporting both variables to the lab run; `RELEASE_VERDICT_SUMS`
+defaults to the `SHA256SUMS` next to the verdict file, and a run with
+`--allow-untrusted` refuses to write a verdict:
 
 ```sh
 RELEASE_VERDICT_FILE="$EVID/step10-verdict.txt" RELEASE_VERDICT_TAG=v0.2.10 \
   scripts/openwrt-upgrade-e2e.sh --old-apk ... --new-apk <SIGNED_APK> --anchor ...
 ```
 
-Step 11 runs `scripts/release-verdict.sh check --file ... --tag ... --apk ...`
-first, then compares the draft's apk digest with the recorded sha256, then
-compares the draft's asset names with a one-name-per-line list (`jq --rawfile`),
-and only then flips `draft=false`. A missing file, `verdict=FAIL`, another tag or
-sha256, or a `recorded_at` that is not later than `apk_created` stops the block
-before any `gh release edit`.
+Step 11 runs `scripts/release-verdict.sh check --file ... --tag ... --apk ...
+--harness scripts/openwrt-upgrade-e2e.sh --evidence-sums "$EVID/SHA256SUMS"`
+first, then compares the draft's apk digest with the recorded sha256, then the
+draft's asset names with a one-name-per-line list (`jq --rawfile`), and only
+then flips `draft=false`. A missing field, `verdict=FAIL`, another tag or
+sha256, `checks_passed != checks_total`, any leaked probe,
+`signature_mode != trusted-anchor`, a harness/evidence hash that does not match
+the files, or a `recorded_at` that is not later than `apk_created` stops the
+block before any `gh release edit`.
+
+This is a guard against mistakes by the maintainer, **not a security control**:
+the file lives on the host and anyone with access there can write one.
 
 ## Verification
 

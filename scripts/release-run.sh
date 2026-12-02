@@ -501,8 +501,7 @@ cmds_10() {
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
 gh release upload $TAG "\$SIGNED_APK" --clobber && \\
 { cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
-gh release edit $TAG --notes-file /tmp/$TAG-notes.md && \\
-scripts/release-verdict.sh write --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK"
+gh release edit $TAG --notes-file /tmp/$TAG-notes.md
 EOF
 }
 expect_10() {
@@ -510,17 +509,18 @@ expect_10() {
 apk verify --keys-dir /etc/apk/keys -> OK
 published draft carries the signed goshisen-$VER-r1.apk and the notes
 the published body prints the CLI signing key fingerprint + key ID (## Verification key)
-the step-10 verdict file is written; step 11 refuses to publish without it
+step 11 refuses to publish until the lab harness has written the step-10 verdict
 EOF
 }
 note_10() {
   cat <<EOF
 the signed artifact is attached by hand: apk-sign.yml deliberately cannot
 publish, so the wrapper prints the upload instead of doing it.
-The verdict file is $EVID/step10-verdict.txt (scripts/release-verdict.sh
-format: verdict/tag/apk/apk_sha256/apk_created/smoke_started/recorded_at).
-scripts/openwrt-upgrade-e2e.sh writes the same file at the end of a PASS when
-RELEASE_VERDICT_FILE and RELEASE_VERDICT_TAG are exported to the lab run.
+The verdict file is NOT written by this block and not by any printed block:
+the only writer is scripts/openwrt-upgrade-e2e.sh, at the end of a run in which
+every check passed. Export RELEASE_VERDICT_FILE=$EVID/step10-verdict.txt and
+RELEASE_VERDICT_TAG=$TAG to that lab run (RELEASE_VERDICT_SUMS defaults to the
+SHA256SUMS next to the verdict file). Format: scripts/release-verdict.sh.
 EOF
 }
 
@@ -535,7 +535,7 @@ cmds_11() {
 # draft, then the asset list, then the irreversible flip. Every command is
 # chained with && so a failure never reaches the flip.
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
-RECORDED_SHA="\$(scripts/release-verdict.sh check --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK")" && \\
+RECORDED_SHA="\$(scripts/release-verdict.sh check --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK" --harness scripts/openwrt-upgrade-e2e.sh --evidence-sums "$EVID/SHA256SUMS")" && \\
 DRAFT_JSON="\$(mktemp)" && ASSET_NAMES="\$(mktemp)" && \\
 gh release view $TAG --json isDraft,assets > "\$DRAFT_JSON" && \\
 printf '%s\n' \\
@@ -572,12 +572,16 @@ EOF
 }
 note_11() {
   cat <<EOF
-without the recorded verdict the block cannot reach the flip: a missing file,
-verdict=FAIL, this tag missing, a different apk sha256 or a recorded_at that is
-not later than the apk's creation all exit non-zero first. The verdict file is
-$EVID/step10-verdict.txt (format: scripts/release-verdict.sh header); the asset
-list is one name per line in a temp file, so a wrapped paste cannot silently
-shorten it.
+without the recorded verdict the block cannot reach the flip: a missing field,
+verdict=FAIL, another tag, a different apk sha256, checks_passed !=
+checks_total, any leaked probe, signature_mode != trusted-anchor, a
+harness_sha256 or evidence_sums_sha256 that does not match the files, or a
+recorded_at that is not later than the apk's creation all exit non-zero first.
+The verdict file is $EVID/step10-verdict.txt (only the lab harness writes it;
+format in scripts/release-verdict.sh). The asset list is one name per line in a
+temp file, so a wrapped paste cannot silently shorten it. This is a guard
+against mistakes by the maintainer, not a security control: the file lives on
+the host and is writable there.
 EOF
 }
 

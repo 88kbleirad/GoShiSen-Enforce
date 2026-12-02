@@ -220,6 +220,13 @@ run 0 --tag "$TAG" --dry-run --evidence-dir "$TMP/ev-flip"
 flip_block="$(run_block 11)"
 grep -q 'release-verdict.sh check' <<<"$flip_block" || fail "step 11 does not check the step-10 verdict"
 grep -q 'step10-verdict.txt' <<<"$flip_block" || fail "step 11 does not name the verdict file"
+grep -q -- '--harness scripts/openwrt-upgrade-e2e.sh' <<<"$flip_block" || fail "step 11 does not bind the verdict to the harness"
+grep -q -- '--evidence-sums' <<<"$flip_block" || fail "step 11 does not bind the verdict to the evidence sums"
+# The only writer is the harness: a pasted step-10 block must not create one,
+# or pasting step 10 then step 11 would open the gate with no smoke run.
+block10="$(run_block 10)"
+! grep -q 'release-verdict.sh' <<<"$block10" || fail "the printed step-10 block writes the step-10 verdict"
+! grep -q 'step10-verdict.txt' <<<"$block10" || fail "the printed step-10 block names the verdict file"
 grep -q -- '--rawfile' <<<"$flip_block" || fail "step 11 has no failing rawfile asset gate (D-1)"
 grep -q 'public_key.pem' <<<"$flip_block" || fail "step 11 does not check the expected asset names (D-1)"
 v_line="$(grep -n 'release-verdict.sh check' <<<"$flip_block" | cut -d: -f1 || true)"
@@ -310,9 +317,17 @@ draft_json "$TMP/draft-short.json" "$GOOD_SHA" "$TMP/names-short.txt"
 draft_json "$TMP/draft-otherdigest.json" \
   "2222222222222222222222222222222222222222222222222222222222222222"
 
-# verdict_write <apk> [extra args...] -> $TMP/verdict.txt
-verdict_write() { bash "$ROOT/scripts/release-verdict.sh" write --file "$TMP/verdict.txt" --tag "$TAG" --apk "$@"; }
-
+# The harness writes the verdict; the test stands in for it with the same
+# fields. FLIP_EV/SHA256SUMS is what the block's --evidence-sums points at.
+printf 'checks  step10.txt\n' > "$FLIP_EV/SHA256SUMS"
+verdict_write() { # verdict_write [override args...] -> $TMP/verdict.txt
+  bash "$ROOT/scripts/release-verdict.sh" write --file "$TMP/verdict.txt" --tag "$TAG" \
+    --apk "$SIGNED_APK" --checks-passed 48 --checks-total 48 \
+    --probes-leaked 0 --probes-total 60 \
+    --harness "$ROOT/scripts/openwrt-upgrade-e2e.sh" \
+    --evidence-sums "$FLIP_EV/SHA256SUMS" \
+    --signature-mode trusted-anchor "$@"
+}
 # flip_rc <draft.json> <verdict-file|missing> — exit code of the printed block;
 # it uses its own gh stub/log, so the main GH_LOG stays untouched.
 flip_rc() {
@@ -331,7 +346,15 @@ fail_case() { # fail_case <what> <draft> <verdict>
   [ "$(flips)" -eq 0 ] || fail "step 11 called gh release edit although $1"
 }
 
-verdict_write "$SIGNED_APK" >/dev/null
+# write refuses an invalid record instead of producing a passing file
+for bad in "--checks-passed 47" "--checks-total 0" "--probes-leaked 1" "--probes-total 0"; do
+  rm -f "$TMP/verdict.txt"
+  rc=0; verdict_write $bad >"$TMP/vw.out" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] || fail "release-verdict.sh write accepted: $bad"
+  [ ! -e "$TMP/verdict.txt" ] || fail "a refused write still produced a verdict file: $bad"
+done
+
+verdict_write >/dev/null
 cp -f "$TMP/verdict.txt" "$TMP/verdict-good.txt"
 # a valid verdict + the correct draft: the only path that reaches the flip
 rc="$(flip_rc "$TMP/draft-good.json" "$TMP/verdict-good.txt")"
@@ -348,6 +371,23 @@ sed 's/^apk_sha256=.*/apk_sha256=00000000000000000000000000000000000000000000000
 fail_case "a verdict naming another apk sha256" "$TMP/draft-good.json" "$TMP/verdict-othersha.txt"
 sed 's/^recorded_at=.*/recorded_at=2026-12-02T06:00:00Z/' "$TMP/verdict-good.txt" > "$TMP/verdict-stale.txt"
 fail_case "a verdict recorded before the apk was created" "$TMP/draft-good.json" "$TMP/verdict-stale.txt"
+# the fields that prove a full run on a trusted install
+sed 's/^checks_passed=48/checks_passed=47/' "$TMP/verdict-good.txt" > "$TMP/verdict-checks.txt"
+fail_case "checks_passed < checks_total" "$TMP/draft-good.json" "$TMP/verdict-checks.txt"
+sed 's/^probes_leaked=0/probes_leaked=1/' "$TMP/verdict-good.txt" > "$TMP/verdict-leak.txt"
+fail_case "a leaked probe" "$TMP/draft-good.json" "$TMP/verdict-leak.txt"
+grep -v '^harness_sha256=' "$TMP/verdict-good.txt" > "$TMP/verdict-noharness.txt"
+fail_case "a missing harness_sha256" "$TMP/draft-good.json" "$TMP/verdict-noharness.txt"
+grep -v '^evidence_sums_sha256=' "$TMP/verdict-good.txt" > "$TMP/verdict-nosums.txt"
+fail_case "a missing evidence_sums_sha256" "$TMP/draft-good.json" "$TMP/verdict-nosums.txt"
+grep -v '^signature_mode=' "$TMP/verdict-good.txt" > "$TMP/verdict-nosig.txt"
+fail_case "a missing signature_mode" "$TMP/draft-good.json" "$TMP/verdict-nosig.txt"
+sed 's/^signature_mode=trusted-anchor/signature_mode=allow-untrusted/' \
+  "$TMP/verdict-good.txt" > "$TMP/verdict-untrusted.txt"
+fail_case "an untrusted signature_mode" "$TMP/draft-good.json" "$TMP/verdict-untrusted.txt"
+sed 's/^harness_sha256=.*/harness_sha256=0000000000000000000000000000000000000000000000000000000000000000/' \
+  "$TMP/verdict-good.txt" > "$TMP/verdict-wrongharness.txt"
+fail_case "a harness_sha256 that does not match the harness" "$TMP/draft-good.json" "$TMP/verdict-wrongharness.txt"
 # ... and the two gates that follow it
 fail_case "a draft whose apk digest differs from the verdict" "$TMP/draft-otherdigest.json" "$TMP/verdict-good.txt"
 fail_case "a short asset list" "$TMP/draft-short.json" "$TMP/verdict-good.txt"

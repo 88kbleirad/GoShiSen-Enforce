@@ -58,6 +58,14 @@ note() { echo "[upgrade-e2e] $*"; }
 fail() { echo "[upgrade-e2e] FAIL: $*" >&2; exit 1; }
 denv() { echo "[upgrade-e2e] ENV: $*" >&2; exit 3; }
 
+# Every check below is prefixed with `ck`, which counts it; fail() aborts the
+# run, so reaching the PASS line means every counted check passed. The step-10
+# verdict records both numbers (they must be equal and > 0 there).
+STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+CHECKS_TOTAL=0
+CHECKS_PASSED=0
+ck() { CHECKS_TOTAL=$((CHECKS_TOTAL + 1)); }
+
 need() {
     local t
     for t in "$@"; do
@@ -99,8 +107,8 @@ NEW_VER=$(basename "$NEW_APK" | sed -nE 's/^goshisen-([^/]+)\.apk$/\1/p')
 # e2e asserts the daemon reports the *run* version, so compare against
 # the PKG_VERSION part only.
 NEW_VERSION_BARE=${NEW_VER%-*}
-[ -n "$OLD_VER" ] || fail "cannot parse version from old apk filename: $OLD_APK"
-[ -n "$NEW_VER" ] || fail "cannot parse version from new apk filename: $NEW_APK"
+ck; [ -n "$OLD_VER" ] || fail "cannot parse version from old apk filename: $OLD_APK"
+ck; [ -n "$NEW_VER" ] || fail "cannot parse version from new apk filename: $NEW_APK"
 OLD_APK_SHA=$(sha256sum "$OLD_APK" | awk '{print $1}')
 NEW_APK_SHA=$(sha256sum "$NEW_APK" | awk '{print $1}')
 ANCHOR_SHA=$(sha256sum "$ANCHOR" | awk '{print $1}')
@@ -143,9 +151,9 @@ nohup python3 -m http.server "$SERVE_PORT" --bind 127.0.0.1 \
     --directory "$WORK/www" > "$WORK/serve.log" 2>&1 &
 echo $! > "$WORK/serve.pid"
 sleep 1
-kill -0 "$(cat "$WORK/serve.pid")" 2>/dev/null || fail "file server did not start"
+ck; kill -0 "$(cat "$WORK/serve.pid")" 2>/dev/null || fail "file server did not start"
 # VM must fetch files from the host before we rely on them.
-vm "mkdir -p /etc/apk/keys; \
+ck; vm "mkdir -p /etc/apk/keys; \
     wget -q -O /tmp/old.apk http://10.0.2.2:$SERVE_PORT/old.apk; \
     wget -q -O /tmp/new.apk http://10.0.2.2:$SERVE_PORT/new.apk; \
     wget -q -O /tmp/anchor.pem http://10.0.2.2:$SERVE_PORT/anchor.pem; \
@@ -213,7 +221,7 @@ exe_link() { # exe_link <pid> — /proc/<pid>/exe target
 # BEFORE generating traffic.
 apply_policy() {
     local file=$1 want=$2 line args=() pid before now deadline
-    [ -f "$file" ] || fail "policy file missing: $file"
+    ck; [ -f "$file" ] || fail "policy file missing: $file"
     while IFS= read -r line; do
         case "$line" in ''|'#'*) continue ;; esac
         case "$line" in *"'"*) fail "policy line contains a single quote: $line" ;; esac
@@ -221,7 +229,7 @@ apply_policy() {
     done < "$file"
     vm "printf '%s\n' ${args[*]} > /etc/goshisen/policy.yaml; wc -l < /etc/goshisen/policy.yaml" >/dev/null
     pid=$(daemon_pid)
-    [ -n "$pid" ] || fail "no goshisen daemon process in VM"
+    ck; [ -n "$pid" ] || fail "no goshisen daemon process in VM"
     before=$(vm "echo RELOAD_COUNT=\$(logread | grep -Ec 'policy (reloaded|published)\" .*source=sighup .*rules=$want([^0-9]|\$)')" \
         | grep -aE '^RELOAD_COUNT=' | tail -n1 | sed 's/^RELOAD_COUNT=//' || true)
     before=${before:-0}
@@ -279,19 +287,19 @@ count_probe_results() { # count_probe_results <tag> <result>
 # 1. Anchor + old apk install (public signed; never --allow-untrusted)
 # ---------------------------------------------------------------------------
 note "setup: anchor + old apk (goshisen-$OLD_VER)"
-vm "cp /tmp/anchor.pem /etc/apk/keys/goshisen-apk.pub.pem; ls -l /etc/apk/keys/goshisen-apk.pub.pem" \
+ck; vm "cp /tmp/anchor.pem /etc/apk/keys/goshisen-apk.pub.pem; ls -l /etc/apk/keys/goshisen-apk.pub.pem" \
     | grep -q 'goshisen-apk.pub.pem' || fail "anchor install failed"
-vm "apk verify /tmp/old.apk" | grep -a -q 'OK' || fail "old apk signature verify failed (anchor?)"
-vm "apk add --no-network /tmp/old.apk > /tmp/install-old.txt 2>&1; echo APKRC=\$?" \
+ck; vm "apk verify /tmp/old.apk" | grep -a -q 'OK' || fail "old apk signature verify failed (anchor?)"
+ck; vm "apk add --no-network /tmp/old.apk > /tmp/install-old.txt 2>&1; echo APKRC=\$?" \
     | grep -a -q 'APKRC=0' || fail "old apk install failed"
-vm "apk list --installed | grep goshisen" | grep -a -q "$OLD_VER" \
+ck; vm "apk list --installed | grep goshisen" | grep -a -q "$OLD_VER" \
     || fail "installed version is not $OLD_VER"
 
 # ---------------------------------------------------------------------------
 # 2. Enable + start (procd), wait for queues 100/101 bound
 # ---------------------------------------------------------------------------
 note "setup: enable + start daemon (procd)"
-vm "uci set goshisen.main.enabled=1; uci commit goshisen; /etc/init.d/goshisen enable; /etc/init.d/goshisen start; echo STARTED" | grep -q STARTED \
+ck; vm "uci set goshisen.main.enabled=1; uci commit goshisen; /etc/init.d/goshisen enable; /etc/init.d/goshisen start; echo STARTED" | grep -q STARTED \
     || fail "daemon start command failed"
 p100=0; p101=0
 deadline=$((SECONDS + 300))
@@ -301,10 +309,10 @@ while [ $SECONDS -lt $deadline ]; do
     [ "$p100" != "0" ] && [ -n "$p100" ] && [ "$p101" != "0" ] && [ -n "$p101" ] && break
     sleep 3
 done
-[ "$p100" != "0" ] && [ -n "$p100" ] || fail "queue 100 not bound after start (peer=$p100)"
-[ "$p101" != "0" ] && [ -n "$p101" ] || fail "queue 101 not bound after start (peer=$p101)"
+ck; [ "$p100" != "0" ] && [ -n "$p100" ] || fail "queue 100 not bound after start (peer=$p100)"
+ck; [ "$p101" != "0" ] && [ -n "$p101" ] || fail "queue 101 not bound after start (peer=$p101)"
 OLD_PID=$(daemon_pid)
-[ -n "$OLD_PID" ] || fail "no running daemon after start"
+ck; [ -n "$OLD_PID" ] || fail "no running daemon after start"
 OLD_EXE=$(exe_sha "$OLD_PID")
 OLD_LINK=$(exe_link "$OLD_PID")
 note "old daemon pid $OLD_PID exe $OLD_EXE link $OLD_LINK"
@@ -326,8 +334,8 @@ start_server() {
         --directory "$WORK" > "$WORK/server.log" 2>&1 &
     echo $! > "$WORK/server.pid"
     sleep 1
-    kill -0 "$(cat "$WORK/server.pid")" 2>/dev/null || fail "marker server did not start"
-    vm "wget -q -O- http://$SRV_IP:$SRV_PORT/proof.txt" | grep -q "$MARKER" \
+    ck; kill -0 "$(cat "$WORK/server.pid")" 2>/dev/null || fail "marker server did not start"
+    ck; vm "wget -q -O- http://$SRV_IP:$SRV_PORT/proof.txt" | grep -q "$MARKER" \
         || fail "marker server not reachable from the VM (checked $SRV_IP:$SRV_PORT)"
 }
 # ---------------------------------------------------------------------------
@@ -337,12 +345,12 @@ start_server
 note "baseline: deny policy blocks"
 apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
 for i in 1 2 3; do
-    [ "$(probe_deny)" = BLOCKED ] || fail "baseline deny probe $i PASSED (must be blocked)"
+    ck; [ "$(probe_deny)" = BLOCKED ] || fail "baseline deny probe $i PASSED (must be blocked)"
 done
 note "baseline: allow policy passes"
 apply_policy "$WORK/www/allow.yaml" 2
 for i in 1 2; do
-    [ "$(probe_deny)" = PASS ] || fail "baseline allow probe $i BLOCKED (must pass)"
+    ck; [ "$(probe_deny)" = PASS ] || fail "baseline allow probe $i BLOCKED (must pass)"
 done
 
 # ---------------------------------------------------------------------------
@@ -354,18 +362,18 @@ run_probes upgrade 60 0.25
 
 if [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
     note "upgrade: apk add --no-network --allow-untrusted new.apk (PRE-RELEASE UNSIGNED TEST BUILD)"
-    vm "apk add --no-network --allow-untrusted /tmp/new.apk > /tmp/upgrade-out.txt 2>&1; echo APKRC=\$?" \
+    ck; vm "apk add --no-network --allow-untrusted /tmp/new.apk > /tmp/upgrade-out.txt 2>&1; echo APKRC=\$?" \
         | grep -a -q 'APKRC=0' || fail "new apk install command failed"
 else
-    vm "apk add --no-network /tmp/new.apk > /tmp/upgrade-out.txt 2>&1; echo APKRC=\$?" \
+    ck; vm "apk add --no-network /tmp/new.apk > /tmp/upgrade-out.txt 2>&1; echo APKRC=\$?" \
         | grep -a -q 'APKRC=0' || fail "new apk install command failed"
 fi
 UP_OUT=$(vm "cat /tmp/upgrade-out.txt" 45 || true)
-printf '%s\n' "$UP_OUT" | grep -a -q "goshisen-$NEW_VER" \
+ck; printf '%s\n' "$UP_OUT" | grep -a -q "goshisen-$NEW_VER" \
     || fail "new apk install output missing package line: $(printf '%s\n' "$UP_OUT" | tail -3)"
-printf '%s\n' "$UP_OUT" | grep -a -q 'post-upgrade' \
+ck; printf '%s\n' "$UP_OUT" | grep -a -q 'post-upgrade' \
     || fail "post-upgrade script did not run: $(printf '%s\n' "$UP_OUT" | tail -3)"
-printf '%s\n' "$UP_OUT" | grep -a -q 'already exists' \
+ck; printf '%s\n' "$UP_OUT" | grep -a -q 'already exists' \
     && fail "post-upgrade errored: chain already exists (boot-guard not idempotent)"
 printf '%s\n' "$UP_OUT" > "$WORK/upgrade.log"
 
@@ -378,24 +386,24 @@ PROBE_TOTAL=$(wc -l < "$WORK/upgrade.probes" 2>/dev/null || echo 0)
 PROBE_PASS=$(count_probe_results upgrade PASS)
 PROBE_BLOCKED=$(count_probe_results upgrade BLOCKED)
 note "upgrade probes: $PROBE_TOTAL total, $PROBE_PASS passed, $PROBE_BLOCKED blocked"
-[ "$PROBE_PASS" -eq 0 ] || fail "UPGRADE FAIL-OPEN: $PROBE_PASS deny probes passed during upgrade"
-[ "$PROBE_TOTAL" -gt 0 ] || fail "no probes recorded during upgrade (harness bug)"
+ck; [ "$PROBE_PASS" -eq 0 ] || fail "UPGRADE FAIL-OPEN: $PROBE_PASS deny probes passed during upgrade"
+ck; [ "$PROBE_TOTAL" -gt 0 ] || fail "no probes recorded during upgrade (harness bug)"
 
 # ---------------------------------------------------------------------------
 # 5. Assert the running daemon is the NEW binary, no manual restart
 # ---------------------------------------------------------------------------
 NEW_PID=$(daemon_pid)
-[ -n "$NEW_PID" ] || fail "no running daemon after upgrade"
-[ "$NEW_PID" != "$OLD_PID" ] || fail "daemon pid unchanged after upgrade ($OLD_PID) — old binary still running"
+ck; [ -n "$NEW_PID" ] || fail "no running daemon after upgrade"
+ck; [ "$NEW_PID" != "$OLD_PID" ] || fail "daemon pid unchanged after upgrade ($OLD_PID) — old binary still running"
 NEW_EXE=$(exe_sha "$NEW_PID")
-[ -n "$NEW_EXE" ] || fail "cannot read /proc/$NEW_PID/exe"
+ck; [ -n "$NEW_EXE" ] || fail "cannot read /proc/$NEW_PID/exe"
 NEW_LINK=$(exe_link "$NEW_PID")
 NEW_DISK=$(vm "sha256sum /usr/sbin/goshisen" | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1 || true)
 note "new pid $NEW_PID exe $NEW_EXE link $NEW_LINK; disk /usr/sbin/goshisen $NEW_DISK"
-[ "$NEW_LINK" != *deleted* ] || fail "running exe target is a deleted inode"
-[ "$NEW_EXE" = "$NEW_DISK" ] || fail "running exe sha != on-disk sha (running old deleted inode?)"
-[ "$NEW_EXE" != "$OLD_EXE" ] || fail "running binary sha still the old binary's"
-vm "/usr/sbin/goshisen --version" | grep -a -q "$NEW_VERSION_BARE" \
+ck; [ "$NEW_LINK" != *deleted* ] || fail "running exe target is a deleted inode"
+ck; [ "$NEW_EXE" = "$NEW_DISK" ] || fail "running exe sha != on-disk sha (running old deleted inode?)"
+ck; [ "$NEW_EXE" != "$OLD_EXE" ] || fail "running binary sha still the old binary's"
+ck; vm "/usr/sbin/goshisen --version" | grep -a -q "$NEW_VERSION_BARE" \
     || fail "/usr/sbin/goshisen --version does not report $NEW_VERSION_BARE"
 
 # The new apk's payload daemon hash (host-side, SDK apk extract).
@@ -403,14 +411,14 @@ NEW_APK_DAEMON=$( (cd "$WORK" && rm -rf apk-x && mkdir apk-x && cd apk-x \
     && /data/owrt-sdk/staging_dir/host/bin/apk extract --allow-untrusted "$WORK/new.apk" >/dev/null 2>&1 \
     && sha256sum usr/sbin/goshisen | awk '{print $1}') || echo UNKNOWN )
 if [ "$NEW_APK_DAEMON" != UNKNOWN ]; then
-    [ "$NEW_EXE" = "$NEW_APK_DAEMON" ] \
+    ck; [ "$NEW_EXE" = "$NEW_APK_DAEMON" ] \
         || fail "running binary sha ($NEW_EXE) != new apk payload sha ($NEW_APK_DAEMON)"
     note "new apk payload daemon sha $NEW_APK_DAEMON"
 fi
 
 p100=$(queue_peer 100); p101=$(queue_peer 101)
-[ "$p100" != "0" ] && [ -n "$p100" ] || fail "queue 100 not bound after upgrade"
-[ "$p101" != "0" ] && [ -n "$p101" ] || fail "queue 101 not bound after upgrade"
+ck; [ "$p100" != "0" ] && [ -n "$p100" ] || fail "queue 100 not bound after upgrade"
+ck; [ "$p101" != "0" ] && [ -n "$p101" ] || fail "queue 101 not bound after upgrade"
 note "queues after upgrade: 100 peer=$p100, 101 peer=$p101"
 
 # ---------------------------------------------------------------------------
@@ -419,11 +427,11 @@ note "queues after upgrade: 100 peer=$p100, 101 peer=$p101"
 note "positive control on new binary: allow policy passes"
 apply_policy "$WORK/www/allow.yaml" 2
 for i in 1 2 3; do
-    [ "$(probe_deny)" = PASS ] || fail "post-upgrade allow probe $i BLOCKED (new binary not enforcing)"
+    ck; [ "$(probe_deny)" = PASS ] || fail "post-upgrade allow probe $i BLOCKED (new binary not enforcing)"
 done
 note "positive control: deny policy blocks again"
 apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
-[ "$(probe_deny)" = BLOCKED ] || fail "post-upgrade deny probe PASSED (must be blocked)"
+ck; [ "$(probe_deny)" = BLOCKED ] || fail "post-upgrade deny probe PASSED (must be blocked)"
 
 # Narrowing the trap to `rm -rf` here used to drop the server/probe cleanup:
 # the leaked server then kept the caller's pipe open. The full EXIT trap set
@@ -433,17 +441,26 @@ apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
 stop_serve
 stop_server
 
-# Optional verdict record: scripts/release-run.sh step 11 refuses to publish
-# without a step-10 verdict (a PASS naming the signed apk's sha256, recorded
-# later than the apk's creation). Opt-in and additive: with the variables unset
-# this does nothing, and it cannot change a check or this script's exit status.
+# The ONLY writer of the step-10 verdict. It happens here, at the end of a run
+# in which every counted check passed, and nowhere else: nothing printed by
+# scripts/release-run.sh writes it, so pasting printed blocks cannot open step
+# 11's gate. Opt-in (both variables required; there is no default path) and it
+# cannot change a check or this script's exit status.
 if [ -n "${RELEASE_VERDICT_FILE:-}" ]; then
+    CHECKS_PASSED=$CHECKS_TOTAL
     if [ -z "${RELEASE_VERDICT_TAG:-}" ]; then
         note "WARN: RELEASE_VERDICT_FILE is set without RELEASE_VERDICT_TAG; no verdict written"
+    elif [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
+        note "WARN: --allow-untrusted run: refusing to write a verdict (signature_mode would not be trusted-anchor)"
     elif "$ROOT/scripts/release-verdict.sh" write --file "$RELEASE_VERDICT_FILE" \
             --tag "$RELEASE_VERDICT_TAG" --apk "$NEW_APK" \
-            --probes-leaked "0/$PROBE_TOTAL" >/dev/null; then
-        note "step-10 verdict written: $RELEASE_VERDICT_FILE"
+            --checks-passed "$CHECKS_PASSED" --checks-total "$CHECKS_TOTAL" \
+            --probes-leaked "$PROBE_PASS" --probes-total "$PROBE_TOTAL" \
+            --harness "$ROOT/scripts/openwrt-upgrade-e2e.sh" \
+            --evidence-sums "${RELEASE_VERDICT_SUMS:-$(dirname "$RELEASE_VERDICT_FILE")/SHA256SUMS}" \
+            --signature-mode "$([ "$ALLOW_UNTRUSTED" -eq 1 ] && echo allow-untrusted || echo trusted-anchor)" \
+            --smoke-started "$STARTED" >/dev/null; then
+        note "step-10 verdict written: $RELEASE_VERDICT_FILE (checks $CHECKS_PASSED/$CHECKS_TOTAL, probes $PROBE_PASS/$PROBE_TOTAL)"
     else
         note "WARN: could not write the step-10 verdict ($RELEASE_VERDICT_FILE); step 11 will refuse to publish"
     fi
