@@ -43,12 +43,14 @@ lỗi lớn) nếu thiếu:
 
 ## Cài đặt từ nhị phân phát hành
 
-1. Tải kho lưu trữ cho kiến trúc của bạn và tệp checksums:
+1. Tải kho lưu trữ cho kiến trúc của bạn và tệp checksums. Đặt `TAG` là bản
+   phát hành bạn đang cài (`v0.2.10` là bản hiện tại):
 
    ```bash
    cd /tmp
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/v0.1.0/goshisen-linux-amd64.tar.gz
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/v0.1.0/checksums.txt
+   TAG=v0.2.10
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz"
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/checksums.txt"
    ```
 
 2. Xác minh checksum SHA-256:
@@ -60,8 +62,8 @@ lỗi lớn) nếu thiếu:
 3. Xác minh chữ ký Ed25519 với khóa công khai phát hành:
 
    ```bash
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/<TAG>/public_key.pem
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/<TAG>/goshisen-linux-amd64.tar.gz.sig
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/public_key.pem"
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz.sig"
    openssl pkeyutl -verify -rawin -pubin -inkey public_key.pem \
      -in goshisen-linux-amd64.tar.gz -sigfile goshisen-linux-amd64.tar.gz.sig
    ```
@@ -77,7 +79,7 @@ lỗi lớn) nếu thiếu:
    # a) vân tay của khóa bạn vừa tải
    openssl pkey -pubin -in public_key.pem -outform DER | sha256sum
    # b) anchor được commit tại tag đó (lịch sử git, không phải asset phát hành)
-   git show <TAG>:keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
+   git show "$TAG":keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
    ```
 
    Điều phép kiểm này chứng minh, và điều nó không chứng minh: khối trong release
@@ -118,7 +120,7 @@ lỗi lớn) nếu thiếu:
 5. Xác minh nhị phân đã cài:
 
    ```bash
-   goshisen --version     # phải in goshisen v0.1.0
+   goshisen --version     # phải in phiên bản trong $TAG, không có "v": vd. goshisen 0.2.10
    goshisen --help
    ```
 

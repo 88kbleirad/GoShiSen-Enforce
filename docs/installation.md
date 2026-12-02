@@ -43,12 +43,14 @@ if missing:
 
 ## Install from release binaries
 
-1. Download the archive for your architecture and the checksums file:
+1. Download the archive for your architecture and the checksums file. Set `TAG`
+   to the release you are installing (`v0.2.10` is the current one):
 
    ```bash
    cd /tmp
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/v0.1.0/goshisen-linux-amd64.tar.gz
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/v0.1.0/checksums.txt
+   TAG=v0.2.10
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz"
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/checksums.txt"
    ```
 
 2. Verify the SHA-256 checksum:
@@ -60,8 +62,8 @@ if missing:
 3. Verify the Ed25519 signature against the release public key:
 
    ```bash
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/<TAG>/public_key.pem
-   curl -LO https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/<TAG>/goshisen-linux-amd64.tar.gz.sig
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/public_key.pem"
+   curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz.sig"
    openssl pkeyutl -verify -rawin -pubin -inkey public_key.pem \
      -in goshisen-linux-amd64.tar.gz -sigfile goshisen-linux-amd64.tar.gz.sig
    ```
@@ -78,7 +80,7 @@ if missing:
    # a) fingerprint of the key you downloaded
    openssl pkey -pubin -in public_key.pem -outform DER | sha256sum
    # b) the anchor committed at that tag (git history, not the release asset)
-   git show <TAG>:keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
+   git show "$TAG":keys/goshisen-release.pub.pem | openssl pkey -pubin -outform DER | sha256sum
    ```
 
    What this proves, and what it does not: the notes block is generated from the
@@ -120,7 +122,7 @@ if missing:
 5. Verify the installed binary:
 
    ```bash
-   goshisen --version     # must print goshisen v0.1.0
+   goshisen --version     # must print the version in $TAG, without the "v": e.g. goshisen 0.2.10
    goshisen --help
    ```
 
