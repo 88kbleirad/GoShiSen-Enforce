@@ -716,7 +716,7 @@ func (o *Options) validate() error {
 	if o.APIHost != "" && strings.ContainsAny(o.APIHost, " \t\n") {
 		errs = append(errs, fmt.Errorf("api_host %q must not contain whitespace", o.APIHost))
 	}
-	if !o.AllowNonLoopbackAPIHost && !isLoopbackAPIHost(o.APIHost) {
+	if !o.AllowNonLoopbackAPIHost && !IsLoopbackAPIHost(o.APIHost) {
 		errs = append(errs, fmt.Errorf(
 			"api_host %q is not loopback; the API is bound to the network unless you opt in with allow_non_loopback_api_host: true (config file), %sALLOW_NON_LOOPBACK_API_HOST=1 (environment), or --allow-non-loopback-api-host (flag)",
 			o.APIHost, EnvPrefix))
@@ -788,12 +788,14 @@ func isValidLogLevel(s string) bool {
 	return false
 }
 
-// isLoopbackAPIHost reports whether host is a loopback address or the
+// IsLoopbackAPIHost reports whether host is a loopback address or the
 // loopback hostname. Accepted: empty (means the default 127.0.0.1),
 // any 127.0.0.0/8 address, ::1, and "localhost" (case-insensitive).
 // Anything else (another IP literal or a hostname) is not loopback; no
-// DNS resolution is performed.
-func isLoopbackAPIHost(host string) bool {
+// DNS resolution is performed. Exported so the API server warns about a
+// non-loopback bind using exactly the classification the configuration
+// validation enforces.
+func IsLoopbackAPIHost(host string) bool {
 	if host == "" {
 		return true
 	}
