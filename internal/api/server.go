@@ -30,6 +30,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/88kbleirad/GoShiSen-Enforce/internal/config"
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/metrics"
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/policy"
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/store"
@@ -153,6 +154,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("api: listen: %w", err)
 	}
 	s.actualAddr.Store(ln.Addr().String())
+	s.warnIfExposed()
 	errCh := make(chan error, 1)
 	go func() {
 		err := s.srv.Serve(ln)
@@ -178,6 +180,26 @@ func (s *Server) Addr() string {
 		return v
 	}
 	return s.srv.Addr
+}
+
+// warnIfExposed logs exactly one warning when the API is deliberately
+// bound beyond loopback. It runs after net.Listen has succeeded, so the
+// exposure is real: with a token configured the GET endpoints stay
+// unauthenticated unless require_token_for_reads / metrics_token_required
+// is set, and failed bearer-token attempts are not rate limited.
+func (s *Server) warnIfExposed() {
+	if s.log == nil {
+		return
+	}
+	host, _, err := net.SplitHostPort(s.srv.Addr)
+	if err != nil {
+		host = s.srv.Addr
+	}
+	if config.IsLoopbackAPIHost(host) {
+		return
+	}
+	s.log.Warn("api listener bound to a non-loopback address: the API is reachable from the network; the GET endpoints are unauthenticated unless require_token_for_reads / metrics_token_required is set; failed bearer-token attempts are not rate limited, so use a long random token",
+		"api_host", host)
 }
 
 // ---------------------------------------------------------------------------
