@@ -182,6 +182,43 @@ sudo systemctl enable --now goshisen
 The service uses `Restart=always` — after a crash the daemon restarts
 and reinstalls its hook (fail-closed by design).
 
+### Hardening (F-02)
+
+The shipped unit is sandboxed with the directives the daemon's own
+behaviour justifies; check the current exposure with
+`systemd-analyze security goshisen.service`.
+
+- **Set**: `NoNewPrivileges=yes`; `CapabilityBoundingSet=CAP_NET_ADMIN
+  CAP_NET_RAW CAP_SYS_ADMIN` (`NET_ADMIN` for nftables and NFQUEUE,
+  `SYS_ADMIN` to enter the `gsh_fw` network namespace, `NET_RAW` for the
+  raw netlink socket); `RestrictAddressFamilies=AF_NETLINK AF_INET
+  AF_INET6 AF_UNIX`; `ProtectSystem=strict`; `ProtectHome=yes`;
+  `PrivateTmp=yes`; `ProtectKernelTunables=yes`,
+  `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`;
+  `ProtectControlGroups=yes`; `ProtectClock=yes`; `ProtectHostname=yes`;
+  `RestrictNamespaces=mnt net`; `RestrictSUIDSGID=yes`;
+  `RestrictRealtime=yes`; `LockPersonality=yes`; `UMask=0077`.
+- **Store path**: `ProtectSystem=strict` needs an explicitly writable
+  store, so the unit uses `StateDirectory=goshisen` and
+  `--policy-dir /var/lib/goshisen` — previously the relative default
+  `policy_store` resolved to `/policy_store` under the service working
+  directory. Move an existing store with
+  `sudo mv /policy_store/* /var/lib/goshisen/ 2>/dev/null || true`.
+- **Deliberately not set**: `SystemCallFilter=`,
+  `MemoryDenyWriteExecute=`, `PrivateDevices=` (the hook pipes the
+  ruleset to `nft -f /dev/stdin`), `ProcSubset=pid` (the daemon reads
+  `/proc/net/netfilter/nfnetlink_queue`) and namespace restrictions
+  beyond `mnt net`. Each one needs a runtime test inside a real network
+  namespace before it can be enabled safely.
+- **Verify**: `systemd-analyze verify deployments/systemd/goshisen.service`
+  and `systemd-analyze security goshisen.service`, then
+  `sudo systemctl start goshisen` and
+  `nft list table inet goshisen`.
+
+Hardening does not change the fail-closed model: on a crash systemd
+restarts the daemon while the kernel keeps dropping traffic until the
+hook is reinstalled and the queue rebound.
+
 ## Safe firewall activation
 
 The daemon is fail-closed by default: an empty policy or an unstarted
