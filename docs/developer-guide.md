@@ -76,6 +76,12 @@ NAT lives in `internal/hook` (kernel-side nftables chains in the app-owned table
 - `tests/integration`: real-traffic scenarios (enforcement 6, stateful 6, NAT 5, overflow 1). **Root-gated**: `checkPrereqs` skips with an explicit reason. Run with `sudo make integration` (CI has a dedicated privileged job).
 - CLI smoke tests run in CI (help/version, missing-config error, invalid-policy error).
 
+**Host prerequisite for `internal/hook`:** `TestBuildOpenWrtScope`, `TestBuildSyntaxValidated` and
+`TestInstallProgramIsAtomic` render the ruleset and pipe it to `nft -c`, so they need the
+`nfnetlink_queue`/`nft_queue` kernel modules (and the privilege to run `nft -c`, i.e. `CAP_NET_ADMIN`).
+On a host without them they fail with `nft: Error: Could not process rule: No such file or directory`
+— an environment limitation, not a regression; CI and the QEMU lab carry the modules.
+
 ## Versioning
 
 `make build` stamps `internal/cli.Version` and `internal/app.Version` with `git describe --tags --always --dirty`. Untagged builds report `dev`.

@@ -2,7 +2,7 @@
 
 ## Project status
 
-GoShiSen-Enforce is a lab firewall under active development (hardening/release). It implements policy enforcement over NFQUEUE with kernel-side conntrack state and nftables hooks, a localhost REST management API, and bounded-cardinality Prometheus metrics. It is **not yet officially released**; treat it as not-yet-suitable for protecting real production networks until the first tagged release. Tests requiring root (privileged integration suite) are gated and never falsely reported as passing.
+GoShiSen-Enforce is a lab firewall under active development (hardening/release). It implements policy enforcement over NFQUEUE with kernel-side conntrack state and nftables hooks, a localhost REST management API, and bounded-cardinality Prometheus metrics. It is **released**: the latest release is **v0.2.10** (2026-12-02; earlier releases go back to v0.1.0 — see [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases)). It remains a lab/edge firewall under active development: validate it in your own environment before relying on it for production networks. Tests requiring root (privileged integration suite) are gated and never falsely reported as passing.
 
 ## Reporting a vulnerability
 
@@ -17,6 +17,7 @@ Include: affected version or commit, a description, reproduction steps, and the 
 
 - The daemon runs as **root** (or with `CAP_NET_ADMIN`/`CAP_NET_RAW`) inside a dedicated network namespace; it modifies only the app-owned nftables table `inet goshisen` in the current namespace and never touches the host firewall.
 - Fail-closed behavior is a core property: a stopped, crashed, or overloaded engine (queue overflow) must result in dropped traffic, never bypassed traffic. The backend never sets `NFQA_CFG_F_FAIL_OPEN`.
+- **Startup failure is not a drop.** If the hook cannot be installed — no `nft` binary, or the `nfnetlink_queue`/`nft_queue` kernel modules are missing — the daemon exits before it serves (`internal/app/app.go:391-393`) and leaves **no** `inet goshisen` table: there is **no enforcement**, which is not the same as the fail-closed drop above. Firewall4 (OpenWrt scope) or the host's own rules stay in charge. Check with `nft list table inet goshisen` (no output = the hook is not loaded). When the queue bind fails *after* the hook was installed (`internal/app/app.go:408-410`) the daemon also exits, but the installed hook stays and queued packets are dropped.
 - The API binds to loopback by default; administrative mutations require a bearer token that is never accepted via argv, never logged, and redacted in `config show`.
 - Metric labels are bounded enums; no IPs, ports, or flow IDs appear as labels.
 - Reports about the design (not only the code) are welcome against `docs/design/architecture.md`.
@@ -79,7 +80,7 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - **SIGTERM / service stop**: the hook is intentionally left in place
   (fail-closed), so a stopped service blocks forwarding until the hook
   is removed (`goshisen hook cleanup`) or the service restarts. This is
-  by design; see `docs/openwrt.md#recovery` for the exact recovery
+  by design; see `docs/openwrt.md#recovery-lanwan-blocked` for the exact recovery
   commands.
 - **uninstall**: `apk del goshisen` runs `hook cleanup` (prerm), so
   removal does not leave an orphaned queue rule that blocks forwarding.
@@ -94,4 +95,6 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 
 ## Supported versions
 
-None yet: no releases have been made. Once the first tagged release exists, this section will list supported versions.
+The **latest release** is supported — currently `v0.2.10` (published 2026-12-02); see
+[Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases). Security fixes ship in the next
+release; **no back-port or response-time (SLA) policy has been decided yet**.

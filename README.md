@@ -1,12 +1,13 @@
 # GoShiSen-Enforce
 
-**A Linux lab firewall: Go policy engine over NFQUEUE, kernel conntrack, nftables hooks.**
+**A fail-closed policy firewall for Linux routers, labs and edge gateways: a Go policy engine over NFQUEUE, kernel conntrack and nftables hooks.**
 
 > **Status:** latest release and known limitations on [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases) and in `docs/release/`. Release-tag signing (SSH `allowed_signers`) is a goal pending maintainer key configuration — see `docs/installation.md` → Verifying release tags.
 
 ## Features
 
 - **Fail-closed by design**: the NFQUEUE backend never sets `NFQA_CFG_F_FAIL_OPEN`, so queue overflow or a missing listener never bypasses the firewall.
+- **Flow-offload aware**: software/hardware flow offloading makes established flows skip the queue entirely; the daemon detects it, warns, exposes `goshisen_flow_offload_active`, and `offload_policy` can refuse to start or hold readiness while the gap exists. See [Residual gaps](SECURITY.md#residual-gaps) and [`docs/design/offload-observability.md`](docs/design/offload-observability.md).
 - **Policy engine + stateful filtering** over NFQUEUE and kernel conntrack. Atomic, durable policy publishes (SIGHUP and REST API) and `policy dry-run` / `policy simulate` previews.
 - **NAT** via nftables (DNAT and MASQUERADE under `nat:` in the config), applied as a single `nft -f` transaction that touches only `table ip goshisen`. The policy engine sees the post-DNAT destination and pre-MASQUERADE source (`docs/design/architecture.md` §8.2).
 - **Queue overflow monitoring**: `goshisen_queue_overflow_total{cause}` metric plus rate-limited warnings. Tune depth with `queue_maxlen` (default 1024).
@@ -104,6 +105,7 @@ binaries) and [`docs/openwrt.md`](docs/openwrt.md) (apk signing and install).
 | [Developer Guide](docs/developer-guide.md) | Build, test, CI, repository layout |
 | [Installation](docs/installation.md) | CLI binaries, upgrade, rollback |
 | [OpenWrt](docs/openwrt.md) | Package install, UCI, procd, recovery |
+| [IPv6](docs/ipv6.md) | Index: where IPv6 enforcement is implemented and documented |
 
 ## Documentation site (`docs-site/`)
 
