@@ -326,7 +326,7 @@ verdict_write() { # verdict_write [override args...] -> $TMP/verdict.txt
     --probes-leaked 0 --probes-total 60 \
     --harness "$ROOT/scripts/openwrt-upgrade-e2e.sh" \
     --evidence-sums "$FLIP_EV/SHA256SUMS" \
-    --signature-mode trusted-anchor "$@"
+    --signature-mode trusted-anchor --payload-crosscheck done "$@"
 }
 # flip_rc <draft.json> <verdict-file|missing> — exit code of the printed block;
 # it uses its own gh stub/log, so the main GH_LOG stays untouched.
@@ -388,6 +388,12 @@ fail_case "an untrusted signature_mode" "$TMP/draft-good.json" "$TMP/verdict-unt
 sed 's/^harness_sha256=.*/harness_sha256=0000000000000000000000000000000000000000000000000000000000000000/' \
   "$TMP/verdict-good.txt" > "$TMP/verdict-wrongharness.txt"
 fail_case "a harness_sha256 that does not match the harness" "$TMP/draft-good.json" "$TMP/verdict-wrongharness.txt"
+# the payload cross-check must have RUN: skipped and missing both fail closed
+sed 's/^payload_crosscheck=done/payload_crosscheck=skipped/' \
+  "$TMP/verdict-good.txt" > "$TMP/verdict-skippedx.txt"
+fail_case "a skipped payload cross-check" "$TMP/draft-good.json" "$TMP/verdict-skippedx.txt"
+grep -v '^payload_crosscheck=' "$TMP/verdict-good.txt" > "$TMP/verdict-noxcheck.txt"
+fail_case "a missing payload_crosscheck" "$TMP/draft-good.json" "$TMP/verdict-noxcheck.txt"
 # ... and the two gates that follow it
 fail_case "a draft whose apk digest differs from the verdict" "$TMP/draft-otherdigest.json" "$TMP/verdict-good.txt"
 fail_case "a short asset list" "$TMP/draft-short.json" "$TMP/verdict-good.txt"

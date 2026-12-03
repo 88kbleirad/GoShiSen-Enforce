@@ -141,6 +141,7 @@ checks_passed=48              # == checks_total, > 0
 checks_total=48
 probes_leaked=0               # must be 0
 probes_total=60               # > 0
+payload_crosscheck=done       # the run's payload-vs-apk cross-check actually ran (must be done)
 harness_sha256=<sha256 of scripts/openwrt-upgrade-e2e.sh>
 evidence_sums_sha256=<sha256 of the evidence dir's SHA256SUMS>
 signature_mode=trusted-anchor # the apk was installed without --allow-untrusted
@@ -150,7 +151,10 @@ recorded_at=<UTC ISO-8601, later than apk_created>
 
 Produce it by exporting both variables to the lab run; `RELEASE_VERDICT_SUMS`
 defaults to the `SHA256SUMS` next to the verdict file, and a run with
-`--allow-untrusted` refuses to write a verdict:
+`--allow-untrusted` refuses to write a verdict. `payload_crosscheck` records
+whether the run's payload-vs-apk cross-check actually executed (it needs the
+SDK's `apk` tool, so a host without it skips the check and never counts it);
+`check` requires `done`, so such a run cannot open the gate:
 
 ```sh
 RELEASE_VERDICT_FILE="$EVID/step10-verdict.txt" RELEASE_VERDICT_TAG=v0.2.10 \

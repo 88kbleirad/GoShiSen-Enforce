@@ -24,6 +24,9 @@
 #   checks_total=<n>
 #   probes_leaked=0                # must be 0
 #   probes_total=<n>               # > 0
+#   payload_crosscheck=done        # the harness ran its payload-vs-apk cross-check
+#                                  # (a run that could not run it records `skipped`
+#                                  # and is refused by `check`)
 #   harness_sha256=<64 hex sha256 of scripts/openwrt-upgrade-e2e.sh>
 #   evidence_sums_sha256=<64 hex sha256 of the evidence dir's SHA256SUMS>
 #   signature_mode=trusted-anchor  # the apk was installed without --allow-untrusted
@@ -33,7 +36,8 @@
 #   scripts/release-verdict.sh write --file FILE --tag vX --apk SIGNED_APK \
 #     --checks-passed N --checks-total N --probes-leaked 0 --probes-total N \
 #     --harness scripts/openwrt-upgrade-e2e.sh --evidence-sums DIR/SHA256SUMS \
-#     --signature-mode trusted-anchor [--smoke-started ISO] [--apk-created ISO]
+#     --signature-mode trusted-anchor --payload-crosscheck done|skipped \
+#     [--smoke-started ISO] [--apk-created ISO]
 #       Writes the file (mkdir -p its directory, atomic replace); prints the
 #       recorded apk_sha256 on stdout. Refuses to write an invalid record.
 #
@@ -68,7 +72,7 @@ is_pos_int() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -gt 0 ]; }
 sums_of() { sha256sum "$1" | cut -d' ' -f1; }
 
 # Fields `check` requires, in the order the file lists them.
-REQUIRED_FIELDS="verdict tag apk apk_sha256 apk_created checks_passed checks_total probes_leaked probes_total harness_sha256 evidence_sums_sha256 signature_mode smoke_started recorded_at"
+REQUIRED_FIELDS="verdict tag apk apk_sha256 apk_created checks_passed checks_total probes_leaked probes_total payload_crosscheck harness_sha256 evidence_sums_sha256 signature_mode smoke_started recorded_at"
 
 [ $# -ge 1 ] || usage
 MODE=$1; shift
@@ -76,7 +80,7 @@ case "$MODE" in write|check) ;; *) usage ;; esac
 
 FILE=""; TAG=""; APK=""; APK_CREATED=""; SMOKE_STARTED=""; APK_SHA=""
 CHECKS_PASSED=""; CHECKS_TOTAL=""; PROBES_LEAKED=""; PROBES_TOTAL=""
-HARNESS=""; EVIDENCE_SUMS=""; SIGNATURE_MODE=""
+HARNESS=""; EVIDENCE_SUMS=""; SIGNATURE_MODE=""; PAYLOAD_CROSSCHECK=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --file)           FILE=${2:?--file needs a value}; shift 2 ;;
@@ -92,6 +96,7 @@ while [ $# -gt 0 ]; do
     --harness)        HARNESS=${2:?--harness needs a value}; shift 2 ;;
     --evidence-sums)  EVIDENCE_SUMS=${2:?--evidence-sums needs a value}; shift 2 ;;
     --signature-mode) SIGNATURE_MODE=${2:?--signature-mode needs a value}; shift 2 ;;
+    --payload-crosscheck) PAYLOAD_CROSSCHECK=${2:?--payload-crosscheck needs a value}; shift 2 ;;
     -h|--help)        usage ;;
     *)                die "unknown argument: $1" ;;
   esac
@@ -107,6 +112,8 @@ if [ "$MODE" = write ]; then
   [ -n "$EVIDENCE_SUMS" ] || die "write needs --evidence-sums (the evidence dir's SHA256SUMS)"
   [ -f "$EVIDENCE_SUMS" ] || die "no such evidence SHA256SUMS: $EVIDENCE_SUMS"
   [ -n "$SIGNATURE_MODE" ] || die "write needs --signature-mode (trusted-anchor, or allow-untrusted)"
+  [ -n "$PAYLOAD_CROSSCHECK" ] || die "write needs --payload-crosscheck (done, or skipped)"
+  case "$PAYLOAD_CROSSCHECK" in done|skipped) ;; *) die "--payload-crosscheck must be done or skipped: $PAYLOAD_CROSSCHECK" ;; esac
   is_pos_int "$CHECKS_TOTAL" || die "--checks-total must be a positive integer"
   is_pos_int "$CHECKS_PASSED" || die "--checks-passed must be a positive integer"
   [ "$CHECKS_PASSED" = "$CHECKS_TOTAL" ] \
@@ -141,6 +148,7 @@ if [ "$MODE" = write ]; then
     echo "checks_total=$CHECKS_TOTAL"
     echo "probes_leaked=$PROBES_LEAKED"
     echo "probes_total=$PROBES_TOTAL"
+    echo "payload_crosscheck=$PAYLOAD_CROSSCHECK"
     echo "harness_sha256=$harness_sha"
     echo "evidence_sums_sha256=$sums_sha"
     echo "signature_mode=$SIGNATURE_MODE"
@@ -148,7 +156,7 @@ if [ "$MODE" = write ]; then
     echo "recorded_at=$now"
   } > "$tmp"
   mv -f "$tmp" "$FILE"
-  echo "RELEASE-VERDICT-WRITTEN: $FILE (tag $TAG, apk_sha256 $sha, checks $CHECKS_PASSED/$CHECKS_TOTAL, signature_mode $SIGNATURE_MODE)" >&2
+  echo "RELEASE-VERDICT-WRITTEN: $FILE (tag $TAG, apk_sha256 $sha, checks $CHECKS_PASSED/$CHECKS_TOTAL, payload_crosscheck $PAYLOAD_CROSSCHECK, signature_mode $SIGNATURE_MODE)" >&2
   echo "$sha"
   exit 0
 fi
@@ -179,6 +187,10 @@ is_pos_int "${kv[checks_passed]}" || die "checks_passed is not a positive intege
 is_pos_int "${kv[probes_total]}" || die "probes_total is not a positive integer: ${kv[probes_total]}"
 [ "${kv[signature_mode]}" = trusted-anchor ] \
   || die "signature_mode is '${kv[signature_mode]}', not trusted-anchor (the apk must be installed without --allow-untrusted)"
+# A skipped cross-check is not counted by the harness (its `ck` never runs), so
+# checks_total alone cannot tell the two runs apart: require it to have run.
+[ "${kv[payload_crosscheck]}" = done ] \
+  || die "payload_crosscheck is '${kv[payload_crosscheck]}', not done (the harness must have run its payload-vs-apk cross-check)"
 is_sha "${kv[harness_sha256]}" || die "harness_sha256 is not 64 lowercase hex"
 is_sha "${kv[evidence_sums_sha256]}" || die "evidence_sums_sha256 is not 64 lowercase hex"
 created=${kv[apk_created]}; recorded=${kv[recorded_at]}

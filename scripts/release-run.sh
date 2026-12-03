@@ -574,7 +574,9 @@ note_11() {
   cat <<EOF
 without the recorded verdict the block cannot reach the flip: a missing field,
 verdict=FAIL, another tag, a different apk sha256, checks_passed !=
-checks_total, any leaked probe, signature_mode != trusted-anchor, a
+checks_total, any leaked probe, signature_mode != trusted-anchor,
+payload_crosscheck != done (a run whose payload-vs-apk cross-check could not
+run, e.g. no SDK apk tool, is not counted at all and must not pass the gate), a
 harness_sha256 or evidence_sums_sha256 that does not match the files, or a
 recorded_at that is not later than the apk's creation all exit non-zero first.
 The verdict file is $EVID/step10-verdict.txt (only the lab harness writes it;
