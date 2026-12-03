@@ -80,7 +80,7 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - **SIGTERM / service stop**: the hook is intentionally left in place
   (fail-closed), so a stopped service blocks forwarding until the hook
   is removed (`goshisen hook cleanup`) or the service restarts. This is
-  by design; see `docs/openwrt.md#recovery` for the exact recovery
+  by design; see `docs/openwrt.md#recovery-lanwan-blocked` for the exact recovery
   commands.
 - **uninstall**: `apk del goshisen` runs `hook cleanup` (prerm), so
   removal does not leave an orphaned queue rule that blocks forwarding.
