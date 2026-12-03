@@ -57,6 +57,10 @@ OUT=""
 ASSETS_DIR=""
 BUILD_COMMIT=""
 APK_TOOL=""
+# Step 12's --apk-sha256: the PUBLISHED (signed) apk's sha256. The runner cannot
+# derive it from the tree, so it is maintainer-supplied like --build-commit and
+# is shape-checked after the parse loop (exit 2, fail-closed).
+SIGNED_APK_SHA=""
 
 die() { echo "FAIL: $*" >&2; exit 1; }
 
@@ -85,6 +89,9 @@ usage: scripts/release-run.sh --tag vX.Y.Z --dry-run [options]
                         own hash; scripts/check-apk-build-pin.sh proves it)
                         Required for --execute --from-step 5.
   --assets-dir DIR      dir holding the downloaded release assets (step 12)
+  --signed-apk-sha SHA  the PUBLISHED signed apk's sha256, 64 lowercase hex:
+                        step 12 passes it as --apk-sha256. Required for
+                        --execute --from-step 12; a bad shape exits 2.
   --evidence-dir DIR    evidence dir (execute only; default
                         $HOME/release-evidence/<tag>-<UTC>, deliberately outside
                         the worktree so step 1's clean-tree gate still passes)
@@ -117,6 +124,8 @@ while [ $# -gt 0 ]; do
     --build-commit=*) BUILD_COMMIT="${1#*=}"; shift ;;
     --assets-dir)   [ $# -ge 2 ] || usage; ASSETS_DIR="$2"; shift 2 ;;
     --assets-dir=*) ASSETS_DIR="${1#*=}"; shift ;;
+    --signed-apk-sha)   [ $# -ge 2 ] || usage; SIGNED_APK_SHA="$2"; SIGNED_APK_SHA_SET=1; shift 2 ;;
+    --signed-apk-sha=*) SIGNED_APK_SHA="${1#*=}"; SIGNED_APK_SHA_SET=1; shift ;;
     --evidence-dir) [ $# -ge 2 ] || usage; EVID="$2"; shift 2 ;;
     --evidence-dir=*) EVID="${1#*=}"; shift ;;
     -h|--help)      usage ;;
@@ -177,7 +186,18 @@ if [ -n "$APK_TOOL" ]; then
 fi
 APK_SHA=""        # unsigned build sha (step 9 expected_sha256), from the manifest
 SIGNED_APK=""     # signed apk path (step 10), maintainer-supplied
-SIGNED_APK_SHA="" # published signed apk sha (step 12 --apk-sha256), maintainer-supplied
+# --signed-apk-sha reaches verify-release-assets.sh --apk-sha256, where a wrong
+# string would verify a different artifact (or none). Its shape is checked
+# before any step runs — fail-closed, exit 2 — like --build-commit's ref. An
+# explicit empty value is refused too: the flag was given (SIGNED_APK_SHA_SET),
+# so "0 characters" is a caller error, not an absent input.
+if [ -n "${SIGNED_APK_SHA_SET:-}" ]; then
+  case "$SIGNED_APK_SHA" in
+    *[!0-9a-f]*) echo "invalid --signed-apk-sha: want 64 lowercase hex, got '${SIGNED_APK_SHA}'" >&2; exit 2 ;;
+  esac
+  [ "${#SIGNED_APK_SHA}" -eq 64 ] \
+    || { echo "invalid --signed-apk-sha: want 64 lowercase hex, got ${#SIGNED_APK_SHA} characters" >&2; exit 2; }
+fi
 
 # A build manifest that already exists (a resumed run) supplies the apk hash.
 if [ -n "$OUT" ] && [ -f "$OUT/build-manifest-A.json" ]; then
