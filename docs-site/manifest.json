@@ -40,6 +40,11 @@
   "title": "Installing GoShiSen-Enforce"
  },
  {
+  "slug": "docs-ipv6",
+  "path": "../docs/ipv6.md",
+  "title": "IPv6"
+ },
+ {
   "slug": "docs-openwrt",
   "path": "../docs/openwrt.md",
   "title": "OpenWrt Integration"
