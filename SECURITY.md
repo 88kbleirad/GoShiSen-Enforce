@@ -95,6 +95,6 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 
 ## Supported versions
 
-The **latest release** is supported — currently `v0.2.10` (published 2026-12-02); see
+Only the **latest release** is supported — currently `v0.2.10` (published 2026-12-02); see
 [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases). Security fixes ship in the next
-release; **no back-port or response-time (SLA) policy has been decided yet**.
+release; **older releases are not back-ported**. No response-time (SLA) commitment is made.
