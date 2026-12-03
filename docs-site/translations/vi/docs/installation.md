@@ -180,6 +180,40 @@ sudo systemctl enable --now goshisen
 Dịch vụ dùng `Restart=always` — sau crash daemon khởi động lại
 và cài lại hook của nó (fail-closed theo thiết kế).
 
+### Tăng cường bảo mật (F-02)
+
+Tệp đơn vị đi kèm được sandbox bằng đúng những directive mà hành vi của
+daemon biện minh được; xem mức phơi nhiễm hiện tại bằng
+`systemd-analyze security goshisen.service`.
+
+- **Đã đặt**: `NoNewPrivileges=yes`; `CapabilityBoundingSet=CAP_NET_ADMIN
+  CAP_NET_RAW CAP_SYS_ADMIN` (`NET_ADMIN` cho nftables/NFQUEUE,
+  `SYS_ADMIN` để vào network namespace `gsh_fw`, `NET_RAW` cho socket
+  netlink thô); `RestrictAddressFamilies=AF_NETLINK AF_INET AF_INET6
+  AF_UNIX`; `ProtectSystem=strict`; `ProtectHome=yes`; `PrivateTmp=yes`;
+  `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
+  `ProtectKernelLogs=yes`; `ProtectControlGroups=yes`;
+  `ProtectClock=yes`; `ProtectHostname=yes`;
+  `RestrictNamespaces=mnt net`; `RestrictSUIDSGID=yes`;
+  `RestrictRealtime=yes`; `LockPersonality=yes`; `UMask=0077`.
+- **Đường dẫn store**: `ProtectSystem=strict` cần store ghi được, nên đơn
+  vị dùng `StateDirectory=goshisen` và `--policy-dir /var/lib/goshisen` —
+  trước đây giá trị mặc định tương đối `policy_store` được giải thành
+  `/policy_store` theo thư mục làm việc của dịch vụ. Chuyển store cũ bằng
+  `sudo mv /policy_store/* /var/lib/goshisen/ 2>/dev/null || true`.
+- **Cố ý KHÔNG đặt**: `SystemCallFilter=`, `MemoryDenyWriteExecute=`,
+  `PrivateDevices=` (hook đưa ruleset vào `nft -f /dev/stdin`),
+  `ProcSubset=pid` (daemon đọc `/proc/net/netfilter/nfnetlink_queue`) và
+  các hạn chế namespace ngoài `mnt net`. Mỗi cái cần test runtime trong
+  network namespace thật trước khi bật an toàn.
+- **Xác minh**: `systemd-analyze verify deployments/systemd/goshisen.service`
+  và `systemd-analyze security goshisen.service`, sau đó
+  `sudo systemctl start goshisen` và `nft list table inet goshisen`.
+
+Tăng cường bảo mật không đổi mô hình fail-closed: khi crash, systemd khởi
+động lại daemon trong khi kernel tiếp tục DROP cho tới khi hook được cài
+lại và queue được bind lại.
+
 ## Kích hoạt tường lửa an toàn
 
 Daemon fail-closed theo mặc định: chính sách rỗng hoặc daemon chưa
