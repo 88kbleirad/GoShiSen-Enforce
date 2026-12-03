@@ -1,7 +1,8 @@
 # Next phase backlog — prioritized by risk
 
 Owner/poc: omp / 88kbleirad. Each item lists the risk it mitigates and
-the verification hook that will close it. No item changes v0.2.1 assets.
+the verification hook that will close it. No item changes v0.2.1 assets. Items
+marked **open** are not implemented yet and name their tracking issue.
 
 | # | Priority | Item | Risk it mitigates | Proposed owner | Verification hook |
 | --- | --- | --- | --- | --- | --- |
@@ -11,3 +12,5 @@ the verification hook that will close it. No item changes v0.2.1 assets.
 | 4 | Medium | arm64 runtime verification — **implemented** (arm64-runtime-evidence): OpenWrt 25.12.6 `armsr/armv8` (aarch64) QEMU TCG runtime evidence — start/version/help, config/policy load, NFQUEUE bind + readiness, DROP/ACCEPT verdicts, atomic reload (valid+invalid), restart/graceful shutdown, offload enforce/observe. Cross-build + static-ELF CI job and tests. Evidence: `docs/release/arm64-runtime-evidence.md` | Untested runtime behavior on arm64 | 88kbleirad | arm64 runner or qemu-user e2e; `go test` on arm64 host — done (QEMU emulation; hardware arm64 runner still optional) |
 | 5 | Medium | Dangling `S12/K10goshisen-boot` symlinks on downgrade r4 → r2 — **implemented** (downgrade-cleanup): prerm now unconditionally removes package-owned rc.d links (uninstall verified); apk v3 does not run the old package's pre-deinstall on downgrade, so the supported path is pre-downgrade `goshisen-boot disable` (verified) + fixed-path `unlink` rescue documented. Evidence: `docs/release/downgrade-cleanup-evidence.md` | Downgrade leaves boot-guard rc.d links pointing at a missing script | 88kbleirad | prerm/upgrade hook fix + downgrade lab test — done |
 | 6 | Low | Privileged NFQUEUE e2e reproducibility — **implemented** (e2e-reproducibility): single `scripts/e2e-runner.sh` entrypoint (preflight → manifest → pinned provisioning → boot → e2e → trap teardown → failure artifacts); `scripts/e2e-env-manifest.sh`; hardened lab `up`/`down` (stale-resource-safe); CI job uses the runner + uploads artifacts; unprivileged → BLOCKED. Evidence: `docs/release/e2e-reproducibility-evidence.md` | Gate is CI-only today; local debugging is heavyweight (Docker) | 88kbleirad | Documented reproducible command — done (CI + local privileged + unprivileged-blocked matrix) |
+| 7 | Medium | API rate limit / temporary lockout for failed bearer tokens, and a startup warning when `allow_non_loopback_api_host` is enabled — **open** (issue #204) | Unlimited bearer-token guessing against a reachable management API, and no runtime signal when the API is exposed beyond loopback | 88kbleirad | New tests: `429` after the threshold while a valid token still works, and the warning only with the opt-in; `go test ./...` green — open |
+| 8 | Low | Goroutine-leak test after `Backend.Close()` / daemon stop — **open** (issue #205) | A goroutine leaked per reload/restart/close would go unnoticed in long-running lab and upgrade runs | 88kbleirad | Leak test (bounded `runtime.NumGoroutine` baseline or `goleak`) that fails on an injected leak; no production change unless it finds one — open |
