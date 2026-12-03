@@ -15,7 +15,18 @@
 # then reinstalls the hook and rebinds NFQUEUE (policy restored from the
 # durable store / policy file).
 #
-# Run the unit as root (it needs CAP_NET_ADMIN inside the namespace).
+# F-02 hardening: every directive below is derived from what the code
+# actually uses (netlink/NFQUEUE, the `nft` binary, TCP loopback
+# listeners, the durable policy store, SIGHUP/SIGTERM) and keeps the
+# fail-closed behaviour intact. Deliberately NOT set, because they cannot
+# be shown safe without a runtime test inside a real network namespace:
+#   SystemCallFilter=, MemoryDenyWriteExecute=, PrivateDevices=,
+#   ProcSubset= (the daemon reads /proc/net/netfilter/nfnetlink_queue,
+#   internal/app/app.go:54), RestrictNamespaces= beyond {mnt,net}.
+# See docs/installation.md -> "Service startup (systemd)" -> "Hardening".
+#
+# Run the unit as root: it needs CAP_NET_ADMIN inside the namespace, and
+# CAP_SYS_ADMIN to enter that namespace through `ip netns exec`.
 # The API/metrics bind to loopback INSIDE the namespace; to reach them
 # from the host use `ip netns exec gsh_fw ...` or a host-side probe
 # against the mapped port.
@@ -27,9 +38,18 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# ProtectSystem=strict makes the whole hierarchy read-only, so the
+# durable policy store needs an explicitly writable home. StateDirectory=
+# creates /var/lib/goshisen (root-owned) and adds it to ReadWritePaths;
+# --policy-dir pins the store there instead of the previous default
+# (policy_dir is relative, so it resolved to /policy_store under the
+# service's working directory).
+StateDirectory=goshisen
+WorkingDirectory=/var/lib/goshisen
 ExecStart=/usr/bin/ip netns exec gsh_fw /usr/local/bin/goshisen \
     --interface gsh-fw1 \
     --policy-file /etc/goshisen/policy.yaml \
+    --policy-dir /var/lib/goshisen \
     --log-level info
 # Graceful drain window; the daemon stops the queue and exits 0 on TERM.
 TimeoutStopSec=15
@@ -37,9 +57,44 @@ KillSignal=SIGTERM
 # Fail-closed: always restart. Backoff avoids a tight crash loop.
 Restart=always
 RestartSec=2
-# The daemon never needs more than the defaults; no hardening directives
-# here that would break netlink/nft access inside the namespace.
-NoNewPrivileges=false
+
+# --- F-02 hardening ---------------------------------------------------
+# The daemon and the helpers it execs (`ip`, `nft`) are not setuid; no
+# setuid/setgid privilege gain is possible.
+NoNewPrivileges=yes
+# CAP_NET_ADMIN: nftables rules and the NFQUEUE netlink socket
+# (internal/hook/hook.go:138,150,167; internal/packet/capture.go:256,260).
+# CAP_SYS_ADMIN: entering the gsh_fw network namespace via `ip netns exec`
+# (setns needs CAP_SYS_ADMIN in the namespace's owning user namespace).
+# CAP_NET_RAW: AF_NETLINK SOCK_RAW socket creation (mdlayher/netlink);
+# kept because it cannot be runtime-verified without a lab host.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+# Address families the daemon opens: AF_NETLINK (NFQUEUE), AF_INET and
+# AF_INET6 (API and metrics listeners, internal/api/server.go:151,
+# internal/app/app.go:535,547). AF_UNIX is kept defensively.
+RestrictAddressFamilies=AF_NETLINK AF_INET AF_INET6 AF_UNIX
+# The daemon only writes the policy store above; it reads /etc/goshisen
+# (read-only is enough) and never touches the vendor OS, home
+# directories (ProtectHome), or the kernel knobs below.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Namespace switching stays allowed for `net` (ip netns exec) and `mnt`
+# (iproute2 unshares the mount namespace when /etc/netns/<ns>/ exists);
+# user/pid/uts/ipc/cgroup are blocked.
+RestrictNamespaces=mnt net
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+# Store files are created 0600 explicitly; this keeps anything else
+# written by the service private too.
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
