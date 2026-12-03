@@ -78,6 +78,18 @@ grep_out "usage:"
 run 2 --tag "$TAG" --frobnicate
 run 2 --tag "$TAG" --dry-run --build-commit deadbeef
 grep_out "invalid --build-commit"
+
+# --signed-apk-sha is step 12's --apk-sha256: its shape is checked before any
+# step runs, like --build-commit's ref (a wrong string would verify the wrong
+# artifact, or none).
+run 2 --tag "$TAG" --dry-run --signed-apk-sha deadbeef
+grep_out "invalid --signed-apk-sha"
+run 2 --tag "$TAG" --dry-run --signed-apk-sha "$(printf 'A%.0s' {1..64})"
+grep_out "invalid --signed-apk-sha"
+run 2 --tag "$TAG" --dry-run --signed-apk-sha "$(printf '1%.0s' {1..63})"
+grep_out "invalid --signed-apk-sha"
+run 2 --tag "$TAG" --dry-run --signed-apk-sha ""
+grep_out "invalid --signed-apk-sha"
 run 2 --tag "$TAG" --dry-run --from-step 0
 grep_out "1..12"
 
@@ -544,6 +556,22 @@ grep_out '--apk-sha256 "$SIGNED_APK_SHA"'
 run 7 --tag "$TAG" --execute --repo "$FX" --from-step 12 --evidence-dir "$TMP/ev3"
 grep_out "STOP — step 12 needs input"
 grep_out "ASSETS_DIR PIN SIGNED_APK_SHA"
+
+# With --signed-apk-sha the step is no longer input-blocked: the value reaches
+# the printed block as a concrete assignment next to the command that uses it,
+# and --execute actually runs the step. The tag must exist for PIN to resolve
+# (step 12 requires ASSETS_DIR PIN SIGNED_APK_SHA); the step then reaches
+# verify-release-assets.sh and fails on the missing assets dir, so the run ends
+# as a step failure (1) instead of input-required (7).
+GOOD_SIGNED_SHA=3333333333333333333333333333333333333333333333333333333333333333
+run 0 --tag "$TAG" --dry-run --repo "$FX" --assets-dir "$TMP/assets" --signed-apk-sha "$GOOD_SIGNED_SHA"
+grep_out "SIGNED_APK_SHA='$GOOD_SIGNED_SHA'"
+grep_out '--apk-sha256 "$SIGNED_APK_SHA"'
+deny_out ': "${SIGNED_APK_SHA:?set SIGNED_APK_SHA'
+git -C "$FX" tag -a "$TAG" -m "test tag" 2>/dev/null || true
+run 1 --tag "$TAG" --execute --repo "$FX" --from-step 12 --evidence-dir "$TMP/ev4" \
+  --assets-dir "$TMP/no-such-assets" --signed-apk-sha "$GOOD_SIGNED_SHA"
+deny_out "needs input"
 
 # ---- nothing this test drives executed a gh or a git mutation -----------
 [ ! -s "$GH_LOG" ] || { cat "$GH_LOG" >&2; fail "the runner executed a gh command"; }
