@@ -410,7 +410,13 @@ ck; vm "/usr/sbin/goshisen --version" | grep -a -q "$NEW_VERSION_BARE" \
 NEW_APK_DAEMON=$( (cd "$WORK" && rm -rf apk-x && mkdir apk-x && cd apk-x \
     && /data/owrt-sdk/staging_dir/host/bin/apk extract --allow-untrusted "$WORK/new.apk" >/dev/null 2>&1 \
     && sha256sum usr/sbin/goshisen | awk '{print $1}') || echo UNKNOWN )
+# Whether that cross-check actually ran. It is NOT counted when it cannot run
+# (`ck` sits inside the branch below), so checks_total alone cannot tell a run
+# with the cross-check from one without it. The verdict records this field and
+# release-verdict.sh check requires exactly `done`.
+PAYLOAD_CROSSCHECK=skipped
 if [ "$NEW_APK_DAEMON" != UNKNOWN ]; then
+    PAYLOAD_CROSSCHECK=done
     ck; [ "$NEW_EXE" = "$NEW_APK_DAEMON" ] \
         || fail "running binary sha ($NEW_EXE) != new apk payload sha ($NEW_APK_DAEMON)"
     note "new apk payload daemon sha $NEW_APK_DAEMON"
@@ -462,8 +468,9 @@ if [ -n "${RELEASE_VERDICT_FILE:-}" ]; then
             --harness "$ROOT/scripts/openwrt-upgrade-e2e.sh" \
             --evidence-sums "${RELEASE_VERDICT_SUMS:-$(dirname "$RELEASE_VERDICT_FILE")/SHA256SUMS}" \
             --signature-mode "$([ "$ALLOW_UNTRUSTED" -eq 1 ] && echo allow-untrusted || echo trusted-anchor)" \
+            --payload-crosscheck "${PAYLOAD_CROSSCHECK:-skipped}" \
             --smoke-started "$STARTED" >/dev/null; then
-        note "step-10 verdict written: $RELEASE_VERDICT_FILE (checks $CHECKS_PASSED/$CHECKS_TOTAL, probes $PROBE_PASS/$PROBE_TOTAL)"
+        note "step-10 verdict written: $RELEASE_VERDICT_FILE (checks $CHECKS_PASSED/$CHECKS_TOTAL, probes $PROBE_PASS/$PROBE_TOTAL, payload_crosscheck ${PAYLOAD_CROSSCHECK:-skipped})"
     else
         note "WARN: could not write the step-10 verdict ($RELEASE_VERDICT_FILE); step 11 will refuse to publish"
     fi

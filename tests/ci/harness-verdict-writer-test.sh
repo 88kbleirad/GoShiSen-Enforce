@@ -35,6 +35,7 @@ CHECKS_PASSED=0
 PROBE_TOTAL="${PT:-60}"
 PROBE_PASS="${PP:-0}"
 ALLOW_UNTRUSTED="${AU:-0}"
+PAYLOAD_CROSSCHECK="${PC:-done}"
 NEW_APK="$FIXTURE_APK"
 STARTED="$FIXTURE_STARTED"
 # shellcheck disable=SC1090
@@ -81,6 +82,20 @@ refuse "--allow-untrusted run"      RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_S
 refuse "zero counted checks"        RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" CT=0
 refuse "a leaked probe"             RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" PP=1
 refuse "missing evidence SHA256SUMS" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/missing.txt"
+
+# --- 2b. the cross-check did not run: a verdict is written, but the gate must
+# refuse it (payload_crosscheck=skipped is not `done`).
+rm -f "$verdict"
+writer RELEASE_VERDICT_FILE="$verdict" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" PC=skipped \
+  || { cat "$TMP/out" >&2; fail "the skipped-cross-check run failed"; }
+[ -f "$verdict" ] || { cat "$TMP/out" >&2; fail "no verdict was written for the skipped cross-check"; }
+grep -qx 'payload_crosscheck=skipped' "$verdict" || fail "payload_crosscheck is not skipped"
+if bash "$ROOT/scripts/release-verdict.sh" check --file "$verdict" --tag v9.9.9 \
+     --apk "$TMP/apk/goshisen-9.9.9-r1.apk" --harness "$HARNESS" --evidence-sums "$TMP/ev/SHA256SUMS" \
+     >/dev/null 2>"$TMP/check.err"; then
+  cat "$TMP/check.err" >&2; fail "check accepted a verdict whose payload cross-check was skipped"
+fi
+grep -q 'payload_crosscheck' "$TMP/check.err" || { cat "$TMP/check.err" >&2; fail "the refusal does not name payload_crosscheck"; }
 
 # --- 3. no opt-in at all: the block must not run and nothing is written.
 rm -f "$verdict"
