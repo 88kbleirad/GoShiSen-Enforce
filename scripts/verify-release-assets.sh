@@ -56,6 +56,19 @@ done
 [ -n "$CLI_KEY" ] && [ -f "$CLI_KEY" ] || { echo "ERROR: --cli-key file required" >&2; exit 2; }
 [ -n "$APK_ANCHOR" ] && [ -f "$APK_ANCHOR" ] || { echo "ERROR: --apk-anchor file required" >&2; exit 2; }
 
+# This is the full-release verifier; subset verification belongs to
+# verify-signatures.sh. Never report a complete release after assets disappear.
+for required in goshisen-linux-amd64.tar.gz goshisen-linux-arm64.tar.gz checksums.txt sbom.spdx.json; do
+  [ -f "$DIR/$required" ] || { echo "ERROR: required release asset missing: $required" >&2; exit 2; }
+done
+shopt -s nullglob
+APKS=("$DIR"/goshisen-*.apk)
+[ "${#APKS[@]}" -le 1 ] || { echo "ERROR: multiple release APKs; expected at most one" >&2; exit 2; }
+if [ -n "$EXPECT_APK_SHA" ]; then
+  [[ "$EXPECT_APK_SHA" =~ ^[0-9a-f]{64}$ ]] || usage
+  [ "${#APKS[@]}" -eq 1 ] || { echo "ERROR: --apk-sha256 requires a release APK" >&2; exit 2; }
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 1. CLI trust domain: signatures + provenance + arch, fail closed.
@@ -77,8 +90,8 @@ if [ -f "$DIR/checksums.txt" ]; then
 fi
 
 # 3. APK trust domain: signature vs anchor + optional recorded sha256.
-APK=$(find "$DIR" -maxdepth 1 -name 'goshisen-*.apk' -type f | head -n1 || true)
-if [ -n "$APK" ]; then
+if [ "${#APKS[@]}" -eq 1 ]; then
+  APK="${APKS[0]}"
   APK_ARGS=(--key "$APK_ANCHOR")
   [ -n "$EXPECT_APK_SHA" ] && APK_ARGS+=(--sha256 "$APK=$EXPECT_APK_SHA")
   APK_TOOL="${APK_TOOL:-apk}" "$HERE/apk-verify.sh" "${APK_ARGS[@]}" "$APK"

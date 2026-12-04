@@ -3,8 +3,8 @@
 #
 # The v0.2.10 publish audit found this script had no test at all (only a grep
 # in tests/ci/release-run-test.sh), so any of its branches could be deleted
-# without CI noticing. The fixture stages a complete signed release: two real
-# cross-built ELF archives, checksums.txt, an sbom, signatures + per-artifact
+# without CI noticing. The fixture stages a complete signed release: two
+# ELF-header fixtures (the architecture metadata consumed by file(1)), checksums.txt,
 # provenance (scripts/sign-artifacts.sh) and an apk whose signature is
 # answered by a stub APK_TOOL. Each case pins one exit code of the contract:
 #
@@ -21,7 +21,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 
-for tool in go openssl jq sha256sum tar; do
+for tool in python3 file openssl jq sha256sum tar; do
   command -v "$tool" >/dev/null 2>&1 || fail "the $tool toolchain is required"
 done
 
@@ -32,10 +32,16 @@ TAG="v9.9.9-test"
 
 # --- 1. the two release archives, with the layout verify-signatures inspects
 #        (tar member goshisen-linux-<arch>/goshisen, ELF per arch).
-( cd "$ROOT" && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o "$TMP/amd64/goshisen-linux-amd64/goshisen" ./cmd/goshisen ) \
-  || fail "amd64 fixture build failed"
-( cd "$ROOT" && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o "$TMP/arm64/goshisen-linux-arm64/goshisen" ./cmd/goshisen ) \
-  || fail "arm64 fixture build failed"
+# No daemon compilation or execution is needed for the architecture contract.
+python3 - "$TMP" <<'PY'
+import pathlib
+import struct
+import sys
+for arch, machine in [('amd64', 62), ('arm64', 183)]:
+    header = struct.pack('<16sHHIQQQIHHHHHH', b'\x7fELF\x02\x01\x01' + b'\0' * 9,
+                         2, machine, 1, 0, 0, 0, 0, 64, 0, 0, 0, 0, 0)
+    (pathlib.Path(sys.argv[1]) / arch / ('goshisen-linux-' + arch) / 'goshisen').write_bytes(header)
+PY
 tar -C "$TMP/amd64" -czf "$DIST/goshisen-linux-amd64.tar.gz" goshisen-linux-amd64
 tar -C "$TMP/arm64" -czf "$DIST/goshisen-linux-arm64.tar.gz" goshisen-linux-arm64
 ( cd "$DIST" && sha256sum goshisen-linux-amd64.tar.gz goshisen-linux-arm64.tar.gz > checksums.txt )
@@ -147,5 +153,24 @@ sign_dist || fail "re-signing the restored archive failed"
 mv "$DIST/sbom.spdx.json.provenance.json" "$TMP/sbom.prov.ok"
 expect_rc 8 "missing provenance"
 mv "$TMP/sbom.prov.ok" "$DIST/sbom.spdx.json.provenance.json"
+
+# A full-release check cannot succeed after a required asset disappears.
+for missing in goshisen-linux-amd64.tar.gz goshisen-linux-arm64.tar.gz checksums.txt sbom.spdx.json; do
+  mv "$DIST/$missing" "$TMP/missing-asset"
+  expect_rc 2 "missing required asset $missing"
+  mv "$TMP/missing-asset" "$DIST/$missing"
+done
+
+# CLI-only releases remain supported, but an explicitly expected APK must exist.
+mv "$DIST/goshisen-9.9.9-r1.apk" "$TMP/missing.apk"
+expect_rc 0 "CLI-only release without an expected APK"
+expect_rc 2 "missing explicitly expected APK" --apk-sha256 "$APK_SHA"
+mv "$TMP/missing.apk" "$DIST/goshisen-9.9.9-r1.apk"
+
+# There is one recorded APK digest; selecting an arbitrary first APK is unsafe.
+cp "$DIST/goshisen-9.9.9-r1.apk" "$DIST/goshisen-9.9.9-r2.apk"
+expect_rc 2 "ambiguous APK set" --apk-sha256 "$APK_SHA"
+expect_rc 2 "ambiguous APK set without a digest"
+rm "$DIST/goshisen-9.9.9-r2.apk"
 
 echo "VERIFY-RELEASE-ASSETS-TEST-PASS"

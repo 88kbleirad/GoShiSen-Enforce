@@ -69,6 +69,7 @@ govuln_parse_stream() {
   local stream="$1" out="$2"
   python3 - "$stream" >"$out" <<'PY'
 import json
+import re
 import sys
 
 path = sys.argv[1]
@@ -98,11 +99,16 @@ while True:
         parsed = False
         err = "JSON decode error at byte %d: %s" % (idx, exc.msg)
         break
+    if not isinstance(obj, dict):
+        parsed = False
+        err = "govulncheck message is not a JSON object"
+        break
     objects += 1
-    if isinstance(obj, dict) and isinstance(obj.get("finding"), dict):
-        osv = obj["finding"].get("osv")
-        if osv:
-            findings.add(str(osv))
+    if "finding" in obj:
+        finding = obj["finding"]
+        osv = finding.get("osv") if isinstance(finding, dict) else None
+        if isinstance(osv, str) and re.fullmatch(r"GO-[0-9]{4}-[0-9]+", osv):
+            findings.add(osv)
         else:
             no_osv += 1
 print("parsed %s" % ("yes" if parsed else "no"))

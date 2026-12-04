@@ -164,6 +164,7 @@ jobs:
       - name: govulncheck gate fixtures must fail closed
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
+          bash tests/ci/govuln-verdict-test.sh
           bash tests/ci/check-apk-payload-govuln-test.sh
 
   cli-archive-govuln-gate:

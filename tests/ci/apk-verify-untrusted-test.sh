@@ -19,11 +19,11 @@ printf 'fake apk bytes\n' > "$TMP/goshisen-0.9.9-r1.apk"
 printf 'anchor\n' > "$TMP/anchor.pub"
 SHA="$(sha256sum "$TMP/goshisen-0.9.9-r1.apk" | cut -d' ' -f1)"
 
-stub() { # stub <line to print> -> $TMP/apk
+stub() { # stub <line to print> [exit status] -> $TMP/apk
   cat > "$TMP/apk" <<STUB
 #!/usr/bin/env bash
 echo "$1"
-exit 0
+exit ${2:-0}
 STUB
   chmod +x "$TMP/apk"
 }
@@ -59,5 +59,14 @@ stub "something else entirely"
 
 # 5. A missing apk file must exit 2.
 [ "$(run --key "$TMP/anchor.pub" "$TMP/nope.apk")" = 2 ] || fail "a missing apk must exit 2"
+
+# A verifier failure must not be masked by an earlier successful output line.
+stub "goshisen-0.9.9-r1.apk: OK" 2
+[ "$(run --key "$TMP/anchor.pub" "$TMP/goshisen-0.9.9-r1.apk")" = 4 ] \
+  || fail "apk-tools failure with OK output must exit 4"
+
+stub "goshisen-0.9.9-r1.apk: OK"
+[ "$(run --key "$TMP/anchor.pub" --sha256 "$TMP/typo.apk=$SHA" "$TMP/goshisen-0.9.9-r1.apk")" = 1 ] \
+  || fail "an unused recorded hash must not silently disable the byte check"
 
 echo "APK-VERIFY-UNTRUSTED-TEST-PASS"
