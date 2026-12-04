@@ -730,4 +730,31 @@ deny_out "needs input"
 # ---- nothing this test drives executed a gh or a git mutation -----------
 [ ! -s "$GH_LOG" ] || { cat "$GH_LOG" >&2; fail "the runner executed a gh command"; }
 
+# Pin handoff must never commit unrelated tracked or pre-staged edits.
+run 0 --tag "$TAG" --dry-run
+run_block 4 > "$TMP/pin-block.sh"
+for polluted in no yes; do
+  pinfx="$TMP/pin-$polluted"
+  make_fixture "$pinfx" "$VER"
+  printf 'original\n' > "$pinfx/other"
+  git -C "$pinfx" add other
+  git -C "$pinfx" commit -qm other
+  printf 'unrelated\n' >> "$pinfx/other"
+  [ "$polluted" != yes ] || git -C "$pinfx" add other
+  printf '# pin change\n' >> "$pinfx/openwrt/Makefile"
+  (cd "$pinfx" && bash "$TMP/pin-block.sh") > "$TMP/pin.out" 2>&1 || true
+  if [ "$polluted" = yes ]; then
+    [ "$(git -C "$pinfx" log -1 --format=%s)" = other ] || fail "polluted index committed"
+    git -C "$pinfx" diff --cached --quiet -- openwrt/Makefile || fail "polluted index staged Makefile"
+  else
+    [ "$(git -C "$pinfx" show --format= --name-only HEAD)" = openwrt/Makefile ] || fail "pin commit included unrelated changes"
+  fi
+done
+: > "$GH_LOG"
+
+# Equal timestamps are not strictly later: isolate this from chronology guards.
+awk '/^apk_created=/ {$0="apk_created=2026-12-02T06:54:21Z"} /^smoke_started=/ {$0="smoke_started=2026-12-02T06:54:21Z"} /^recorded_at=/ {$0="recorded_at=2026-12-02T06:54:21Z"} {print}' "$TMP/verdict-good.txt" > "$TMP/equal-time.txt"
+fail_case "recorded time equals creation" "$TMP/draft-good.json" "$TMP/equal-time.txt"
+
+
 echo "RELEASE-RUN-TEST-PASS"

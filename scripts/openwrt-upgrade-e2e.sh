@@ -146,6 +146,33 @@ printf '%s\n' "$MARKER" > "$WORK/www/proof.txt"
 # caller never sees EOF (the run hangs after this script exits), and stop_serve
 # kills the subshell while the server survives (residue on $SERVE_PORT).
 # `--directory` already selects the root, so no `cd` is needed.
+stop_pid() {
+    local file="$1" pid
+    [ -f "$file" ] || return 0
+    pid=$(cat "$file")
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+}
+stop_serve() { stop_pid "$WORK/serve.pid"; }
+stop_probes() { stop_pid "$WORK/upgrade.pid"; }
+# Defined BEFORE the EXIT trap: an early `fail` (e.g. the anchor/old-apk
+# verification below) fires the trap before later definitions execute, and
+# under `set -e` the undefined name made the trap exit 127, skipping both the
+# cleanup and `rm -rf "$WORK"` and leaving the fixture http.server bound.
+stop_server() { stop_pid "$WORK/server.pid"; }
+# On any exit (incl. FAIL) report the probe stats when a probe loop ran:
+# the fail-open question (did a deny probe pass during the upgrade) is
+# answered even when a later assertion fails.
+report_probes() {
+    if [ -f "$WORK/upgrade.probes" ]; then
+        local t p b
+        t=$(wc -l < "$WORK/upgrade.probes" 2>/dev/null || echo 0)
+        p=$(awk -F'\t' '$3=="PASS"{n++} END{print n+0}' "$WORK/upgrade.probes" 2>/dev/null || echo 0)
+        b=$(awk -F'\t' '$3=="BLOCKED"{n++} END{print n+0}' "$WORK/upgrade.probes" 2>/dev/null || echo 0)
+        echo "[upgrade-e2e] upgrade probe stats (recorded even on FAIL): $t total, $p passed, $b blocked" >&2
+    fi
+}
+trap 'report_probes; stop_serve; stop_probes; stop_server; rm -rf "$WORK"' EXIT
 nohup python3 -m http.server "$SERVE_PORT" --bind 127.0.0.1 \
     --directory "$WORK/www" > "$WORK/serve.log" 2>&1 &
 echo $! > "$WORK/serve.pid"
@@ -163,31 +190,6 @@ ck; vm "mkdir -p /etc/apk/keys; \
 ck; vm "sha256sum /tmp/new.apk" | grep -aE "^$NEW_APK_SHA[[:space:]]+/tmp/new.apk$" >/dev/null \
     || fail "guest new apk does not match the signed input"
 
-stop_serve() { [ -f "$WORK/serve.pid" ] && kill "$(cat "$WORK/serve.pid")" 2>/dev/null || true; }
-stop_probes() {
-    for f in "$WORK"/*.pid; do
-        [ -e "$f" ] || continue
-        kill "$(cat "$f")" 2>/dev/null || true
-    done
-}
-# Defined BEFORE the EXIT trap: an early `fail` (e.g. the anchor/old-apk
-# verification below) fires the trap before later definitions execute, and
-# under `set -e` the undefined name made the trap exit 127, skipping both the
-# cleanup and `rm -rf "$WORK"` and leaving the fixture http.server bound.
-stop_server() { [ -f "$WORK/server.pid" ] && kill "$(cat "$WORK/server.pid")" 2>/dev/null || true; }
-# On any exit (incl. FAIL) report the probe stats when a probe loop ran:
-# the fail-open question (did a deny probe pass during the upgrade) is
-# answered even when a later assertion fails.
-report_probes() {
-    if [ -f "$WORK/upgrade.probes" ]; then
-        local t p b
-        t=$(wc -l < "$WORK/upgrade.probes" 2>/dev/null || echo 0)
-        p=$(awk -F'\t' '$3=="PASS"{n++} END{print n+0}' "$WORK/upgrade.probes" 2>/dev/null || echo 0)
-        b=$(awk -F'\t' '$3=="BLOCKED"{n++} END{print n+0}' "$WORK/upgrade.probes" 2>/dev/null || echo 0)
-        echo "[upgrade-e2e] upgrade probe stats (recorded even on FAIL): $t total, $p passed, $b blocked" >&2
-    fi
-}
-trap 'report_probes; stop_serve; stop_probes; stop_server; rm -rf "$WORK"' EXIT
 
 # ---------------------------------------------------------------------------
 # VM state helpers

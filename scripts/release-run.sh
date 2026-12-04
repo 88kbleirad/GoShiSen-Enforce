@@ -328,9 +328,11 @@ cmds_4() {
 # derived value; the guard below refuses an unedited Makefile
 git switch -c pkg/pin-$TAG main && \\
 { ! git diff --quiet -- openwrt/Makefile || { echo "FAIL: openwrt/Makefile not edited"; exit 1; }; } && \\
-git commit -am "pkg: pin $TAG tag commit in openwrt Makefile" && \\
+git diff --cached --quiet -- . ':(exclude)openwrt/Makefile' && \\
+git add -- openwrt/Makefile && \\
+git commit -m "pkg: pin $TAG tag commit in openwrt Makefile" && \\
 git push -u origin pkg/pin-$TAG && \\
-gh pr create --base main --title "pkg: pin $TAG tag commit in openwrt Makefile" --body "..."
+gh pr create --base main --title "pkg: pin $TAG tag commit in openwrt Makefile" --body "Pin the $TAG source commit and derived mirror hash. Changes are limited to openwrt/Makefile; merge only after pin/build gates pass."
 EOF
 }
 expect_4() {

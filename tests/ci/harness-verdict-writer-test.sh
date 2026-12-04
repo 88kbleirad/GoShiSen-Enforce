@@ -188,4 +188,90 @@ for link in /usr/sbin/goshisen '/usr/sbin/goshisen (deleted)'; do
     case "$link" in *deleted*) [ "$rc" -ne 0 ] || fail "deleted executable inode accepted";; *) [ "$rc" -eq 0 ] || fail "current executable inode rejected";; esac
 done
 
+# Startup cleanup is installed before any server or guest operation.
+awk '/^stop_pid\(\)/ {on=1} on {print} /^# VM must fetch/ {exit}' "$HARNESS" > "$TMP/startup.sh"
+cat > "$TMP/startup-drive.sh" <<'STARTUP'
+set -euo pipefail
+ck() { :; }; fail() { exit 19; }
+nohup() { exec /bin/sleep 60; }
+sleep() { :; }
+source "$BLOCK"
+cat "$WORK/serve.pid" > "$CHILD"
+exit 19
+STARTUP
+mkdir -p "$TMP/startup-work/www"
+rc=0
+env WORK="$TMP/startup-work" SERVE_PORT=12345 BLOCK="$TMP/startup.sh" CHILD="$TMP/child" bash "$TMP/startup-drive.sh" || rc=$?
+[ "$rc" = 19 ] || fail "cleanup swallowed startup failure"
+[ ! -d "$TMP/startup-work" ] || fail "startup work directory leaked"
+if kill -0 "$(cat "$TMP/child")" 2>/dev/null; then fail "startup child leaked"; fi
+
+
+# Execute running-daemon identity assertions against controlled VM replies.
+awk '/^NEW_PID=\$\(daemon_pid\)/ {on=1} on {print} /^# The new apk.s payload/ {exit}' "$HARNESS" > "$TMP/identity.sh"
+cat > "$TMP/identity-drive.sh" <<'IDENTITY'
+set -euo pipefail
+ck() { :; }; note() { :; }; fail() { exit 1; }
+daemon_pid() { printf '%s' "$PID"; }
+exe_sha() { printf '%s' "$EXE"; }
+exe_link() { printf '%s' "$LINK"; }
+vm() { case "$1" in sha256sum*) printf '%s  /usr/sbin/goshisen\n' "$DISK";; *) printf '%s\n' "$VERSION";; esac; }
+source "$BLOCK"
+IDENTITY
+good=$(printf '%064d' 1); old=$(printf '%064d' 2)
+for defect in valid no-pid old-pid no-exe deleted disk old-exe version; do
+    pid=2; exe="$good"; disk="$good"; link=/usr/sbin/goshisen; version=9.9.9
+    case "$defect" in no-pid) pid=;; old-pid) pid=1;; no-exe) exe=;; deleted) link='goshisen (deleted)';; disk) disk="$old";; old-exe) exe="$old"; disk="$old";; version) version=wrong;; esac
+    rc=0
+    env PID="$pid" EXE="$exe" DISK="$disk" LINK="$link" VERSION="$version" OLD_PID=1 OLD_EXE="$old" NEW_VERSION_BARE=9.9.9 BLOCK="$TMP/identity.sh" bash "$TMP/identity-drive.sh" || rc=$?
+    if [ "$defect" = valid ]; then [ "$rc" = 0 ] || fail "valid daemon identity refused"; else [ "$rc" != 0 ] || fail "bad daemon identity accepted: $defect"; fi
+done
+
+
+# Each VM assertion executes with controlled replies. These are guard tests,
+# not evidence that a real guest enforced packets or emitted these replies.
+guard_case() {
+    local label="$1" good_env="$2" bad_env="$3" expected_good="${4:-0}"
+    awk -v label="$label" '
+      /^[[:space:]]*ck;/ {statement=$0; while ($0 ~ /\\$/ && getline) statement=statement "\n" $0; if (index(statement,label)) {print statement; exit}}
+    ' "$HARNESS" > "$TMP/assertion.sh"
+    for outcome in good bad; do
+        override="$good_env"; [ "$outcome" = good ] || override="$bad_env"
+        rc=0
+        env BLOCK="$TMP/assertion.sh" OLD_VER=9.8.7 NEW_VER=9.9.9-r1 NEW_VERSION_BARE=9.9.9 OLD_PID=1 NEW_PID=2 OLD_EXE=old NEW_EXE=new NEW_DISK=new NEW_LINK=/usr/sbin/goshisen p100=1 p101=1 MARKER=proof i=1 SRV_IP=127.0.0.1 SRV_PORT=1 file="$TMP/apk/goshisen-9.9.9-r1.apk" pid=1 "$override" bash "$TMP/assertion-drive.sh" > "$TMP/assertion.out" 2>&1 || rc=$?
+        if [ "$outcome" = good ]; then [ "$rc" = "$expected_good" ] || { cat "$TMP/assertion.out" >&2; fail "valid $label rejected"; };
+        else [ "$rc" != 0 ] || fail "invalid $label accepted"; fi
+    done
+}
+cat > "$TMP/assertion-drive.sh" <<'ASSERTION'
+set -euo pipefail
+ck() { :; }; note() { :; }; fail() { exit 1; }
+vm() { printf '%s\n' "${REPLY:-}"; }
+probe_deny() { printf '%s\n' "${PROBE:-}"; }
+source "$BLOCK"
+ASSERTION
+guard_case 'cannot parse version from old apk' OLD_VER=9.8.7 OLD_VER=
+guard_case 'cannot parse version from new apk' NEW_VER=9.9.9 NEW_VER=
+guard_case 'policy file missing' "file=$TMP/apk/goshisen-9.9.9-r1.apk" "file=$TMP/nonexistent"
+guard_case 'no goshisen daemon process' pid=1 pid=
+guard_case 'anchor install failed' REPLY=goshisen-apk.pub.pem REPLY=wrong
+guard_case 'old apk signature verify failed' REPLY=OK REPLY=UNTRUSTED
+guard_case 'old apk install failed' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'installed version is not' REPLY=9.8.7 REPLY=wrong
+guard_case 'daemon start command failed' REPLY=STARTED REPLY=wrong
+guard_case 'queue 100 not bound after start' p100=1 p100=0
+guard_case 'queue 101 not bound after start' p101=1 p101=0
+guard_case 'no running daemon after start' OLD_PID=1 OLD_PID=
+guard_case 'marker server not reachable' REPLY=proof REPLY=wrong
+guard_case 'baseline deny probe' PROBE=BLOCKED PROBE=PASS
+guard_case 'baseline allow probe' PROBE=PASS PROBE=BLOCKED
+guard_case 'new apk install command failed' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'new apk install output missing' UP_OUT=goshisen-9.9.9-r1 UP_OUT=wrong
+guard_case 'post-upgrade script did not run' UP_OUT=post-upgrade UP_OUT=wrong
+guard_case 'queue 100 not bound after upgrade' p100=1 p100=0
+guard_case 'queue 101 not bound after upgrade' p101=1 p101=0
+guard_case 'post-upgrade allow probe' PROBE=PASS PROBE=BLOCKED
+guard_case 'post-upgrade deny probe' PROBE=BLOCKED PROBE=PASS
+
+
 echo "HARNESS-VERDICT-WRITER-TEST-PASS"
