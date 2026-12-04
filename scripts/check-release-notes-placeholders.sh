@@ -42,9 +42,11 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
-# The placeholder names, as a single ERE. The dots of `<...>` are escaped so
-# the marker does not match arbitrary three-character names.
-PLACEHOLDER_RE='<(\.\.\.|tag commit|tag object|pin commit|pin pr|pin merged|derived)>'
+# The placeholder names, as a single ERE. The dots of `<...>` are matched with
+# a character class ([.]) rather than an escaped `\.`: awk's `-v` assignment
+# eats a backslash escape (`\.` becomes `.`, which then matches <abc>), so the
+# regex carries no backslash at all.
+PLACEHOLDER_RE='<([.][.][.]|tag commit|tag object|pin commit|pin pr|pin merged|derived)>'
 
 files_with_hits=0
 for f in "$@"; do
