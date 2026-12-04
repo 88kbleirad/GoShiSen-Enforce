@@ -187,8 +187,7 @@ daemon biện minh được; xem mức phơi nhiễm hiện tại bằng
 `systemd-analyze security goshisen.service`.
 
 - **Đã đặt**: `NoNewPrivileges=yes`; `CapabilityBoundingSet=CAP_NET_ADMIN
-  CAP_NET_RAW CAP_SYS_ADMIN` (`NET_ADMIN` cho nftables/NFQUEUE,
-  `SYS_ADMIN` để vào network namespace `gsh_fw`, `NET_RAW` cho socket
+  CAP_NET_RAW` (`NET_ADMIN` cho nftables/NFQUEUE, `NET_RAW` cho socket
   netlink thô); `RestrictAddressFamilies=AF_NETLINK AF_INET AF_INET6
   AF_UNIX`; `ProtectSystem=strict`; `ProtectHome=yes`; `PrivateTmp=yes`;
   `ProtectKernelTunables=yes`, `ProtectKernelModules=yes`,
@@ -196,11 +195,41 @@ daemon biện minh được; xem mức phơi nhiễm hiện tại bằng
   `ProtectClock=yes`; `ProtectHostname=yes`;
   `RestrictNamespaces=mnt net`; `RestrictSUIDSGID=yes`;
   `RestrictRealtime=yes`; `LockPersonality=yes`; `UMask=0077`.
+- **Vào network namespace**: đơn vị đặt `NetworkNamespacePath=/run/netns/gsh_fw`
+  và chạy daemon trực tiếp, nên systemd vào namespace trước khi exec và
+  dịch vụ **không** cần `CAP_SYS_ADMIN` (đã kiểm chứng runtime 2026-12-03:
+  với tiền tố `ip netns exec` và bỏ capability đó, khởi động thất bại với
+  `setting the network namespace "gsh_fw" failed: Operation not permitted`;
+  với `NetworkNamespacePath=` và cùng bounding set rút gọn, daemon bind
+  NFQUEUE và thực thi, `CapEff` `0x3000`). Namespace phải tồn tại **trước**
+  khi dịch vụ khởi động (`scripts/lab.sh up`, hoặc `ip netns add gsh_fw`);
+  nếu thiếu, unit thất bại thay vì âm thầm chạy ở namespace host. Có thể
+  thêm guard `ExecStartPre=`/`Requires=` để báo lỗi sớm hơn nhưng **không**
+  đặt — chưa được kiểm chứng runtime.
 - **Đường dẫn store**: `ProtectSystem=strict` cần store ghi được, nên đơn
   vị dùng `StateDirectory=goshisen` và `--policy-dir /var/lib/goshisen` —
   trước đây giá trị mặc định tương đối `policy_store` được giải thành
   `/policy_store` theo thư mục làm việc của dịch vụ. Chuyển store cũ bằng
-  `sudo mv /policy_store/* /var/lib/goshisen/ 2>/dev/null || true`.
+  chuỗi lệnh có kiểm tra (từng lệnh riêng; `mv` không được nuốt lỗi):
+
+  ```bash
+  sudo ls -l /policy_store/                   # nguồn phải tồn tại và đọc được
+  sudo mv /policy_store/* /var/lib/goshisen/  # không 2>/dev/null: lỗi phải hiện ra
+  sudo ls -l /var/lib/goshisen/               # kỳ vọng file 0600 và active.json
+  ```
+
+  Nâng cấp **không** migrate là im lặng: store mới rỗng, `/policy_store` cũ
+  bị bỏ qua không cảnh báo, policy đang dùng vẫn lấy từ `--policy-file`, và
+  lịch sử version/rollback không còn (đã kiểm chứng runtime 2026-12-03,
+  T5b/T5c).
+- **Drop-in capability (đã kiểm chứng runtime 2026-12-03)**: danh sách
+  capability của systemd **cộng dồn** giữa các drop-in — muốn *bỏ* một
+  capability phải reset danh sách trước (`CapabilityBoundingSet=` trên dòng
+  riêng) rồi mới đặt tập mong muốn, nếu không giá trị gốc vẫn giữ.
+- **Tìm `nft` (đã kiểm chứng runtime 2026-12-03)**: daemon exec `nft` theo
+  `PATH` và tìm thấy nó qua `PATH` mặc định của dịch vụ systemd (trên Debian
+  `/usr/sbin/nft`), rộng hơn `PATH` đăng nhập của người vận hành — không cần
+  đường dẫn tuyệt đối trong unit.
 - **Cố ý KHÔNG đặt**: `SystemCallFilter=`, `MemoryDenyWriteExecute=`,
   `PrivateDevices=` (hook đưa ruleset vào `nft -f /dev/stdin`),
   `ProcSubset=pid` (daemon đọc `/proc/net/netfilter/nfnetlink_queue`) và

@@ -25,8 +25,13 @@
 #   internal/app/app.go:54), RestrictNamespaces= beyond {mnt,net}.
 # See docs/installation.md -> "Service startup (systemd)" -> "Hardening".
 #
-# Run the unit as root: it needs CAP_NET_ADMIN inside the namespace, and
-# CAP_SYS_ADMIN to enter that namespace through `ip netns exec`.
+# Run the unit as root: it needs CAP_NET_ADMIN inside the namespace.
+# systemd joins the network namespace before exec (NetworkNamespacePath=),
+# so the service itself does not need CAP_SYS_ADMIN. Runtime-verified
+# 2026-12-03: with `ip netns exec` and CAP_SYS_ADMIN removed the service
+# fails with "setting the network namespace gsh_fw failed: Operation not
+# permitted"; with NetworkNamespacePath= and the same reduced bounding
+# set it starts, binds NFQUEUE and enforces.
 # The API/metrics bind to loopback INSIDE the namespace; to reach them
 # from the host use `ip netns exec gsh_fw ...` or a host-side probe
 # against the mapped port.
@@ -46,7 +51,21 @@ Type=simple
 # service's working directory).
 StateDirectory=goshisen
 WorkingDirectory=/var/lib/goshisen
-ExecStart=/usr/bin/ip netns exec gsh_fw /usr/local/bin/goshisen \
+# systemd enters the lab network namespace before exec; the daemon itself
+# never calls setns/mount (internal/ has no Setns/CLONE_NEWNET call), so
+# no CAP_SYS_ADMIN is needed once the namespace join is systemd's job.
+#
+# The namespace must exist BEFORE this unit starts. systemd opens
+# /run/netns/gsh_fw during unit setup; when the path is missing the unit
+# fails to start instead of silently running in the host namespace. With
+# the previous `ip netns exec` prefix the same failure was observed as
+# `setting the network namespace "gsh_fw" failed: Operation not permitted`
+# / exit 255 (2026-12-03 runtime gate, T7a); the missing-path case itself
+# was not exercised in that run. A guard (`Requires=` on a namespace unit,
+# or `ExecStartPre=/usr/bin/test -e /run/netns/gsh_fw`) would make the
+# message earlier, but it has not been runtime-verified, so it is not set.
+NetworkNamespacePath=/run/netns/gsh_fw
+ExecStart=/usr/local/bin/goshisen \
     --interface gsh-fw1 \
     --policy-file /etc/goshisen/policy.yaml \
     --policy-dir /var/lib/goshisen \
@@ -64,11 +83,12 @@ RestartSec=2
 NoNewPrivileges=yes
 # CAP_NET_ADMIN: nftables rules and the NFQUEUE netlink socket
 # (internal/hook/hook.go:138,150,167; internal/packet/capture.go:256,260).
-# CAP_SYS_ADMIN: entering the gsh_fw network namespace via `ip netns exec`
-# (setns needs CAP_SYS_ADMIN in the namespace's owning user namespace).
+# CAP_SYS_ADMIN is NOT needed: the namespace join is systemd's job
+# (NetworkNamespacePath=), verified 2026-12-03 (CapEff = 0x3000 with the
+# daemon active, NFQUEUE bound and traffic enforced).
 # CAP_NET_RAW: AF_NETLINK SOCK_RAW socket creation (mdlayher/netlink);
 # kept because it cannot be runtime-verified without a lab host.
-CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_SYS_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
 # Address families the daemon opens: AF_NETLINK (NFQUEUE), AF_INET and
 # AF_INET6 (API and metrics listeners, internal/api/server.go:151,
 # internal/app/app.go:535,547). AF_UNIX is kept defensively.
@@ -85,9 +105,9 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
-# Namespace switching stays allowed for `net` (ip netns exec) and `mnt`
-# (iproute2 unshares the mount namespace when /etc/netns/<ns>/ exists);
-# user/pid/uts/ipc/cgroup are blocked.
+# Namespace creation stays restricted to `mnt` and `net`; the service
+# itself creates none (the namespace join is systemd's job), so this is
+# defence in depth. user/pid/uts/ipc/cgroup are blocked.
 RestrictNamespaces=mnt net
 RestrictSUIDSGID=yes
 RestrictRealtime=yes

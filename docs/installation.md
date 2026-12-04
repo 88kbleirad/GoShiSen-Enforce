@@ -189,8 +189,7 @@ behaviour justifies; check the current exposure with
 `systemd-analyze security goshisen.service`.
 
 - **Set**: `NoNewPrivileges=yes`; `CapabilityBoundingSet=CAP_NET_ADMIN
-  CAP_NET_RAW CAP_SYS_ADMIN` (`NET_ADMIN` for nftables and NFQUEUE,
-  `SYS_ADMIN` to enter the `gsh_fw` network namespace, `NET_RAW` for the
+  CAP_NET_RAW` (`NET_ADMIN` for nftables and NFQUEUE, `NET_RAW` for the
   raw netlink socket); `RestrictAddressFamilies=AF_NETLINK AF_INET
   AF_INET6 AF_UNIX`; `ProtectSystem=strict`; `ProtectHome=yes`;
   `PrivateTmp=yes`; `ProtectKernelTunables=yes`,
@@ -198,12 +197,43 @@ behaviour justifies; check the current exposure with
   `ProtectControlGroups=yes`; `ProtectClock=yes`; `ProtectHostname=yes`;
   `RestrictNamespaces=mnt net`; `RestrictSUIDSGID=yes`;
   `RestrictRealtime=yes`; `LockPersonality=yes`; `UMask=0077`.
+- **Namespace join**: the unit sets `NetworkNamespacePath=/run/netns/gsh_fw`
+  and runs the daemon directly, so systemd enters the namespace before
+  exec and the service needs **no** `CAP_SYS_ADMIN` (runtime-verified
+  2026-12-03: with the `ip netns exec` prefix and the capability removed,
+  startup fails with `setting the network namespace "gsh_fw" failed:
+  Operation not permitted`; with `NetworkNamespacePath=` and the same
+  reduced bounding set the daemon binds NFQUEUE and enforces, `CapEff`
+  `0x3000`). The namespace must exist **before** the service starts
+  (`scripts/lab.sh up`, or `ip netns add gsh_fw`); when it is missing the
+  unit fails to start instead of silently running in the host namespace.
+  An `ExecStartPre=`/`Requires=` guard would fail earlier but is **not**
+  set — it has not been runtime-verified.
 - **Store path**: `ProtectSystem=strict` needs an explicitly writable
   store, so the unit uses `StateDirectory=goshisen` and
   `--policy-dir /var/lib/goshisen` — previously the relative default
   `policy_store` resolved to `/policy_store` under the service working
-  directory. Move an existing store with
-  `sudo mv /policy_store/* /var/lib/goshisen/ 2>/dev/null || true`.
+  directory. Move an existing store with a checked sequence (separate
+  commands; `mv` must not swallow errors):
+
+  ```bash
+  sudo ls -l /policy_store/                   # source must exist and be readable
+  sudo mv /policy_store/* /var/lib/goshisen/  # no 2>/dev/null: errors must surface
+  sudo ls -l /var/lib/goshisen/               # expect 0600 files and active.json
+  ```
+
+  Upgrading **without** the migration is silent: the new store stays
+  empty, the old `/policy_store` is ignored without a warning, the active
+  policy still comes from `--policy-file`, and the stored version history
+  and rollback versions are gone (runtime-verified 2026-12-03, T5b/T5c).
+- **Capability drop-ins (runtime-verified 2026-12-03)**: systemd
+  capability lists are additive across drop-ins — to *remove* a capability
+  you must reset the list first (`CapabilityBoundingSet=` on its own line)
+  and then set the wanted set, otherwise the original values stay.
+- **`nft` lookup (runtime-verified 2026-12-03)**: the daemon execs `nft`
+  from `PATH` and finds it through systemd's default service `PATH` (on
+  Debian `/usr/sbin/nft`), which is wider than an operator's login `PATH`
+  — no absolute path is needed in the unit.
 - **Deliberately not set**: `SystemCallFilter=`,
   `MemoryDenyWriteExecute=`, `PrivateDevices=` (the hook pipes the
   ruleset to `nft -f /dev/stdin`), `ProcSubset=pid` (the daemon reads
