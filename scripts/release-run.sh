@@ -519,6 +519,7 @@ cmds_10() {
 # a missing docs/release/$TAG-notes.md must abort BEFORE the release edit,
 # never publish a body that lost the notes.
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
+bash scripts/check-release-notes-placeholders.sh docs/release/$TAG-notes.md && \\
 gh release upload $TAG "\$SIGNED_APK" --clobber && \\
 { cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
 gh release edit $TAG --notes-file /tmp/$TAG-notes.md
@@ -527,6 +528,7 @@ EOF
 expect_10() {
   cat <<EOF
 apk verify --keys-dir /etc/apk/keys -> OK
+PASS: no release-notes placeholders
 published draft carries the signed goshisen-$VER-r1.apk and the notes
 the published body prints the CLI signing key fingerprint + key ID (## Verification key)
 step 11 refuses to publish until the lab harness has written the step-10 verdict
@@ -581,6 +583,7 @@ sbom.spdx.json.provenance.json.sig \\
 sbom.spdx.json.sig > "\$ASSET_NAMES" && \\
 jq -e --arg sha "\$RECORDED_SHA" '[.assets[] | select(.name == "goshisen-$VER-r1.apk") | .digest] | .[0] == "sha256:" + \$sha' "\$DRAFT_JSON" && \\
 jq -e --rawfile want "\$ASSET_NAMES" '.isDraft == true and (([.assets[].name] | sort) == (\$want | split("\n") | map(select(length > 0)) | sort))' "\$DRAFT_JSON" && \\
+bash scripts/check-release-notes-placeholders.sh docs/release/$TAG-notes.md && \\
 gh release edit $TAG --draft=false
 EOF
 }
@@ -604,6 +607,9 @@ format in scripts/release-verdict.sh). The asset list is one name per line in a
 temp file, so a wrapped paste cannot silently shorten it. This is a guard
 against mistakes by the maintainer, not a security control: the file lives on
 the host and is writable there.
+The block also refuses to flip while docs/release/$TAG-notes.md still carries a
+fill placeholder (scripts/check-release-notes-placeholders.sh), so an unfilled
+body can never become the immutable published body.
 EOF
 }
 

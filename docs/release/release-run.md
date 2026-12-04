@@ -116,6 +116,21 @@ chmod +x /data/apk-tool/apk
 Do not copy `/builder/staging_dir/host/bin/apk` alone: it is a 224-byte wrapper
 that execs the loader with `LD_PRELOAD=.../runas.so`.
 
+### The notes placeholder gate (steps 10 and 11)
+
+`docs/release/<tag>-notes.md` becomes the published body (step 10 writes it into
+the draft, step 11 flips the draft). While it is still a pre-tag draft it carries
+fill placeholders — the `<...>` marker and the named values `<tag commit>`,
+`<tag object>`, `<pin commit>`, `<pin pr>`, `<pin merged>`, `<derived>`. Both
+steps run `scripts/check-release-notes-placeholders.sh docs/release/<tag>-notes.md`
+**before** they mutate anything (step 10 before the upload, step 11 before the
+flip), so an unfilled body cannot become the immutable published body. The
+definition is deliberately narrow: any other angle-bracket text — `<out>`,
+`<dir>`, `<scratch-A>`, `<label>`, `<tag>` in examples, or
+`` `0:0:<IPv4 destination>::/64` `` / `` `<apk> <sha256>` `` in inline code — and
+anything inside an HTML comment is allowed.
+`tests/ci/release-notes-placeholder-test.sh` pins both directions.
+
 ### The step-10 verdict file (step 11's gate)
 
 Step 11 refuses to publish until the run's evidence dir holds a step-10 verdict

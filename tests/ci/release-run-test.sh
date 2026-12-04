@@ -278,6 +278,12 @@ chmod +x "$TMP/flipbin/gh"
 
 FLIP_EV="$TMP/ev-flip"
 mkdir -p "$FLIP_EV"
+# The printed step-11 block reads docs/release/<tag>-notes.md and runs
+# scripts/check-release-notes-placeholders.sh; run it from a scratch dir with
+# scripts/ symlinked and a filled (placeholder-free) notes file present.
+mkdir -p "$TMP/flipws/docs/release"
+ln -s "$ROOT/scripts" "$TMP/flipws/scripts"
+printf '# %s release notes\n\nNothing left to fill.\n' "$TAG" > "$TMP/flipws/docs/release/$TAG-notes.md"
 SIGNED_APK="$TMP/signed.apk"; printf 'fake signed apk bytes' > "$SIGNED_APK"
 touch -d '2026-12-02T06:54:21Z' "$SIGNED_APK"
 GOOD_SHA="$(sha256sum "$SIGNED_APK" | cut -d' ' -f1)"
@@ -347,7 +353,7 @@ flip_rc() {
   : > "$log"
   rm -f "$FLIP_EV/step10-verdict.txt"
   [ "$verdict" = missing ] || cp -f "$verdict" "$FLIP_EV/step10-verdict.txt"
-  ( cd "$ROOT" && PATH="$TMP/flipbin:$PATH" GH_FLIP_LOG="$log" GH_DRAFT_JSON="$json" \
+  ( cd "$TMP/flipws" && PATH="$TMP/flipbin:$PATH" GH_FLIP_LOG="$log" GH_DRAFT_JSON="$json" \
       SIGNED_APK="$SIGNED_APK" bash -c "$flip_block" ) >"$TMP/flip.out" 2>&1 || rc=$?
   echo "$rc"
 }
@@ -373,6 +379,13 @@ rc="$(flip_rc "$TMP/draft-good.json" "$TMP/verdict-good.txt")"
 [ "$rc" -eq 0 ] || { cat "$TMP/flip.out" >&2; fail "step 11 refused a valid verdict (rc=$rc)"; }
 [ "$(flips)" -eq 1 ] || fail "step 11 did not flip the release with a valid verdict"
 [ "$(git -C "$ROOT" tag -l "$TAG" | wc -l)" -eq 0 ] || fail "the flip block created a tag"
+
+# a notes file that still carries a placeholder must not reach the flip
+printf 'built at `%s`\n' '<pin commit>' > "$TMP/flipws/docs/release/$TAG-notes.md"
+rc="$(flip_rc "$TMP/draft-good.json" "$TMP/verdict-good.txt")"
+[ "$rc" -ne 0 ] || { cat "$TMP/flip.out" >&2; fail "step 11 flipped although the notes still carried a placeholder"; }
+[ "$(flips)" -eq 0 ] || fail "step 11 called gh release edit although the notes carried a placeholder"
+printf '# %s release notes\n\nNothing left to fill.\n' "$TAG" > "$TMP/flipws/docs/release/$TAG-notes.md"
 
 # the four verdict mutations must each stop the block before any gh call
 fail_case "a missing verdict file" "$TMP/draft-good.json" missing
