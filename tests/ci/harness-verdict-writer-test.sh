@@ -102,4 +102,42 @@ rm -f "$verdict"
 writer RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" || fail "the no-opt-in run failed"
 [ ! -f "$verdict" ] || fail "the no-opt-in run wrote a verdict"
 
+# Execute the payload cross-check against the same www/new.apk layout used by
+# the harness. The extractor fixture refuses any other input path.
+sed -n '/^# The new apk.s payload daemon hash/,/^p100=/p' "$HARNESS" | sed '$d' > "$TMP/payload.sh"
+mkdir -p "$TMP/payload-work/www"
+printf 'payload fixture\n' > "$TMP/payload-work/www/new.apk"
+cat > "$TMP/apk-tool" <<'APK'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$#" = 3 ] && [ "$1" = extract ] && [ "$2" = --allow-untrusted ]
+[ "$3" = "$WORK/www/new.apk" ]
+mkdir -p usr/sbin
+cp "$3" usr/sbin/goshisen
+APK
+chmod +x "$TMP/apk-tool"
+cat > "$TMP/payload-drive.sh" <<'PAYLOAD'
+set -euo pipefail
+ck() { CHECKS=$((CHECKS + 1)); }
+fail() { echo "$*" >&2; exit 1; }
+note() { :; }
+CHECKS=0
+source "$BLOCK"
+[ "$PAYLOAD_CROSSCHECK" = "$EXPECTED" ]
+if [ "$EXPECTED" = done ]; then [ "$CHECKS" = 1 ]; else [ "$CHECKS" = 0 ]; fi
+PAYLOAD
+payload_sha=$(sha256sum "$TMP/payload-work/www/new.apk" | awk '{print $1}')
+payload() {
+    env WORK="$TMP/payload-work" BLOCK="$TMP/payload.sh" APK_TOOL="$1" NEW_EXE="$2" EXPECTED="$3" bash "$TMP/payload-drive.sh"
+}
+payload "$TMP/apk-tool" "$payload_sha" done || fail "matching payload did not complete the cross-check"
+if payload "$TMP/apk-tool" "$(printf '%064d' 0)" done > "$TMP/payload.err" 2>&1; then
+    fail "mismatched running daemon was accepted"
+fi
+grep -q 'running binary sha' "$TMP/payload.err" || fail "mismatch failed for the wrong reason"
+payload "$TMP/missing-apk-tool" "$payload_sha" skipped || fail "missing extractor did not record skipped"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/failing-apk-tool"
+chmod +x "$TMP/failing-apk-tool"
+payload "$TMP/failing-apk-tool" "$payload_sha" skipped || fail "failed extraction did not record skipped"
+
 echo "HARNESS-VERDICT-WRITER-TEST-PASS"

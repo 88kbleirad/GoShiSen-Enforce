@@ -407,8 +407,9 @@ ck; vm "/usr/sbin/goshisen --version" | grep -a -q "$NEW_VERSION_BARE" \
     || fail "/usr/sbin/goshisen --version does not report $NEW_VERSION_BARE"
 
 # The new apk's payload daemon hash (host-side, SDK apk extract).
+# APK_TOOL may name a host-compatible apk v3 wrapper; retain the SDK default.
 NEW_APK_DAEMON=$( (cd "$WORK" && rm -rf apk-x && mkdir apk-x && cd apk-x \
-    && /data/owrt-sdk/staging_dir/host/bin/apk extract --allow-untrusted "$WORK/new.apk" >/dev/null 2>&1 \
+    && "${APK_TOOL:-/data/owrt-sdk/staging_dir/host/bin/apk}" extract --allow-untrusted "$WORK/www/new.apk" >/dev/null 2>&1 \
     && sha256sum usr/sbin/goshisen | awk '{print $1}') || echo UNKNOWN )
 # Whether that cross-check actually ran. It is NOT counted when it cannot run
 # (`ck` sits inside the branch below), so checks_total alone cannot tell a run
