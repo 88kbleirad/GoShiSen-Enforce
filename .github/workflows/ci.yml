@@ -107,6 +107,8 @@ jobs:
         run: bash tests/ci/check-apk-build-pin-test.sh
       - name: Release notes must carry no fill placeholders before publish
         run: bash tests/ci/release-notes-placeholder-test.sh
+      - name: Disk-watchdog abort must stop the build without pkill
+        run: bash tests/ci/build-apk-watchdog-kill-test.sh
 
   release-pretag-gate:
     # F-01 regression gate: the commit being tagged must ALREADY carry a

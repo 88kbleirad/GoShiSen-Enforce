@@ -88,6 +88,7 @@ KEEP_WORK=0
 CANONICAL_NAME=0
 BUILD_TIMEOUT="${BUILD_TIMEOUT:-3600}"
 PRINT_CONTAINER_SCRIPT=""
+PRINT_WATCHDOG=""
 
 usage() {
   sed -n '/^# Usage (two independent builds/,/^#     --work/p' "$0" >&2
@@ -95,6 +96,7 @@ usage() {
   echo "         [--tag vX.Y.Z] [--pkg-version V] [--pkg-source-version SHA] [--mirror-hash SHA256]" >&2
   echo "         [--go-root DIR | download the pinned tarball] [--sdk-image REF] [--keep-work]" >&2
   echo "         [--print-container-script derive|derive2|build]   # pre-flight: pipe it to bash -n" >&2
+  echo "         [--print-watchdog]   # pre-flight: print the container disk watchdog, pipe it to bash -n" >&2
   exit 2
 }
 
@@ -113,6 +115,7 @@ while [ $# -gt 0 ]; do
     --label) LABEL="${2:?}"; shift 2 ;;
     --canonical-name) CANONICAL_NAME=1; shift ;;
     --print-container-script) PRINT_CONTAINER_SCRIPT="${2:?}"; shift 2 ;;
+    --print-watchdog) PRINT_WATCHDOG=1; shift ;;
     --keep-work) KEEP_WORK=1; shift ;;
     -h|--help) usage ;;
     *) echo "unknown argument: $1" >&2; usage ;;
@@ -123,6 +126,16 @@ die() { echo "FAIL: $*" >&2; exit 1; }
 ok() { echo "OK: $*"; }
 note() { echo "note: $*" >&2; }
 
+# A disk-watchdog abort is not an ordinary failure: name it, so it is never
+# read as a compiler error (measured 2026-12-04: the abort was silent and the
+# run died later on an unrelated symptom).
+watchdog_failed() { # watchdog_failed <container log>
+  if grep -q 'DISK-WATCHDOG-ABORT' "$1" 2>/dev/null; then
+    printf 'FAIL: the disk watchdog aborted this step — the filesystem behind the container overlay (the host docker root) fell below the free-space floor; see %s\n' "$1" >&2
+  fi
+  return 0
+}
+
 # --- container scripts (defined before any precondition) ------------------
 # Single-quoted literals: nothing needs escaping, so a quoting mistake cannot
 # silently break a 10-minute build (it did once). They read LABEL,
@@ -132,6 +145,8 @@ note() { echo "note: $*" >&2; }
 PRELUDE='
 set -euo pipefail
 cd /builder
+# A stale abort marker from an earlier run must not make this run look aborted.
+rm -f /tmpwork/diskwarn
 export PATH=/go-host/bin:/opt/venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export GOTOOLCHAIN=local
 export TMPDIR=/builder/tmp GOTMPDIR=/builder/tmp GOCACHE=/builder/tmp/gocache GOMODCACHE=/builder/tmp/gomod
@@ -152,10 +167,38 @@ for d in /builder/feeds/*/; do
 done
 cat /tmpwork/feeds-commits.txt
 '
-# Disk watchdog: the container overlay lives on the host root filesystem, so
-# abort before the host fills. It dies with the container; no cleanup needed.
+# Disk watchdog: `/builder` inside the container is the overlay upper layer, so
+# `df /builder` reports the HOST filesystem that backs the docker root (/), not
+# /data. Measured 2026-12-04: it tripped at avail=322 MB while /data still had
+# 5.7 GB free — this is the right filesystem to watch.
+#
+# Stopping the build must not depend on an external binary. The SDK image has no
+# `pkill`, so the old `pkill -x make || true` did nothing (the build ran on and
+# died later with a misleading error). `kill` is a bash builtin, and this
+# watchdog shares the process group with the main script and its `make`, so
+# `kill -TERM 0` stops the whole group with no tool at all. Signalling PID 1 is
+# deliberately NOT used: the kernel ignores unhandled signals sent to PID 1.
+# If the group cannot be signalled the watchdog says so instead of failing
+# silently.
+# WATCHDOG_MIN_AVAIL_KB is injectable for the regression test; production keeps
+# the same 400 MiB floor as before.
 WATCHDOG='
-( while :; do a=$(df --output=avail -k /builder 2>/dev/null | tail -1); [ -n "$a" ] && [ "$a" -lt 409600 ] && { echo "DISK-WATCHDOG-ABORT avail=${a}K" >&2; pkill -x make || true; touch /tmp/diskwarn; }; sleep 10; done ) &
+WATCHDOG_MIN_AVAIL_KB="${WATCHDOG_MIN_AVAIL_KB:-409600}"
+( while :; do
+    a=$(df --output=avail -k /builder 2>/dev/null | tail -1)
+    if [ -n "$a" ] && [ "$a" -lt "$WATCHDOG_MIN_AVAIL_KB" ]; then
+      echo "DISK-WATCHDOG-ABORT avail=${a}K below ${WATCHDOG_MIN_AVAIL_KB}K" >&2
+      touch /tmpwork/diskwarn 2>/dev/null || true
+      if ! kill -TERM 0 2>/dev/null; then
+        echo "DISK-WATCHDOG-FAIL: cannot signal the build process group; the build is NOT stopped" >&2
+        exit 1
+      fi
+      sleep 5
+      kill -KILL 0 2>/dev/null || true
+      break
+    fi
+    sleep 10
+  done ) &
 '
 CB_DERIVE="$PRELUDE$WATCHDOG"'
 make package/feeds/goshisen/download V=s >/tmpwork/download.log 2>&1 || true
@@ -171,13 +214,16 @@ CB_BUILD="$PRELUDE$WATCHDOG"'
 make package/feeds/goshisen/compile V=s >/tmpwork/compile.log 2>&1 || {
   echo COMPILE-FAILED
   tail -40 /tmpwork/compile.log
-  [ -f /tmp/diskwarn ] && echo DISK-WATCHDOG-FIRED
+  [ -f /tmpwork/diskwarn ] && echo DISK-WATCHDOG-FIRED
   exit 1
 }
 APK=$(find /builder/bin -name "goshisen-*.apk" | head -1)
 [ -n "$APK" ] || { echo NO-APK-PRODUCED; exit 1; }
 echo "APK=$APK"
 sha256sum "$APK"
+# A previous run in the same --work left this dir populated; apk extract refuses
+# to overwrite and a re-run died with "<apk>: File exists" (measured 2026-12-04).
+rm -rf /tmpwork/apk-x
 mkdir -p /tmpwork/apk-x
 /builder/staging_dir/host/bin/apk extract --allow-untrusted --destination /tmpwork/apk-x "$APK" >/dev/null
 cp /tmpwork/apk-x/usr/sbin/goshisen /out/daemon-$GSH_LABEL.bin
@@ -200,6 +246,10 @@ grep -q "UNTRUSTED signature" /tmpwork/verify.out || {
 echo "SIGNCHECK-UNSIGNED-OK apk verify reports UNTRUSTED signature (unsigned build, as expected)"
 echo BUILD-OK-$GSH_LABEL
 '
+if [ -n "$PRINT_WATCHDOG" ]; then
+  printf '%s\n' "$WATCHDOG"
+  exit 0
+fi
 if [ -n "$PRINT_CONTAINER_SCRIPT" ]; then
   case "$PRINT_CONTAINER_SCRIPT" in
     derive) printf '%s\n' "$CB_DERIVE" ;;
@@ -426,7 +476,7 @@ else
   scratch_zero_mirror
   note "deriving PKG_MIRROR_HASH with the zero-hash two-pass procedure"
   docker_run "$OUT/logs/$LABEL-derive.log" "$CB_DERIVE" \
-    || die "derive pass failed (see $OUT/logs/$LABEL-derive.log)"
+    || { watchdog_failed "$OUT/logs/$LABEL-derive.log"; die "derive pass failed (see $OUT/logs/$LABEL-derive.log)"; }
   MIRROR_HASH="$(sed -nE "s/.*Hash mismatch for file $TARBALL_NAME: expected [0-9a-f]{64}, got ([0-9a-f]{64}).*/\1/p" \
     "$OUT/logs/$LABEL-derive.log" | tail -1)"
   [[ "$MIRROR_HASH" =~ ^[0-9a-f]{64}$ ]] \
@@ -436,7 +486,7 @@ else
   scratch_set_mirror "$MIRROR_HASH"
   # Second pass proves the pinned hash is accepted and the tarball matches.
   docker_run "$OUT/logs/$LABEL-derive2.log" "$CB_DERIVE2" \
-    || die "download pass with the derived hash failed (see $OUT/logs/$LABEL-derive2.log)"
+    || { watchdog_failed "$OUT/logs/$LABEL-derive2.log"; die "download pass with the derived hash failed (see $OUT/logs/$LABEL-derive2.log)"; }
   GOT_TARBALL_SHA="$(grep -E "  dl/$TARBALL_NAME\$" "$OUT/logs/$LABEL-derive2.log" | tail -1 | cut -d' ' -f1)"
   [ "$GOT_TARBALL_SHA" = "$MIRROR_HASH" ] \
     || die "downloaded tarball sha256 '$GOT_TARBALL_SHA' != derived PKG_MIRROR_HASH $MIRROR_HASH"
@@ -445,7 +495,7 @@ fi
 
 # --- 7. build -----------------------------------------------------------
 docker_run "$OUT/logs/$LABEL-build.log" "$CB_BUILD" \
-  || die "build failed (see $OUT/logs/$LABEL-build.log)"
+  || { watchdog_failed "$OUT/logs/$LABEL-build.log"; die "build failed (see $OUT/logs/$LABEL-build.log)"; }
 
 APK_FILE="$OUT/goshisen-$PKG_VERSION-r$PKG_RELEASE-$LABEL.apk"
 PAYLOAD_FILE="$OUT/daemon-$LABEL.bin"
