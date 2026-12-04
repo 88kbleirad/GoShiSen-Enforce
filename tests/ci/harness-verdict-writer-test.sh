@@ -219,9 +219,9 @@ vm() { case "$1" in sha256sum*) printf '%s  /usr/sbin/goshisen\n' "$DISK";; *) p
 source "$BLOCK"
 IDENTITY
 good=$(printf '%064d' 1); old=$(printf '%064d' 2)
-for defect in valid no-pid old-pid no-exe deleted disk old-exe version; do
+for defect in valid no-pid old-pid no-exe both-empty deleted disk old-exe version; do
     pid=2; exe="$good"; disk="$good"; link=/usr/sbin/goshisen; version=9.9.9
-    case "$defect" in no-pid) pid=;; old-pid) pid=1;; no-exe) exe=;; deleted) link='goshisen (deleted)';; disk) disk="$old";; old-exe) exe="$old"; disk="$old";; version) version=wrong;; esac
+    case "$defect" in no-pid) pid=;; old-pid) pid=1;; no-exe) exe=;; both-empty) exe=; disk=;; deleted) link='goshisen (deleted)';; disk) disk="$old";; old-exe) exe="$old"; disk="$old";; version) version=wrong;; esac
     rc=0
     env PID="$pid" EXE="$exe" DISK="$disk" LINK="$link" VERSION="$version" OLD_PID=1 OLD_EXE="$old" NEW_VERSION_BARE=9.9.9 BLOCK="$TMP/identity.sh" bash "$TMP/identity-drive.sh" || rc=$?
     if [ "$defect" = valid ]; then [ "$rc" = 0 ] || fail "valid daemon identity refused"; else [ "$rc" != 0 ] || fail "bad daemon identity accepted: $defect"; fi
@@ -235,6 +235,7 @@ guard_case() {
     awk -v label="$label" '
       /^[[:space:]]*ck;/ {statement=$0; while ($0 ~ /\\$/ && getline) statement=statement "\n" $0; if (index(statement,label)) {print statement; exit}}
     ' "$HARNESS" > "$TMP/assertion.sh"
+    printf ':\n' >> "$TMP/assertion.sh"
     for outcome in good bad; do
         override="$good_env"; [ "$outcome" = good ] || override="$bad_env"
         rc=0
@@ -244,6 +245,7 @@ guard_case() {
     done
 }
 cat > "$TMP/assertion-drive.sh" <<'ASSERTION'
+export SERVE_PORT=1
 set -euo pipefail
 ck() { :; }; note() { :; }; fail() { exit 1; }
 vm() { printf '%s\n' "${REPLY:-}"; }
@@ -265,7 +267,10 @@ guard_case 'no running daemon after start' OLD_PID=1 OLD_PID=
 guard_case 'marker server not reachable' REPLY=proof REPLY=wrong
 guard_case 'baseline deny probe' PROBE=BLOCKED PROBE=PASS
 guard_case 'baseline allow probe' PROBE=PASS PROBE=BLOCKED
-guard_case 'new apk install command failed' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'apk add --no-network --allow-untrusted /tmp/new.apk' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'apk add --no-network /tmp/new.apk' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'post-upgrade errored' UP_OUT=normal 'UP_OUT=already exists'
+guard_case 'VM cannot fetch files' 'REPLY=123 /tmp/new.apk' REPLY=wrong
 guard_case 'new apk install output missing' UP_OUT=goshisen-9.9.9-r1 UP_OUT=wrong
 guard_case 'post-upgrade script did not run' UP_OUT=post-upgrade UP_OUT=wrong
 guard_case 'queue 100 not bound after upgrade' p100=1 p100=0
@@ -273,5 +278,37 @@ guard_case 'queue 101 not bound after upgrade' p101=1 p101=0
 guard_case 'post-upgrade allow probe' PROBE=PASS PROBE=BLOCKED
 guard_case 'post-upgrade deny probe' PROBE=BLOCKED PROBE=PASS
 
+
+# A single leaked request among otherwise blocked rows must still fail.
+awk 'BEGIN {for(i=1;i<=60;i++) printf "%d\t0\t%s\n", i, i==30 ? "PASS" : "BLOCKED"}' > "$TMP/upgrade.probes"
+if env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1; then fail "one leaked probe accepted"; fi
+
+# Real loopback bind collisions: a foreign listener must survive and neither
+# startup path may claim success. No guest, sudo, or network access is needed.
+python3 - "$HARNESS" "$TMP" <<'SERVERS'
+import os, pathlib, socket, subprocess, sys
+source = pathlib.Path(sys.argv[1]).read_text()
+base = pathlib.Path(sys.argv[2])
+cleanup = source[source.index('stop_pid() {'):source.index('# VM must fetch')]
+marker = source[source.index('start_server() {'):source.index('# 3. Baseline:')]
+for kind in ('file', 'marker'):
+    work = base / ('collision-' + kind)
+    (work / 'www').mkdir(parents=True)
+    with socket.socket() as foreign:
+        foreign.bind(('127.0.0.1', 0))
+        foreign.listen()
+        port = foreign.getsockname()[1]
+        prelude = 'set -euo pipefail\nck() { :; }; fail() { exit 19; }; vm() { echo proof; };\n'
+        if kind == 'file':
+            block = cleanup
+        else:
+            block = cleanup[:cleanup.index('nohup python3')] + marker + '\nstart_server\n'
+        result = subprocess.run(['bash', '-c', prelude + block], env={**os.environ, 'WORK':str(work), 'SERVE_PORT':str(port), 'SRV_PORT':str(port), 'SRV_HOST':'127.0.0.1', 'SRV_IP':'127.0.0.1', 'MARKER':'proof'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        assert result.returncode == 19, (kind, result.returncode, result.stderr)
+        with socket.create_connection(('127.0.0.1', port), timeout=1):
+            peer, _ = foreign.accept()
+            peer.close()
+        assert not work.exists(), (kind, 'cleanup did not run')
+SERVERS
 
 echo "HARNESS-VERDICT-WRITER-TEST-PASS"

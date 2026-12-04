@@ -757,4 +757,62 @@ awk '/^apk_created=/ {$0="apk_created=2026-12-02T06:54:21Z"} /^smoke_started=/ {
 fail_case "recorded time equals creation" "$TMP/draft-good.json" "$TMP/equal-time.txt"
 
 
+# Generated step5 must stop before building on pin failure and propagate the
+# final manifest failure. All build commands are local executable fixtures.
+run 0 --tag "$TAG" --dry-run
+run_block 5 > "$TMP/build-block.sh"
+mkdir -p "$TMP/build-fixture/scripts"
+cat > "$TMP/build-fixture/scripts/check-apk-build-pin.sh" <<'PIN'
+exit "${PIN_RC:-0}"
+PIN
+cat > "$TMP/build-fixture/scripts/build-apk-release.sh" <<'BUILD'
+#!/usr/bin/env bash
+echo build >> "$BUILDS"
+BUILD
+cat > "$TMP/build-fixture/scripts/check-apk-build-manifest.sh" <<'MANIFEST'
+#!/usr/bin/env bash
+exit "${MANIFEST_RC:-0}"
+MANIFEST
+chmod +x "$TMP/build-fixture/scripts/"*.sh
+for bad in pin manifest valid; do
+  pinrc=0; manrc=0
+  case "$bad" in pin) pinrc=17;; manifest) manrc=18;; esac
+  : > "$TMP/builds"
+  rc=0
+  (cd "$TMP/build-fixture" && env GO_ROOT=go OUT=out BUILD_COMMIT=commit PIN_RC="$pinrc" MANIFEST_RC="$manrc" BUILDS="$TMP/builds" bash "$TMP/build-block.sh") || rc=$?
+  case "$bad" in pin) [ "$rc" = 17 ] && [ ! -s "$TMP/builds" ] || fail "failed pin reached build";; manifest) [ "$rc" = 18 ] || fail "manifest failure lost";; valid) [ "$rc" = 0 ] && [ "$(wc -l < "$TMP/builds")" = 2 ] || fail "valid A/B flow failed";; esac
+done
+
+# Step12 API predicates are independent: public, non-prerelease, exact count.
+run_block 12 | tail -1 > "$TMP/public-block.sh"
+mkdir -p "$TMP/public-bin"
+printf '#!/usr/bin/env bash\ncat "$PUBLIC_JSON"\n' > "$TMP/public-bin/curl"
+chmod +x "$TMP/public-bin/curl"
+for bad in valid draft prerelease count; do
+  jq -n --arg bad "$bad" '{draft:($bad=="draft"),prerelease:($bad=="prerelease"),assets:[range(if $bad=="count" then 19 else 20 end)|{name:(tostring)}]}' > "$TMP/public.json"
+  rc=0
+  env PATH="$TMP/public-bin:$PATH" PUBLIC_JSON="$TMP/public.json" bash "$TMP/public-block.sh" > "$TMP/public.out" || rc=$?
+  if [ "$bad" = valid ]; then [ "$rc" = 0 ] || fail "public release rejected"; else [ "$rc" != 0 ] || fail "invalid public release accepted: $bad"; fi
+done
+
+
+# The tag target is the validated snapshot, even if HEAD advances meanwhile.
+run 0 --tag "$TAG" --dry-run
+run_block 2 > "$TMP/tag-snapshot.sh"
+mkdir -p "$TMP/tag-bin" "$TMP/tag-work/scripts"
+printf 'exit 0\n' > "$TMP/tag-work/scripts/release-pretag-check.sh"
+cat > "$TMP/tag-bin/git" <<'TAG_GIT'
+#!/usr/bin/env bash
+case "$1" in
+  rev-parse) echo checked-commit ;;
+  tag) [ "$4" = checked-commit ] || exit 29; touch "$TAGGED" ;;
+  push|ls-remote) : ;;
+  *) exit 1 ;;
+esac
+TAG_GIT
+chmod +x "$TMP/tag-bin/git"
+(cd "$TMP/tag-work" && env PATH="$TMP/tag-bin:$PATH" TAGGED="$TMP/tagged" bash "$TMP/tag-snapshot.sh") || fail "tag command did not pin checked snapshot"
+[ -f "$TMP/tagged" ] || fail "tag fixture not reached"
+
+
 echo "RELEASE-RUN-TEST-PASS"
