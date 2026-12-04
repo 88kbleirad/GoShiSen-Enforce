@@ -479,7 +479,7 @@ cmds_9() {
   cat <<EOF
 $(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
 $(prologue APK_SHA "set APK_SHA to the unsigned apk sha256 from the step-5 manifest first")
-SINCE="\$(date -u +%Y-%m-%dT%H:%M:%SZ)" && \\
+SIGN_HEAD="\$(gh api $(shell_quote "repos/$REPO_SLUG/git/ref/heads/main") --jq .object.sha)" && \\
 gh workflow run apk-sign.yml --ref main \\
   -f mode=production \\
   -f release_tag=$TAG \\
@@ -487,10 +487,10 @@ gh workflow run apk-sign.yml --ref main \\
   -f expected_sha256="\$APK_SHA" \\
   -f fingerprint=542bb7ae9058fee9b4d37ed30b0af44f234ea7cb8866daa1ffc71a7bc37c839d \\
   -f commit_sha="\$PIN" && \\
-RUN_ID="" && \\
-for i in 1 2 3 4 5 6; do RUN_ID="\$(gh run list --workflow apk-sign.yml --event workflow_dispatch --created ">=\$SINCE" --limit 1 --json databaseId --jq '.[0].databaseId // empty')"; [ -n "\$RUN_ID" ] && break; sleep 5; done && \\
-[ -n "\$RUN_ID" ] && \\
-gh run watch "\$RUN_ID" --exit-status
+: "\${SIGN_RUN_ID:?set SIGN_RUN_ID to this dispatch run id; never select the newest run}" && \\
+[[ "\$SIGN_RUN_ID" =~ ^[1-9][0-9]*\$ ]] && \\
+gh api $(shell_quote "repos/$REPO_SLUG/actions/runs")/\$SIGN_RUN_ID | jq -e --arg title "apk-sign production $TAG \$PIN \$APK_SHA" --arg head "\$SIGN_HEAD" '.display_title == \$title and .event == "workflow_dispatch" and .head_branch == "main" and .head_sha == \$head and .path == ".github/workflows/apk-sign.yml"' && \\
+gh run watch "\$SIGN_RUN_ID" --exit-status
 EOF
 }
 expect_9() {

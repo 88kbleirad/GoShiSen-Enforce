@@ -139,9 +139,6 @@ printf '%s\n' "$MARKER" > "$WORK/www/proof.txt"
 # Serve the apk/anchor/policies to the VM over the WAN slirp path
 # (10.0.2.2 == host loopback), exactly like the proof server on
 # $SRV_PORT — no netns needed for the VM to fetch files.
-if [ "$(id -u)" = 0 ]; then pkill -f "http.server $SERVE_PORT" 2>/dev/null || true
-else sudo -n pkill -f "http.server $SERVE_PORT" 2>/dev/null || true; fi
-sleep 0.5
 # Background python directly: `&` binds to a whole `cd X && cmd` AND-list, so
 # the subshell form `( cd X && cmd & echo $! > pid )` records the BACKGROUND
 # SUBSHELL's pid, not the server's. That subshell then inherits this script's
@@ -393,6 +390,8 @@ note "upgrade probes: $PROBE_TOTAL total, $PROBE_PASS passed, $PROBE_BLOCKED blo
 ck; [ "$PROBE_PASS" -eq 0 ] || fail "UPGRADE FAIL-OPEN: $PROBE_PASS deny probes passed during upgrade"
 ck; [ "$PROBE_TOTAL" -eq "$UPGRADE_PROBES" ] || fail "incomplete upgrade probe run: $PROBE_TOTAL/$UPGRADE_PROBES"
 ck; [ "$PROBE_BLOCKED" -eq "$PROBE_TOTAL" ] || fail "upgrade probe run contains unrecognized results"
+ck; awk -F'\t' 'NF != 3 || $1 != NR {exit 1}' "$WORK/upgrade.probes" \
+    || fail "upgrade probe sequence is duplicated, missing or out of order"
 # --- upgrade probe verdict (end) ---
 
 # ---------------------------------------------------------------------------

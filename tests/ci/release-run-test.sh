@@ -253,9 +253,6 @@ flip_line="$(grep -n "gh release edit $TAG --draft=false" <<<"$flip_block" | cut
 [ "$(grep -cE '^[A-Za-z0-9._-]+ \\$' <<<"$flip_block")" -ge 19 ] \
   || fail "step 11's asset names are not one per line"
 
-# D-5: step 9 watches the run the dispatch created, not the newest run.
-grep -q -- '--created ">=$SINCE"' <<<"$(run_block 9)" || fail "step 9 does not filter the run by createdAt (D-5)"
-grep -q 'gh run watch "\$RUN_ID"' <<<"$(run_block 9)" || fail "step 9 does not watch the captured run id (D-5)"
 
 # D-6/D-7: step 12 chains verify into the API gate; step 4 refuses an empty commit.
 grep -q "git diff --quiet -- openwrt/Makefile" <<<"$(run_block 4)" || fail "step 4 does not refuse an unedited Makefile (D-7)"
@@ -542,6 +539,31 @@ if env PATH="$TMP/approval-bin:$PATH" APPROVED="$TMP/approved" ENV_ID=123 FIXTUR
 [ ! -e "$TMP/approved" ] || fail "missing run id reached approval"
 if env PATH="$TMP/approval-bin:$PATH" APPROVED="$TMP/approved" ENV_ID= bash "$TMP/approval.sh" 2>/dev/null; then fail "missing environment id accepted"; fi
 [ ! -e "$TMP/approved" ] || fail "missing environment id reached approval"
+
+# Execute the printed signing block with a local API fixture, never GitHub.
+run_block 9 > "$TMP/signing.sh"
+mkdir -p "$TMP/sign-bin"
+cat > "$TMP/sign-bin/gh" <<'SIGN'
+#!/usr/bin/env bash
+case "$1:$2" in
+  api:*/git/ref/heads/main) printf '%s\n' fixed-head ;;
+  workflow:run) : ;;
+  api:*/actions/runs/456) cat "$SIGN_JSON" ;;
+  run:watch) touch "$WATCHED" ;;
+  *) exit 1 ;;
+esac
+SIGN
+chmod +x "$TMP/sign-bin/gh"
+printf '%s\n' '{"display_title":"apk-sign production v9.9.9 pin sha","event":"workflow_dispatch","head_branch":"main","head_sha":"fixed-head","path":".github/workflows/apk-sign.yml"}' > "$TMP/sign-good.json"
+for field in valid display_title event head_branch head_sha path; do
+  if [ "$field" = valid ]; then cp "$TMP/sign-good.json" "$TMP/sign.json"; else jq --arg field "$field" '.[$field]="wrong"' "$TMP/sign-good.json" > "$TMP/sign.json"; fi
+  rm -f "$TMP/watched"
+  rc=0
+  env PATH="$TMP/sign-bin:$PATH" PIN=pin APK_SHA=sha SIGN_RUN_ID=456 SIGN_JSON="$TMP/sign.json" WATCHED="$TMP/watched" bash "$TMP/signing.sh" > "$TMP/sign.out" 2>&1 || rc=$?
+  if [ "$field" = valid ]; then [ "$rc" = 0 ] && [ -f "$TMP/watched" ] || fail "valid signing identity refused";
+  else [ "$rc" != 0 ] && [ ! -f "$TMP/watched" ] || fail "wrong signing $field accepted"; fi
+done
+
 
 # Draft-only blocks must stop before upload/edit on a public or missing release.
 mkdir -p "$TMP/draft-bin"

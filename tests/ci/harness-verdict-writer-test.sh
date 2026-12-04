@@ -165,6 +165,10 @@ probe_case 59 BLOCKED 1
 probe_case 61 BLOCKED 1
 probe_case 60 UNKNOWN 1
 probe_case 60 PASS 1
+for sequence in duplicate reversed; do
+    awk -v mode="$sequence" 'BEGIN {for (i=1;i<=60;i++) printf "%d\t0\tBLOCKED\n", mode=="duplicate" ? 1 : 61-i}' > "$TMP/upgrade.probes"
+    if env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1; then fail "$sequence probe sequence accepted"; fi
+done
 
 # Exercise the guest-download digest and running-inode guards without a VM.
 awk '/^ck; vm "sha256sum \/tmp\/new.apk"/ {print; getline; print}' "$HARNESS" > "$TMP/guest-hash.sh"
