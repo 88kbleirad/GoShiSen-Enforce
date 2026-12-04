@@ -130,6 +130,8 @@ client true 2>/dev/null || denv "cannot execute in namespace $NS (root or passwo
 mkdir -p "$WORK/www"
 cp "$OLD_APK" "$WORK/www/old.apk"
 cp "$NEW_APK" "$WORK/www/new.apk"
+[ "$(sha256sum "$WORK/www/new.apk" | awk '{print $1}')" = "$NEW_APK_SHA" ] \
+    || fail "new apk changed while preparing the served copy"
 cp "$ANCHOR" "$WORK/www/anchor.pem"
 cp "$ROOT/tests/openwrt_integration/policies/allow-lab-http.yaml" "$WORK/www/allow.yaml"
 cp "$ROOT/tests/openwrt_integration/policies/deny-lab-http.yaml" "$WORK/www/deny.yaml"
@@ -161,6 +163,8 @@ ck; vm "mkdir -p /etc/apk/keys; \
     wget -q -O /tmp/deny.yaml http://10.0.2.2:$SERVE_PORT/deny.yaml; \
     wc -c /tmp/old.apk /tmp/new.apk /tmp/anchor.pem" \
     | grep -aE '/tmp/(old|new)\.apk' >/dev/null || fail "VM cannot fetch files from host"
+ck; vm "sha256sum /tmp/new.apk" | grep -aE "^$NEW_APK_SHA[[:space:]]+/tmp/new.apk$" >/dev/null \
+    || fail "guest new apk does not match the signed input"
 
 stop_serve() { [ -f "$WORK/serve.pid" ] && kill "$(cat "$WORK/serve.pid")" 2>/dev/null || true; }
 stop_probes() {
@@ -323,9 +327,7 @@ note "old daemon pid $OLD_PID exe $OLD_EXE link $OLD_LINK"
 # forward path proves ACCEPT; a blocked probe proves DROP.
 # ---------------------------------------------------------------------------
 start_server() {
-    if [ "$(id -u)" = 0 ]; then pkill -f "http.server $SRV_PORT" 2>/dev/null || true
-    else sudo -n pkill -f "http.server $SRV_PORT" 2>/dev/null || true; fi
-    sleep 0.5
+    # Never kill a foreign listener. Bind failure is reported by kill -0 below.
     printf '%s\n' "$MARKER" > "$WORK/proof.txt"
     # Same as start_serve: no `( cd ... & )` subshell — it would record the
     # subshell's pid (so stop_server kills the wrong process) and hold this
@@ -357,8 +359,9 @@ done
 # 4. Upgrade with continuous deny probes
 # ---------------------------------------------------------------------------
 apply_policy "$ROOT/openwrt/files/etc/goshisen/policy.yaml" 0
-note "upgrade: continuous deny probes (60 x 1s) during apk add"
-run_probes upgrade 60 0.25
+UPGRADE_PROBES=60
+note "upgrade: continuous deny probes ($UPGRADE_PROBES x 0.25s plus request time) during apk add"
+run_probes upgrade "$UPGRADE_PROBES" 0.25
 
 if [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
     note "upgrade: apk add --no-network --allow-untrusted new.apk (PRE-RELEASE UNSIGNED TEST BUILD)"
@@ -382,12 +385,15 @@ deadline=$((SECONDS + 180))
 while [ $SECONDS -lt $deadline ] && kill -0 "$(cat "$WORK/upgrade.pid")" 2>/dev/null; do sleep 2; done
 kill "$(cat "$WORK/upgrade.pid")" 2>/dev/null || true
 
+# --- upgrade probe verdict (begin) ---
 PROBE_TOTAL=$(wc -l < "$WORK/upgrade.probes" 2>/dev/null || echo 0)
 PROBE_PASS=$(count_probe_results upgrade PASS)
 PROBE_BLOCKED=$(count_probe_results upgrade BLOCKED)
 note "upgrade probes: $PROBE_TOTAL total, $PROBE_PASS passed, $PROBE_BLOCKED blocked"
 ck; [ "$PROBE_PASS" -eq 0 ] || fail "UPGRADE FAIL-OPEN: $PROBE_PASS deny probes passed during upgrade"
-ck; [ "$PROBE_TOTAL" -gt 0 ] || fail "no probes recorded during upgrade (harness bug)"
+ck; [ "$PROBE_TOTAL" -eq "$UPGRADE_PROBES" ] || fail "incomplete upgrade probe run: $PROBE_TOTAL/$UPGRADE_PROBES"
+ck; [ "$PROBE_BLOCKED" -eq "$PROBE_TOTAL" ] || fail "upgrade probe run contains unrecognized results"
+# --- upgrade probe verdict (end) ---
 
 # ---------------------------------------------------------------------------
 # 5. Assert the running daemon is the NEW binary, no manual restart
@@ -400,7 +406,7 @@ ck; [ -n "$NEW_EXE" ] || fail "cannot read /proc/$NEW_PID/exe"
 NEW_LINK=$(exe_link "$NEW_PID")
 NEW_DISK=$(vm "sha256sum /usr/sbin/goshisen" | grep -aE '^[0-9a-f]{64}' | tail -n1 | cut -d' ' -f1 || true)
 note "new pid $NEW_PID exe $NEW_EXE link $NEW_LINK; disk /usr/sbin/goshisen $NEW_DISK"
-ck; [ "$NEW_LINK" != *deleted* ] || fail "running exe target is a deleted inode"
+ck; [[ "$NEW_LINK" != *deleted* ]] || fail "running exe target is a deleted inode"
 ck; [ "$NEW_EXE" = "$NEW_DISK" ] || fail "running exe sha != on-disk sha (running old deleted inode?)"
 ck; [ "$NEW_EXE" != "$OLD_EXE" ] || fail "running binary sha still the old binary's"
 ck; vm "/usr/sbin/goshisen --version" | grep -a -q "$NEW_VERSION_BARE" \
@@ -462,6 +468,8 @@ if [ -n "${RELEASE_VERDICT_FILE:-}" ]; then
         note "WARN: RELEASE_VERDICT_FILE is set without RELEASE_VERDICT_TAG; no verdict written"
     elif [ "$ALLOW_UNTRUSTED" -eq 1 ]; then
         note "WARN: --allow-untrusted run: refusing to write a verdict (signature_mode would not be trusted-anchor)"
+    elif [ "$(sha256sum "$NEW_APK" | awk '{print $1}')" != "$NEW_APK_SHA" ]; then
+        note "WARN: signed apk changed during the run; no verdict written"
     elif "$ROOT/scripts/release-verdict.sh" write --file "$RELEASE_VERDICT_FILE" \
             --tag "$RELEASE_VERDICT_TAG" --apk "$NEW_APK" \
             --checks-passed "$CHECKS_PASSED" --checks-total "$CHECKS_TOTAL" \

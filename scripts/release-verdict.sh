@@ -66,7 +66,10 @@ U
 }
 iso_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 iso_of_file() { date -u -r "$1" +%Y-%m-%dT%H:%M:%SZ; }
-is_iso() { [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; }
+is_iso() {
+  [[ "$1" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] &&
+    [ "$(date -u -d "$1" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" = "$1" ]
+}
 is_sha() { [[ "$1" =~ ^[0-9a-f]{64}$ ]]; }
 is_pos_int() { [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -gt 0 ]; }
 sums_of() { sha256sum "$1" | cut -d' ' -f1; }
@@ -135,6 +138,10 @@ if [ "$MODE" = write ]; then
   # Lexicographic comparison is exact for this fixed-width UTC format.
   [ "$now" \> "$APK_CREATED" ] \
     || die "recorded_at ($now) is not later than the apk's creation ($APK_CREATED)"
+  [ "$SMOKE_STARTED" \> "$APK_CREATED" ] || [ "$SMOKE_STARTED" = "$APK_CREATED" ] \
+    || die "smoke_started precedes apk_created"
+  [ "$SMOKE_STARTED" \< "$now" ] || [ "$SMOKE_STARTED" = "$now" ] \
+    || die "smoke_started is later than recorded_at"
   mkdir -p "$(dirname "$FILE")"
   tmp=$(mktemp "$FILE.XXXXXX")
   {
@@ -199,6 +206,13 @@ is_iso "$recorded" || die "recorded_at is not UTC ISO-8601"
 is_iso "${kv[smoke_started]}" || die "smoke_started is not UTC ISO-8601"
 [ "$recorded" \> "$created" ] \
   || die "verdict recorded_at ($recorded) is not later than the apk's creation ($created)"
+[ "${kv[smoke_started]}" \> "$created" ] || [ "${kv[smoke_started]}" = "$created" ] \
+  || die "smoke_started precedes apk_created"
+[ "${kv[smoke_started]}" \< "$recorded" ] || [ "${kv[smoke_started]}" = "$recorded" ] \
+  || die "smoke_started is later than recorded_at"
+now=$(iso_now)
+[ "$recorded" \< "$now" ] || [ "$recorded" = "$now" ] \
+  || die "recorded_at is in the future"
 if [ -n "$HARNESS" ]; then
   [ -f "$HARNESS" ] || die "no such harness: $HARNESS"
   got=$(sums_of "$HARNESS")

@@ -214,12 +214,13 @@ REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
 
 # prologue <VAR> <message> — the first line of a printed block: a concrete
 # assignment when the runner knows the value, else an abort-if-unset guard.
+shell_quote() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 prologue() {
   local var="$1" msg="$2" val="${!1:-}"
   # One trailing backslash (a line continuation). The previous form emitted two,
   # so a pasted block ran a stray "\" command after the guard.
   if [ -n "$val" ]; then
-    printf "%s='%s' && %s\n" "$var" "$val" '\'
+    printf '%s=%s && %s\n' "$var" "$(shell_quote "$val")" '\'
   else
     printf ': "${%s:?%s}" && %s\n' "$var" "$msg" '\'
   fi
@@ -243,7 +244,7 @@ GATE[1]="the commit to be tagged already carries PKG_VERSION=$VER, PKG_RELEASE s
 cmds_1() {
   cat <<EOF
 bash scripts/validate-release-tag.sh $TAG && \\
-GATE_REPO=$REPO bash scripts/release-pretag-check.sh --tag $TAG
+GATE_REPO=$(shell_quote "$REPO") bash scripts/release-pretag-check.sh --tag $TAG
 EOF
 }
 expect_1() {
@@ -270,7 +271,7 @@ cmds_2() {
 SHA="\$(git rev-parse HEAD)" && \\
 [ "\$SHA" = "\$(git rev-parse origin/main)" ] && \\
 bash scripts/release-pretag-check.sh --tag $TAG --commit "\$SHA" && \\
-git tag -a $TAG -m "GoShiSen-Enforce $TAG" && \\
+git tag -a $TAG "\$SHA" -m "GoShiSen-Enforce $TAG" && \\
 git push origin $TAG && \\
 git ls-remote origin refs/tags/$TAG
 EOF
@@ -294,13 +295,13 @@ OWNER[3]=maintainer; MUTATES[3]=yes
 GATE[3]="the sign job is approved in environment 'signing'; the CLI key resolves from the environment secret only"
 cmds_3() {
   cat <<EOF
-# the approval POST runs only after the watch succeeded AND ENV_ID is set:
-# a blind paste stops at the guard, after printing the pending-deployment list
-RUN_ID="\$(gh run list --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')" && \\
-gh run watch "\$RUN_ID" --exit-status && \\
-gh api repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments && \\
+# Select this tag's push run; approval must precede watching a blocked run.
+RUN_ID="\$(gh run list --workflow release.yml --branch $TAG --event push --limit 1 --json databaseId --jq '.[0].databaseId')" && \\
+[[ "\$RUN_ID" =~ ^[1-9][0-9]*\$ ]] && \\
+gh api $(shell_quote "repos/$REPO_SLUG/actions/runs")/\$RUN_ID/pending_deployments && \\
 : "\${ENV_ID:?set ENV_ID to the pending environment id printed above}" && \\
-gh api -X POST repos/$REPO_SLUG/actions/runs/\$RUN_ID/pending_deployments -F "environment_ids[]=\$ENV_ID" -F state=approved -F comment="release-run $TAG"
+gh api -X POST $(shell_quote "repos/$REPO_SLUG/actions/runs")/\$RUN_ID/pending_deployments -F "environment_ids[]=\$ENV_ID" -F state=approved -F comment="release-run $TAG" && \\
+gh run watch "\$RUN_ID" --exit-status
 EOF
 }
 expect_3() {
@@ -453,6 +454,7 @@ GATE[8]="step 6 green; the workflow fetches the asset by name from the draft, so
 cmds_8() {
   cat <<EOF
 $(prologue OUT "set OUT to the step-5 build output dir first")
+gh release view $TAG --json isDraft --jq .isDraft | grep -qx true && \\
 gh release upload $TAG "\$OUT/goshisen-$VER-r1.apk" && \\
 gh release view $TAG --json assets --jq '.assets[].name'
 EOF
@@ -520,6 +522,7 @@ cmds_10() {
 # never publish a body that lost the notes.
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
 bash scripts/check-release-notes-placeholders.sh docs/release/$TAG-notes.md && \\
+gh release view $TAG --json isDraft --jq .isDraft | grep -qx true && \\
 gh release upload $TAG "\$SIGNED_APK" --clobber && \\
 { cat docs/release/$TAG-notes.md && printf '\n' && bash scripts/release-notes-verification-key.sh; } > /tmp/$TAG-notes.md && \\
 gh release edit $TAG --notes-file /tmp/$TAG-notes.md
@@ -557,7 +560,7 @@ cmds_11() {
 # draft, then the asset list, then the irreversible flip. Every command is
 # chained with && so a failure never reaches the flip.
 $(prologue SIGNED_APK "set SIGNED_APK to the signed apk path from step 9 first")
-RECORDED_SHA="\$(scripts/release-verdict.sh check --file "$EVID/step10-verdict.txt" --tag $TAG --apk "\$SIGNED_APK" --harness scripts/openwrt-upgrade-e2e.sh --evidence-sums "$EVID/SHA256SUMS")" && \\
+RECORDED_SHA="\$(scripts/release-verdict.sh check --file $(shell_quote "$EVID/step10-verdict.txt") --tag $TAG --apk "\$SIGNED_APK" --harness scripts/openwrt-upgrade-e2e.sh --evidence-sums $(shell_quote "$EVID/SHA256SUMS"))" && \\
 DRAFT_JSON="\$(mktemp)" && ASSET_NAMES="\$(mktemp)" && \\
 gh release view $TAG --json isDraft,assets > "\$DRAFT_JSON" && \\
 printf '%s\n' \\
@@ -600,13 +603,13 @@ verdict=FAIL, another tag, a different apk sha256, checks_passed !=
 checks_total, any leaked probe, signature_mode != trusted-anchor,
 payload_crosscheck != done (a run whose payload-vs-apk cross-check could not
 run, e.g. no SDK apk tool, is not counted at all and must not pass the gate), a
-harness_sha256 or evidence_sums_sha256 that does not match the files, or a
-recorded_at that is not later than the apk's creation all exit non-zero first.
-The verdict file is $EVID/step10-verdict.txt (only the lab harness writes it;
+harness_sha256 or evidence_sums_sha256 that does not match the files, or an
+invalid timestamp or chronology (apk_created <= smoke_started <= recorded_at
+<= now, with recorded_at strictly later than apk_created) exits non-zero first.
+The verdict file is $EVID/step10-verdict.txt (the lab harness writes it;
 format in scripts/release-verdict.sh). The asset list is one name per line in a
-temp file, so a wrapped paste cannot silently shorten it. This is a guard
-against mistakes by the maintainer, not a security control: the file lives on
-the host and is writable there.
+temp file. This is a guard against mistakes, not independent attestation: a
+host writer can forge the record and a write-token holder can bypass the runner.
 The block also refuses to flip while docs/release/$TAG-notes.md still carries a
 fill placeholder (scripts/check-release-notes-placeholders.sh), so an unfilled
 body can never become the immutable published body.
@@ -625,7 +628,7 @@ scripts/verify-release-assets.sh --dir "\$ASSETS_DIR" \\
   --cli-key "\$ASSETS_DIR/public_key.pem" \\
   --apk-anchor keys/goshisen-apk.pub.pem --commit "\$PIN" \\
   --apk-sha256 "\$SIGNED_APK_SHA" && \\
-curl -fsSL https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG | jq -e '.draft == false and .prerelease == false and ([.assets[].name] | length) == 20'
+curl -fsSL $(shell_quote "https://api.github.com/repos/$REPO_SLUG/releases/tags/$TAG") | jq -e '.draft == false and .prerelease == false and ([.assets[].name] | length) == 20'
 EOF
 }
 expect_12() {

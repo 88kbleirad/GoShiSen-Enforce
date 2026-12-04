@@ -37,6 +37,7 @@ PROBE_PASS="${PP:-0}"
 ALLOW_UNTRUSTED="${AU:-0}"
 PAYLOAD_CROSSCHECK="${PC:-done}"
 NEW_APK="$FIXTURE_APK"
+NEW_APK_SHA="${ORIGINAL_APK_SHA:-$(sha256sum "$NEW_APK" | awk '{print $1}')}"
 STARTED="$FIXTURE_STARTED"
 # shellcheck disable=SC1090
 . "$BLOCK"
@@ -52,7 +53,7 @@ printf '%s  goshisen-9.9.9-r1.apk\n' "$APK_SHA" > "$TMP/ev/SHA256SUMS"
 
 writer() { # writer <env...> — runs the extracted block with the fixture paths
   env BLOCK="$TMP/writer.sh" HARNESS_ROOT="$ROOT" \
-      FIXTURE_APK="$TMP/apk/goshisen-9.9.9-r1.apk" FIXTURE_STARTED="2026-01-01T00:00:00Z" "$@" \
+      FIXTURE_APK="$TMP/apk/goshisen-9.9.9-r1.apk" FIXTURE_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" \
       bash "$DRIVE" >"$TMP/out" 2>&1
 }
 
@@ -82,6 +83,7 @@ refuse "--allow-untrusted run"      RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_S
 refuse "zero counted checks"        RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" CT=0
 refuse "a leaked probe"             RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" PP=1
 refuse "missing evidence SHA256SUMS" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/missing.txt"
+refuse "changed signed apk" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" ORIGINAL_APK_SHA="$(printf '%064d' 0)"
 
 # --- 2b. the cross-check did not run: a verdict is written, but the gate must
 # refuse it (payload_crosscheck=skipped is not `done`).
@@ -139,5 +141,47 @@ payload "$TMP/missing-apk-tool" "$payload_sha" skipped || fail "missing extracto
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/failing-apk-tool"
 chmod +x "$TMP/failing-apk-tool"
 payload "$TMP/failing-apk-tool" "$payload_sha" skipped || fail "failed extraction did not record skipped"
+
+# A timed-out/killed probe producer must not turn a partial trace into PASS.
+sed -n '/^# --- upgrade probe verdict (begin)/,/^# --- upgrade probe verdict (end)/p' "$HARNESS" > "$TMP/probes.sh"
+cat > "$TMP/probes-drive.sh" <<'PROBES'
+set -euo pipefail
+ck() { :; }
+note() { :; }
+fail() { echo "$*" >&2; exit 1; }
+count_probe_results() { awk -F'\t' -v r="$2" '$3==r{n++} END{print n+0}' "$WORK/$1.probes"; }
+source "$BLOCK"
+PROBES
+probe_case() {
+    local count="$1" result="$2" want="$3" rc=0
+    : > "$TMP/upgrade.probes"
+    for ((i=1; i<=count; i++)); do printf '%s\t0\t%s\n' "$i" "$result" >> "$TMP/upgrade.probes"; done
+    env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1 || rc=$?
+    [ "$rc" = "$want" ] || { cat "$TMP/probes.out" >&2; fail "probe case $count/$result returned $rc, want $want"; }
+}
+probe_case 60 BLOCKED 0
+probe_case 0 BLOCKED 1
+probe_case 59 BLOCKED 1
+probe_case 61 BLOCKED 1
+probe_case 60 UNKNOWN 1
+probe_case 60 PASS 1
+
+# Exercise the guest-download digest and running-inode guards without a VM.
+awk '/^ck; vm "sha256sum \/tmp\/new.apk"/ {print; getline; print}' "$HARNESS" > "$TMP/guest-hash.sh"
+cat > "$TMP/guest-drive.sh" <<'GUEST'
+set -euo pipefail
+ck() { :; }
+fail() { echo "$*" >&2; exit 1; }
+vm() { printf '%s  /tmp/new.apk\n' "$GUEST_SHA"; }
+source "$BLOCK"
+GUEST
+env NEW_APK_SHA="$APK_SHA" GUEST_SHA="$APK_SHA" BLOCK="$TMP/guest-hash.sh" bash "$TMP/guest-drive.sh" || fail "matching guest apk rejected"
+if env NEW_APK_SHA="$APK_SHA" GUEST_SHA="$(printf '%064d' 0)" BLOCK="$TMP/guest-hash.sh" bash "$TMP/guest-drive.sh" > "$TMP/guest.out" 2>&1; then fail "wrong guest apk accepted"; fi
+grep -F 'ck; [[ "$NEW_LINK"' "$HARNESS" > "$TMP/inode.sh"
+for link in /usr/sbin/goshisen '/usr/sbin/goshisen (deleted)'; do
+    rc=0
+    env NEW_LINK="$link" BLOCK="$TMP/inode.sh" bash -c 'ck() { :; }; fail() { exit 1; }; source "$BLOCK"' || rc=$?
+    case "$link" in *deleted*) [ "$rc" -ne 0 ] || fail "deleted executable inode accepted";; *) [ "$rc" -eq 0 ] || fail "current executable inode rejected";; esac
+done
 
 echo "HARNESS-VERDICT-WRITER-TEST-PASS"
