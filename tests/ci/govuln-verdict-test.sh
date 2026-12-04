@@ -21,6 +21,9 @@ check 0 0 '{"config":{"protocol_version":"v1.0.0"}}'
 check 0 0 '{"finding":{"osv":"GO-2026-1111"}}'
 check 0 3 '{"finding":{"osv":"GO-2026-1111"}}'
 for status in 0 3; do
+  for stream in '{}' '{"nonsense":true}' '{"config":{}}' '{"config":{"protocol_version":"future"}}' '{"progress":{"message":"running"}}'; do
+    check 1 "$status" "$stream"
+  done
   check 1 "$status" '{"finding":{"osv":"GO-2026-2222"}}'
   for stream in '' 'not json' '{"finding":' '[]' 'null' '1' '"text"' \
     '{"finding":null}' '{"finding":[]}' '{"finding":"GO-2026-1111"}' \
