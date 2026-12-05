@@ -20,7 +20,7 @@ import (
 // runNft runs nft with args and returns its combined output. It is a var so
 // tests can exercise the failure paths without a kernel.
 var runNft = func(args ...string) ([]byte, error) {
-	return exec.Command("nft", args...).CombinedOutput()
+	return exec.Command("nft", args...).CombinedOutput() // #nosec G204 -- fixed binary "nft"; every call site passes a literal verb list plus the constant table name, never operator input
 }
 
 // Table is the nftables table name the application owns.
