@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,6 +57,51 @@ func TestRegistryBounds(t *testing.T) {
 	if !strings.Contains(out, "goshisen_packet_verdict_latency_seconds_count 101") {
 		t.Errorf("missing histogram count:\n%s", out)
 	}
+	assertHistogramContract(t, out)
+}
+
+// assertHistogramContract enforces the Prometheus histogram contract that
+// histogram_quantile relies on: finite buckets are non-decreasing and never
+// exceed the +Inf bucket, and +Inf equals _count.
+func assertHistogramContract(t *testing.T, out string) {
+	t.Helper()
+	const name = "goshisen_packet_verdict_latency_seconds"
+	var prev, inf, count int64 = -1, -1, -1
+	for _, line := range strings.Split(out, "\n") {
+		switch {
+		case strings.HasPrefix(line, name+"_count "):
+			count = lastIntField(t, line)
+		case strings.HasPrefix(line, name+"_bucket"):
+			v := lastIntField(t, line)
+			if strings.Contains(line, `le="+Inf"`) {
+				inf = v
+				continue
+			}
+			if prev >= 0 && v < prev {
+				t.Errorf("histogram buckets not monotonic: %d after %d (%q)", v, prev, line)
+			}
+			prev = v
+		}
+	}
+	if inf < 0 || count < 0 {
+		t.Fatalf("histogram missing +Inf bucket or _count:\n%s", out)
+	}
+	if prev > inf {
+		t.Errorf("last finite bucket %d exceeds +Inf %d:\n%s", prev, inf, out)
+	}
+	if inf != count {
+		t.Errorf("+Inf bucket %d != _count %d:\n%s", inf, count, out)
+	}
+}
+
+func lastIntField(t *testing.T, line string) int64 {
+	t.Helper()
+	f := strings.Fields(line)
+	v, err := strconv.ParseInt(f[len(f)-1], 10, 64)
+	if err != nil {
+		t.Fatalf("bad metric line %q: %v", line, err)
+	}
+	return v
 }
 
 func TestRegistryNoSecretValues(t *testing.T) {
