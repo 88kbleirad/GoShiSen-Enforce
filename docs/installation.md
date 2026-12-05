@@ -41,6 +41,19 @@ if missing:
 - For `--interface` validation, the OS network interface list
   (no extra package).
 
+## Verify a complete downloaded release
+
+`scripts/verify-release-assets.sh` checks both CLI archives, `checksums.txt`,
+and `sbom.spdx.json`, including their signatures and provenance. It rejects
+missing required assets and multiple APKs rather than choosing one arbitrarily.
+A CLI-only directory is supported only when `--apk-sha256` is omitted; passing
+that option requires exactly one APK with the recorded digest.
+
+APK verification requires both a successful `apk verify` exit status and its
+trusted result. Every `--sha256 file=hash` passed to `scripts/apk-verify.sh` must
+name a selected APK; a misspelled path is an error, not an unchecked package.
+These checks do not replace independent verification of the trusted public key.
+
 ## Install from release binaries
 
 1. Download the archive for your architecture and the checksums file. Set `TAG`

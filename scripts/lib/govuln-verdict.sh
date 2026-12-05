@@ -69,6 +69,7 @@ govuln_parse_stream() {
   local stream="$1" out="$2"
   python3 - "$stream" >"$out" <<'PY'
 import json
+import re
 import sys
 
 path = sys.argv[1]
@@ -98,11 +99,35 @@ while True:
         parsed = False
         err = "JSON decode error at byte %d: %s" % (idx, exc.msg)
         break
+    if not isinstance(obj, dict):
+        parsed = False
+        err = "govulncheck message is not a JSON object"
+        break
+    # x/vuln v1.9.0 Message has exactly one populated object field.
+    # Config's only required field is protocol_version; do not require
+    # an invented terminal message or optional scanner metadata.
+    kinds = {"config", "progress", "SBOM", "osv", "finding"}
+    if len(obj) != 1 or not set(obj).issubset(kinds):
+        parsed = False
+        err = "unknown or ambiguous govulncheck message"
+        break
+    kind, value = next(iter(obj.items()))
+    if kind != "finding" and not isinstance(value, dict):
+        parsed = False
+        err = "govulncheck message payload is not an object"
+        break
+    if kind == "config" and value.get("protocol_version") != "v1.0.0":
+        parsed = False
+        err = "unsupported or missing govulncheck protocol_version"
+        break
+    if kind == "config":
+        print("config yes")
     objects += 1
-    if isinstance(obj, dict) and isinstance(obj.get("finding"), dict):
-        osv = obj["finding"].get("osv")
-        if osv:
-            findings.add(str(osv))
+    if "finding" in obj:
+        finding = obj["finding"]
+        osv = finding.get("osv") if isinstance(finding, dict) else None
+        if isinstance(osv, str) and re.fullmatch(r"GO-[0-9]{4}-[0-9]+", osv):
+            findings.add(osv)
         else:
             no_osv += 1
 print("parsed %s" % ("yes" if parsed else "no"))
@@ -157,6 +182,10 @@ govuln_verdict() {
   if [ "${#findings[@]}" -eq 0 ]; then
     if [ "$rc" -eq 3 ]; then
       govuln_fail "govulncheck exited 3 for $subject but no finding IDs could be parsed — treating as a parse failure (never as a clean result)"
+      return 1
+    fi
+    if ! grep -qx 'config yes' "$parse"; then
+      govuln_fail "govulncheck produced no valid protocol config for $subject"
       return 1
     fi
     govuln_ok "govulncheck binary-mode found no reachable vulnerabilities in $subject"

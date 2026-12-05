@@ -164,6 +164,7 @@ jobs:
       - name: govulncheck gate fixtures must fail closed
         run: |
           export PATH="$(go env GOPATH)/bin:$PATH"
+          bash tests/ci/govuln-verdict-test.sh
           bash tests/ci/check-apk-payload-govuln-test.sh
 
   cli-archive-govuln-gate:
@@ -276,6 +277,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Release workflow must keep the CLI key scoped to the sign job
         run: bash tests/ci/release-workflow-guard-test.sh
+      - name: Published releases must remain untouched by release writers
+        run: bash tests/ci/release-workflow-writes-test.sh
 
   apk-build-manifest-gate:
     # The apk build manifest (scripts/build-apk-release.sh) must describe a

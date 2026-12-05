@@ -40,7 +40,7 @@ while [ $# -gt 0 ]; do
     --key) KEY="$2"; shift 2 ;;
     --sha256)
       pair="$2"; f="${pair%%=*}"; h="${pair#*=}"
-      [ -n "$f" ] && [ -n "$h" ] || usage
+      [[ "$pair" == *=* && -n "$f" && "$h" =~ ^[0-9a-f]{64}$ ]] || usage
       EXPECT_SHA256["$f"]="$h"
       shift 2 ;;
     -*) usage ;;
@@ -49,6 +49,14 @@ while [ $# -gt 0 ]; do
 done
 
 [ "${#APKS[@]}" -gt 0 ] || usage
+# Reject misspelled paths rather than silently dropping an explicit byte pin.
+for f in "${!EXPECT_SHA256[@]}"; do
+  matched=0
+  for a in "${APKS[@]}"; do
+    if [ "$f" = "$a" ]; then matched=1; break; fi
+  done
+  [ "$matched" = 1 ] || { echo "ERROR: --sha256 names an unselected apk: $f" >&2; exit 1; }
+done
 
 tmpdir=""
 if [ -n "$KEYS_DIR" ]; then
@@ -66,11 +74,15 @@ fi
 rc=0
 for a in "${APKS[@]}"; do
   [ -f "$a" ] || { echo "ERROR: apk $a not found" >&2; exit 2; }
-  out="$("$APK" verify --keys-dir "$kd" "$a" 2>&1 || true)"
-  if echo "$out" | grep -q "UNTRUSTED"; then
+  tool_rc=0
+  out="$("$APK" verify --keys-dir "$kd" "$a" 2>&1)" || tool_rc=$?
+  if [ "$tool_rc" -ne 0 ]; then
+    echo "VERIFY-FAIL: $a: apk verify exited $tool_rc: $out" >&2
+    rc=4
+  elif grep -q "UNTRUSTED" <<<"$out"; then
     echo "VERIFY-FAIL: $a: $out" >&2
     rc=4
-  elif echo "$out" | grep -q ": OK"; then
+  elif grep -q ": OK" <<<"$out"; then
     if [ -n "${EXPECT_SHA256["$a"]:-}" ]; then
       got=$(sha256sum "$a" | awk '{print $1}')
       if [ "$got" != "${EXPECT_SHA256["$a"]}" ]; then

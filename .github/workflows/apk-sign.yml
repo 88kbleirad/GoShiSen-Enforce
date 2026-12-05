@@ -1,4 +1,5 @@
 name: apk-sign
+run-name: apk-sign ${{ inputs.mode }} ${{ inputs.release_tag }} ${{ inputs.commit_sha }} ${{ inputs.expected_sha256 }}
 
 # APK signing gate.
 #

@@ -41,6 +41,20 @@ lỗi lớn) nếu thiếu:
 - Để xác thực `--interface`, danh sách giao diện mạng của hệ điều hành
   (không cần gói bổ sung).
 
+## Xác minh bộ tệp phát hành đã tải đầy đủ
+
+`scripts/verify-release-assets.sh` kiểm tra cả hai kho lưu trữ CLI,
+`checksums.txt` và `sbom.spdx.json`, gồm chữ ký và nguồn gốc của chúng.
+Script từ chối khi thiếu tệp bắt buộc hoặc có nhiều APK thay vì chọn tùy ý.
+Thư mục chỉ có CLI được hỗ trợ khi không truyền `--apk-sha256`; nếu truyền
+tùy chọn này thì phải có đúng một APK khớp với digest đã ghi nhận.
+
+Xác minh APK yêu cầu cả mã thoát thành công của `apk verify` lẫn kết quả
+đáng tin cậy. Mỗi `--sha256 file=hash` truyền cho `scripts/apk-verify.sh`
+phải trỏ đến một APK được chọn; đường dẫn viết sai là lỗi, không phải một
+gói được bỏ qua kiểm tra. Các kiểm tra này không thay thế việc xác minh
+độc lập khóa công khai đáng tin cậy.
+
 ## Cài đặt từ nhị phân phát hành
 
 1. Tải kho lưu trữ cho kiến trúc của bạn và tệp checksums. Đặt `TAG` là bản
