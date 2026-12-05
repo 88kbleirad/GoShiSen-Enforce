@@ -60,6 +60,9 @@ type Server struct {
 	ready                func() bool
 	srv                  *http.Server
 	actualAddr           atomic.Value // string
+	// loopbackBound is set once in Serve. The Host guard applies only to a
+	// loopback listener, which is the DNS-rebinding surface.
+	loopbackBound atomic.Bool
 }
 
 // Options configures the server.
@@ -137,7 +140,7 @@ func New(o Options) (*Server, error) {
 
 	s.srv = &http.Server{
 		Addr:              net.JoinHostPort(o.Host, strconv.Itoa(o.Port)),
-		Handler:           mux,
+		Handler:           s.hostGuard(mux),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       10 * time.Second,
 		WriteTimeout:      10 * time.Second,
@@ -154,6 +157,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		return fmt.Errorf("api: listen: %w", err)
 	}
 	s.actualAddr.Store(ln.Addr().String())
+	s.loopbackBound.Store(config.IsLoopbackAPIHost(hostOf(s.srv.Addr)))
 	s.warnIfExposed()
 	errCh := make(chan error, 1)
 	go func() {
@@ -200,6 +204,34 @@ func (s *Server) warnIfExposed() {
 	}
 	s.log.Warn("api listener bound to a non-loopback address: the API is reachable from the network; the GET endpoints are unauthenticated unless require_token_for_reads / metrics_token_required is set; failed bearer-token attempts are not rate limited, so use a long random token",
 		"api_host", host)
+}
+
+// hostOf returns the host part of a host:port address, or the address
+// unchanged when it carries no port.
+func hostOf(addr string) string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return host
+}
+
+// hostGuard rejects requests whose Host header is not a loopback name when
+// the listener is bound to loopback. A page on an attacker origin can
+// DNS-rebind to 127.0.0.1 and become same-origin with the API, reading the
+// unauthenticated GET endpoints; requiring a loopback Host breaks that.
+// Direct loopback clients (by IP or "localhost") are unaffected. A
+// non-loopback listener is left alone: the operator opted into network
+// exposure (warnIfExposed).
+func (s *Server) hostGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if host := hostOf(r.Host); s.loopbackBound.Load() && host != "" && !config.IsLoopbackAPIHost(host) {
+			writeError(w, http.StatusForbidden, "forbidden_host",
+				"requests must address the listener by a loopback name")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // ---------------------------------------------------------------------------

@@ -748,3 +748,30 @@ func TestStoreErrorDoesNotLeakPaths(t *testing.T) {
 		t.Error("real error was not logged")
 	}
 }
+
+// TestAPIHostGuardRejectsForeignHost pins the DNS-rebinding defense: with a
+// loopback listener, a request whose Host is not a loopback name is refused
+// even though the connection reached 127.0.0.1.
+func TestAPIHostGuardRejectsForeignHost(t *testing.T) {
+	f := newFixture(t)
+	f.serve()
+
+	req, err := http.NewRequest("GET", "http://"+f.addr()+"/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "attacker.example"
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("foreign Host code = %d, want 403", resp.StatusCode)
+	}
+
+	// A loopback Host is unaffected.
+	if code, _, _ := f.request("GET", "/healthz", "", false); code != http.StatusOK {
+		t.Errorf("loopback Host code = %d, want 200", code)
+	}
+}
