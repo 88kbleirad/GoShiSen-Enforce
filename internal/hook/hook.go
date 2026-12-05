@@ -8,6 +8,7 @@
 package hook
 
 import (
+	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -15,6 +16,12 @@ import (
 
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/config"
 )
+
+// runNft runs nft with args and returns its combined output. It is a var so
+// tests can exercise the failure paths without a kernel.
+var runNft = func(args ...string) ([]byte, error) {
+	return exec.Command("nft", args...).CombinedOutput()
+}
 
 // Table is the nftables table name the application owns.
 const Table = "goshisen"
@@ -164,7 +171,21 @@ func Cleanup() error {
 	if _, err := exec.LookPath("nft"); err != nil {
 		return fmt.Errorf("hook: nft binary not found in PATH: %w", err)
 	}
-	_ = exec.Command("nft", "delete", "table", "inet", Table).Run()
+	// A missing table means there is nothing to remove, so cleanup stays
+	// idempotent. Check first: `nft delete` on an absent table exits
+	// non-zero, which must not be reported as a real failure (the operator
+	// uses this to confirm the hook is gone). Any other listing error is
+	// surfaced.
+	if _, err := runNft("list", "table", "inet", Table); err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return nil
+		}
+		return fmt.Errorf("hook: cleanup: %w", err)
+	}
+	if out, err := runNft("delete", "table", "inet", Table); err != nil {
+		return fmt.Errorf("hook: delete table inet %s: %w: %s", Table, err, strings.TrimSpace(string(out)))
+	}
 	return nil
 }
 

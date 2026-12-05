@@ -8,6 +8,43 @@ import (
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/config"
 )
 
+// TestCleanupReportsDeleteFailure pins that Cleanup distinguishes an absent
+// table (an idempotent no-op) from a real delete failure, which the
+// documented `hook cleanup` recovery would otherwise report as success.
+func TestCleanupReportsDeleteFailure(t *testing.T) {
+	if _, err := exec.LookPath("nft"); err != nil {
+		t.Skip("nft not in PATH")
+	}
+	// A real *exec.ExitError (its Error() is safe to call).
+	exitErr := exec.Command("false").Run()
+
+	orig := runNft
+	t.Cleanup(func() { runNft = orig })
+
+	// Table absent: `list` exits non-zero → nothing to remove.
+	runNft = func(...string) ([]byte, error) {
+		return []byte("Error: No such file or directory"), exitErr
+	}
+	if err := Cleanup(); err != nil {
+		t.Errorf("Cleanup with an absent table = %v, want nil", err)
+	}
+
+	// Table present, delete fails: the failure must surface with nft's output.
+	runNft = func(args ...string) ([]byte, error) {
+		if args[0] == "list" {
+			return []byte("table inet goshisen { }"), nil
+		}
+		return []byte("Operation not permitted"), exitErr
+	}
+	err := Cleanup()
+	if err == nil {
+		t.Fatal("Cleanup swallowed a delete failure")
+	}
+	if !strings.Contains(err.Error(), "Operation not permitted") {
+		t.Errorf("error %q does not carry the nft output", err)
+	}
+}
+
 // nftSyntaxCheck validates a generated nftables program's grammar with
 // `nft -c` inside an unprivileged user namespace. It skips when
 // user namespaces or nft are unavailable; the privileged integration
