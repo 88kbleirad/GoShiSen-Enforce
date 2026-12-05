@@ -234,8 +234,8 @@ type Options struct {
 // caller can bypass them; the daemon's config additionally bounds maxlen to
 // 1..65535 (internal/config/config.go).
 func normalizeOptions(opts Options) (uint16, uint32, error) {
-	if opts.Queue < 0 || opts.Queue > 65535 {
-		return 0, 0, fmt.Errorf("queue %d out of range", opts.Queue)
+	if opts.Queue < 0 || opts.Queue > 65534 {
+		return 0, 0, fmt.Errorf("queue %d out of range (0..65534; the IPv6 queue is queue+1)", opts.Queue)
 	}
 	if int64(opts.Maxlen) > math.MaxUint32 {
 		return 0, 0, fmt.Errorf("maxlen %d exceeds the kernel limit %d", opts.Maxlen, math.MaxUint32)
@@ -535,8 +535,9 @@ func parseNFQueueAttrs(b []byte) nfqueueAttrs {
 }
 
 // evaluate parses the payload and decides. It recovers from any panic and
-// returns DROP so a verdict is always produced.
-func (b *Backend) evaluate(payload []byte) (uint32, int) {
+// returns the packet's own id with DROP so a verdict is always produced for
+// the packet that triggered the panic (never id 0).
+func (b *Backend) evaluate(payload []byte) (pktID uint32, verdict int) {
 	a := parseNFQueueAttrs(payload)
 	if a.payload == nil {
 		b.Stats.ParseErrors.Add(1)
@@ -550,6 +551,7 @@ func (b *Backend) evaluate(payload []byte) (uint32, int) {
 		if r := recover(); r != nil {
 			b.Stats.Panics.Add(1)
 			b.noteError("panic")
+			pktID, verdict = a.pktID, nfDrop
 		}
 	}()
 	res := Parse(a.payload)
@@ -570,11 +572,9 @@ func (b *Backend) evaluate(payload []byte) (uint32, int) {
 }
 
 // applyCTInfo maps the kernel's conntrack attributes onto the engine
-// packet's state/direction fields. When conntrack attrs are absent, the
-// packet is INVALID (untracked) unless it is a NEW original-direction
-// packet, which we leave stateless so stateless rules can still accept it.
-// applyCTInfo maps the kernel's conntrack attributes onto the engine
-// packet's state/direction fields.
+// packet's state/direction fields. Without NFQA_CT_INFO the packet is
+// INVALID (untracked) with TCPState -1; addresses and ports still reach
+// the policy engine.
 //
 // ctInfo is enum ip_conntrack_info (nf_conntrack_common.h): the values
 // are additive — 0..2 are original direction (ESTABLISHED, RELATED,
