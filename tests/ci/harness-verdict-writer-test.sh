@@ -37,6 +37,7 @@ PROBE_PASS="${PP:-0}"
 ALLOW_UNTRUSTED="${AU:-0}"
 PAYLOAD_CROSSCHECK="${PC:-done}"
 NEW_APK="$FIXTURE_APK"
+NEW_APK_SHA="${ORIGINAL_APK_SHA:-$(sha256sum "$NEW_APK" | awk '{print $1}')}"
 STARTED="$FIXTURE_STARTED"
 # shellcheck disable=SC1090
 . "$BLOCK"
@@ -52,7 +53,7 @@ printf '%s  goshisen-9.9.9-r1.apk\n' "$APK_SHA" > "$TMP/ev/SHA256SUMS"
 
 writer() { # writer <env...> — runs the extracted block with the fixture paths
   env BLOCK="$TMP/writer.sh" HARNESS_ROOT="$ROOT" \
-      FIXTURE_APK="$TMP/apk/goshisen-9.9.9-r1.apk" FIXTURE_STARTED="2026-01-01T00:00:00Z" "$@" \
+      FIXTURE_APK="$TMP/apk/goshisen-9.9.9-r1.apk" FIXTURE_STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$@" \
       bash "$DRIVE" >"$TMP/out" 2>&1
 }
 
@@ -82,6 +83,7 @@ refuse "--allow-untrusted run"      RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_S
 refuse "zero counted checks"        RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" CT=0
 refuse "a leaked probe"             RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" PP=1
 refuse "missing evidence SHA256SUMS" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/missing.txt"
+refuse "changed signed apk" RELEASE_VERDICT_TAG=v9.9.9 RELEASE_VERDICT_SUMS="$TMP/ev/SHA256SUMS" ORIGINAL_APK_SHA="$(printf '%064d' 0)"
 
 # --- 2b. the cross-check did not run: a verdict is written, but the gate must
 # refuse it (payload_crosscheck=skipped is not `done`).
@@ -139,5 +141,174 @@ payload "$TMP/missing-apk-tool" "$payload_sha" skipped || fail "missing extracto
 printf '#!/usr/bin/env bash\nexit 1\n' > "$TMP/failing-apk-tool"
 chmod +x "$TMP/failing-apk-tool"
 payload "$TMP/failing-apk-tool" "$payload_sha" skipped || fail "failed extraction did not record skipped"
+
+# A timed-out/killed probe producer must not turn a partial trace into PASS.
+sed -n '/^# --- upgrade probe verdict (begin)/,/^# --- upgrade probe verdict (end)/p' "$HARNESS" > "$TMP/probes.sh"
+cat > "$TMP/probes-drive.sh" <<'PROBES'
+set -euo pipefail
+ck() { :; }
+note() { :; }
+fail() { echo "$*" >&2; exit 1; }
+count_probe_results() { awk -F'\t' -v r="$2" '$3==r{n++} END{print n+0}' "$WORK/$1.probes"; }
+source "$BLOCK"
+PROBES
+probe_case() {
+    local count="$1" result="$2" want="$3" rc=0
+    : > "$TMP/upgrade.probes"
+    for ((i=1; i<=count; i++)); do printf '%s\t0\t%s\n' "$i" "$result" >> "$TMP/upgrade.probes"; done
+    env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1 || rc=$?
+    [ "$rc" = "$want" ] || { cat "$TMP/probes.out" >&2; fail "probe case $count/$result returned $rc, want $want"; }
+}
+probe_case 60 BLOCKED 0
+probe_case 0 BLOCKED 1
+probe_case 59 BLOCKED 1
+probe_case 61 BLOCKED 1
+probe_case 60 UNKNOWN 1
+probe_case 60 PASS 1
+for sequence in duplicate reversed; do
+    awk -v mode="$sequence" 'BEGIN {for (i=1;i<=60;i++) printf "%d\t0\tBLOCKED\n", mode=="duplicate" ? 1 : 61-i}' > "$TMP/upgrade.probes"
+    if env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1; then fail "$sequence probe sequence accepted"; fi
+done
+
+# Exercise the guest-download digest and running-inode guards without a VM.
+awk '/^ck; vm "sha256sum \/tmp\/new.apk"/ {print; getline; print}' "$HARNESS" > "$TMP/guest-hash.sh"
+cat > "$TMP/guest-drive.sh" <<'GUEST'
+set -euo pipefail
+ck() { :; }
+fail() { echo "$*" >&2; exit 1; }
+vm() { printf '%s  /tmp/new.apk\n' "$GUEST_SHA"; }
+source "$BLOCK"
+GUEST
+env NEW_APK_SHA="$APK_SHA" GUEST_SHA="$APK_SHA" BLOCK="$TMP/guest-hash.sh" bash "$TMP/guest-drive.sh" || fail "matching guest apk rejected"
+if env NEW_APK_SHA="$APK_SHA" GUEST_SHA="$(printf '%064d' 0)" BLOCK="$TMP/guest-hash.sh" bash "$TMP/guest-drive.sh" > "$TMP/guest.out" 2>&1; then fail "wrong guest apk accepted"; fi
+grep -F 'ck; [[ "$NEW_LINK"' "$HARNESS" > "$TMP/inode.sh"
+for link in /usr/sbin/goshisen '/usr/sbin/goshisen (deleted)'; do
+    rc=0
+    env NEW_LINK="$link" BLOCK="$TMP/inode.sh" bash -c 'ck() { :; }; fail() { exit 1; }; source "$BLOCK"' || rc=$?
+    case "$link" in *deleted*) [ "$rc" -ne 0 ] || fail "deleted executable inode accepted";; *) [ "$rc" -eq 0 ] || fail "current executable inode rejected";; esac
+done
+
+# Startup cleanup is installed before any server or guest operation.
+awk '/^stop_pid\(\)/ {on=1} on {print} /^# VM must fetch/ {exit}' "$HARNESS" > "$TMP/startup.sh"
+cat > "$TMP/startup-drive.sh" <<'STARTUP'
+set -euo pipefail
+ck() { :; }; fail() { exit 19; }
+nohup() { exec /bin/sleep 60; }
+sleep() { :; }
+source "$BLOCK"
+cat "$WORK/serve.pid" > "$CHILD"
+exit 19
+STARTUP
+mkdir -p "$TMP/startup-work/www"
+rc=0
+env WORK="$TMP/startup-work" SERVE_PORT=12345 BLOCK="$TMP/startup.sh" CHILD="$TMP/child" bash "$TMP/startup-drive.sh" || rc=$?
+[ "$rc" = 19 ] || fail "cleanup swallowed startup failure"
+[ ! -d "$TMP/startup-work" ] || fail "startup work directory leaked"
+if kill -0 "$(cat "$TMP/child")" 2>/dev/null; then fail "startup child leaked"; fi
+
+
+# Execute running-daemon identity assertions against controlled VM replies.
+awk '/^NEW_PID=\$\(daemon_pid\)/ {on=1} on {print} /^# The new apk.s payload/ {exit}' "$HARNESS" > "$TMP/identity.sh"
+cat > "$TMP/identity-drive.sh" <<'IDENTITY'
+set -euo pipefail
+ck() { :; }; note() { :; }; fail() { exit 1; }
+daemon_pid() { printf '%s' "$PID"; }
+exe_sha() { printf '%s' "$EXE"; }
+exe_link() { printf '%s' "$LINK"; }
+vm() { case "$1" in sha256sum*) printf '%s  /usr/sbin/goshisen\n' "$DISK";; *) printf '%s\n' "$VERSION";; esac; }
+source "$BLOCK"
+IDENTITY
+good=$(printf '%064d' 1); old=$(printf '%064d' 2)
+for defect in valid no-pid old-pid no-exe both-empty deleted disk old-exe version; do
+    pid=2; exe="$good"; disk="$good"; link=/usr/sbin/goshisen; version=9.9.9
+    case "$defect" in no-pid) pid=;; old-pid) pid=1;; no-exe) exe=;; both-empty) exe=; disk=;; deleted) link='goshisen (deleted)';; disk) disk="$old";; old-exe) exe="$old"; disk="$old";; version) version=wrong;; esac
+    rc=0
+    env PID="$pid" EXE="$exe" DISK="$disk" LINK="$link" VERSION="$version" OLD_PID=1 OLD_EXE="$old" NEW_VERSION_BARE=9.9.9 BLOCK="$TMP/identity.sh" bash "$TMP/identity-drive.sh" || rc=$?
+    if [ "$defect" = valid ]; then [ "$rc" = 0 ] || fail "valid daemon identity refused"; else [ "$rc" != 0 ] || fail "bad daemon identity accepted: $defect"; fi
+done
+
+
+# Each VM assertion executes with controlled replies. These are guard tests,
+# not evidence that a real guest enforced packets or emitted these replies.
+guard_case() {
+    local label="$1" good_env="$2" bad_env="$3" expected_good="${4:-0}"
+    awk -v label="$label" '
+      /^[[:space:]]*ck;/ {statement=$0; while ($0 ~ /\\$/ && getline) statement=statement "\n" $0; if (index(statement,label)) {print statement; exit}}
+    ' "$HARNESS" > "$TMP/assertion.sh"
+    printf ':\n' >> "$TMP/assertion.sh"
+    for outcome in good bad; do
+        override="$good_env"; [ "$outcome" = good ] || override="$bad_env"
+        rc=0
+        env BLOCK="$TMP/assertion.sh" OLD_VER=9.8.7 NEW_VER=9.9.9-r1 NEW_VERSION_BARE=9.9.9 OLD_PID=1 NEW_PID=2 OLD_EXE=old NEW_EXE=new NEW_DISK=new NEW_LINK=/usr/sbin/goshisen p100=1 p101=1 MARKER=proof i=1 SRV_IP=127.0.0.1 SRV_PORT=1 file="$TMP/apk/goshisen-9.9.9-r1.apk" pid=1 "$override" bash "$TMP/assertion-drive.sh" > "$TMP/assertion.out" 2>&1 || rc=$?
+        if [ "$outcome" = good ]; then [ "$rc" = "$expected_good" ] || { cat "$TMP/assertion.out" >&2; fail "valid $label rejected"; };
+        else [ "$rc" != 0 ] || fail "invalid $label accepted"; fi
+    done
+}
+cat > "$TMP/assertion-drive.sh" <<'ASSERTION'
+export SERVE_PORT=1
+set -euo pipefail
+ck() { :; }; note() { :; }; fail() { exit 1; }
+vm() { printf '%s\n' "${REPLY:-}"; }
+probe_deny() { printf '%s\n' "${PROBE:-}"; }
+source "$BLOCK"
+ASSERTION
+guard_case 'cannot parse version from old apk' OLD_VER=9.8.7 OLD_VER=
+guard_case 'cannot parse version from new apk' NEW_VER=9.9.9 NEW_VER=
+guard_case 'policy file missing' "file=$TMP/apk/goshisen-9.9.9-r1.apk" "file=$TMP/nonexistent"
+guard_case 'no goshisen daemon process' pid=1 pid=
+guard_case 'anchor install failed' REPLY=goshisen-apk.pub.pem REPLY=wrong
+guard_case 'old apk signature verify failed' REPLY=OK REPLY=UNTRUSTED
+guard_case 'old apk install failed' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'installed version is not' REPLY=9.8.7 REPLY=wrong
+guard_case 'daemon start command failed' REPLY=STARTED REPLY=wrong
+guard_case 'queue 100 not bound after start' p100=1 p100=0
+guard_case 'queue 101 not bound after start' p101=1 p101=0
+guard_case 'no running daemon after start' OLD_PID=1 OLD_PID=
+guard_case 'marker server not reachable' REPLY=proof REPLY=wrong
+guard_case 'baseline deny probe' PROBE=BLOCKED PROBE=PASS
+guard_case 'baseline allow probe' PROBE=PASS PROBE=BLOCKED
+guard_case 'apk add --no-network --allow-untrusted /tmp/new.apk' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'apk add --no-network /tmp/new.apk' REPLY=APKRC=0 REPLY=APKRC=1
+guard_case 'post-upgrade errored' UP_OUT=normal 'UP_OUT=already exists'
+guard_case 'VM cannot fetch files' 'REPLY=123 /tmp/new.apk' REPLY=wrong
+guard_case 'new apk install output missing' UP_OUT=goshisen-9.9.9-r1 UP_OUT=wrong
+guard_case 'post-upgrade script did not run' UP_OUT=post-upgrade UP_OUT=wrong
+guard_case 'queue 100 not bound after upgrade' p100=1 p100=0
+guard_case 'queue 101 not bound after upgrade' p101=1 p101=0
+guard_case 'post-upgrade allow probe' PROBE=PASS PROBE=BLOCKED
+guard_case 'post-upgrade deny probe' PROBE=BLOCKED PROBE=PASS
+
+
+# A single leaked request among otherwise blocked rows must still fail.
+awk 'BEGIN {for(i=1;i<=60;i++) printf "%d\t0\t%s\n", i, i==30 ? "PASS" : "BLOCKED"}' > "$TMP/upgrade.probes"
+if env WORK="$TMP" UPGRADE_PROBES=60 BLOCK="$TMP/probes.sh" bash "$TMP/probes-drive.sh" > "$TMP/probes.out" 2>&1; then fail "one leaked probe accepted"; fi
+
+# Real loopback bind collisions: a foreign listener must survive and neither
+# startup path may claim success. No guest, sudo, or network access is needed.
+python3 - "$HARNESS" "$TMP" <<'SERVERS'
+import os, pathlib, socket, subprocess, sys
+source = pathlib.Path(sys.argv[1]).read_text()
+base = pathlib.Path(sys.argv[2])
+cleanup = source[source.index('stop_pid() {'):source.index('# VM must fetch')]
+marker = source[source.index('start_server() {'):source.index('# 3. Baseline:')]
+for kind in ('file', 'marker'):
+    work = base / ('collision-' + kind)
+    (work / 'www').mkdir(parents=True)
+    with socket.socket() as foreign:
+        foreign.bind(('127.0.0.1', 0))
+        foreign.listen()
+        port = foreign.getsockname()[1]
+        prelude = 'set -euo pipefail\nck() { :; }; fail() { exit 19; }; vm() { echo proof; };\n'
+        if kind == 'file':
+            block = cleanup
+        else:
+            block = cleanup[:cleanup.index('nohup python3')] + marker + '\nstart_server\n'
+        result = subprocess.run(['bash', '-c', prelude + block], env={**os.environ, 'WORK':str(work), 'SERVE_PORT':str(port), 'SRV_PORT':str(port), 'SRV_HOST':'127.0.0.1', 'SRV_IP':'127.0.0.1', 'MARKER':'proof'}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+        assert result.returncode == 19, (kind, result.returncode, result.stderr)
+        with socket.create_connection(('127.0.0.1', port), timeout=1):
+            peer, _ = foreign.accept()
+            peer.close()
+        assert not work.exists(), (kind, 'cleanup did not run')
+SERVERS
 
 echo "HARNESS-VERDICT-WRITER-TEST-PASS"

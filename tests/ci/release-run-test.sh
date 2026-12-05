@@ -253,9 +253,6 @@ flip_line="$(grep -n "gh release edit $TAG --draft=false" <<<"$flip_block" | cut
 [ "$(grep -cE '^[A-Za-z0-9._-]+ \\$' <<<"$flip_block")" -ge 19 ] \
   || fail "step 11's asset names are not one per line"
 
-# D-5: step 9 watches the run the dispatch created, not the newest run.
-grep -q -- '--created ">=$SINCE"' <<<"$(run_block 9)" || fail "step 9 does not filter the run by createdAt (D-5)"
-grep -q 'gh run watch "\$RUN_ID"' <<<"$(run_block 9)" || fail "step 9 does not watch the captured run id (D-5)"
 
 # D-6/D-7: step 12 chains verify into the API gate; step 4 refuses an empty commit.
 grep -q "git diff --quiet -- openwrt/Makefile" <<<"$(run_block 4)" || fail "step 4 does not refuse an unedited Makefile (D-7)"
@@ -419,6 +416,47 @@ sed 's/^payload_crosscheck=done/payload_crosscheck=skipped/' \
 fail_case "a skipped payload cross-check" "$TMP/draft-good.json" "$TMP/verdict-skippedx.txt"
 grep -v '^payload_crosscheck=' "$TMP/verdict-good.txt" > "$TMP/verdict-noxcheck.txt"
 fail_case "a missing payload_crosscheck" "$TMP/draft-good.json" "$TMP/verdict-noxcheck.txt"
+# Each malformed record must fail before the release write, even where another
+# required-field check would otherwise hide a missing validation layer.
+for pair in \
+  'tag=v8.8.8' \
+  'smoke_started=2026-12-02T06:00:00Z' \
+  'smoke_started=9999-12-31T00:00:00Z' \
+  'smoke_started=2026-12-02T99:00:00Z' \
+  'recorded_at=9999-12-31T00:00:00Z' \
+  'apk_created=2026-02-30T00:00:00Z' \
+  'apk_created=2026-12-02' \
+  'checks_total=0' 'checks_passed=0' 'probes_total=0' \
+  'checks_total=-1' 'checks_passed=-1' 'probes_total=-1' \
+  'evidence_sums_sha256=0000000000000000000000000000000000000000000000000000000000000000'; do
+  field=${pair%%=*}
+  awk -v key="$field" -v replacement="$pair" 'index($0,key "=")==1 {$0=replacement} {print}' "$TMP/verdict-good.txt" > "$TMP/verdict-invalid.txt"
+  fail_case "$pair" "$TMP/draft-good.json" "$TMP/verdict-invalid.txt"
+done
+for field in verdict tag apk apk_sha256 apk_created checks_passed checks_total probes_leaked probes_total payload_crosscheck harness_sha256 evidence_sums_sha256 signature_mode smoke_started recorded_at; do
+  grep -v "^$field=" "$TMP/verdict-good.txt" > "$TMP/verdict-absent.txt"
+  fail_case "missing $field" "$TMP/draft-good.json" "$TMP/verdict-absent.txt"
+done
+{ cat "$TMP/verdict-good.txt"; echo verdict=PASS; } > "$TMP/verdict-duplicate.txt"
+fail_case "duplicate field" "$TMP/draft-good.json" "$TMP/verdict-duplicate.txt"
+{ cat "$TMP/verdict-good.txt"; echo malformed; } > "$TMP/verdict-malformed.txt"
+fail_case "malformed record" "$TMP/draft-good.json" "$TMP/verdict-malformed.txt"
+# The standalone checker also validates digests without optional local files.
+for field in apk_sha256 harness_sha256 evidence_sums_sha256; do
+  awk -v key="$field" 'index($0,key "=")==1 {$0=key "=invalid"} {print}' "$TMP/verdict-good.txt" > "$TMP/verdict-invalid.txt"
+  if bash "$ROOT/scripts/release-verdict.sh" check --file "$TMP/verdict-invalid.txt" --tag "$TAG" > "$TMP/check.out" 2>&1; then
+    fail "standalone checker accepted malformed $field"
+  fi
+done
+if bash "$ROOT/scripts/release-verdict.sh" check --file "$TMP/verdict-good.txt" --tag "$TAG" --apk-sha "$(printf '%064d' 0)" > "$TMP/check.out" 2>&1; then fail "explicit apk hash mismatch accepted"; fi
+printf 'different apk\n' > "$TMP/different.apk"
+if bash "$ROOT/scripts/release-verdict.sh" check --file "$TMP/verdict-good.txt" --tag "$TAG" --apk "$TMP/different.apk" > "$TMP/check.out" 2>&1; then fail "different local apk accepted"; fi
+if verdict_write --apk-created 9999-12-31T00:00:00Z > "$TMP/write.out" 2>&1; then fail "future apk creation accepted"; fi
+# Writer chronology is independently guarded, before replacing any verdict.
+for started in 2026-12-02T06:00:00Z 9999-12-31T00:00:00Z 2026-12-02T99:00:00Z; do
+  if verdict_write --smoke-started "$started" > "$TMP/write.out" 2>&1; then fail "writer accepted smoke_started=$started"; fi
+done
+
 # ... and the two gates that follow it
 fail_case "a draft whose apk digest differs from the verdict" "$TMP/draft-otherdigest.json" "$TMP/verdict-good.txt"
 fail_case "a short asset list" "$TMP/draft-short.json" "$TMP/verdict-good.txt"
@@ -467,6 +505,109 @@ done
 if compgen -G "${evidence_default}*" >/dev/null; then
   fail "dry-run wrote evidence under evidence/release-run/"
 fi
+# Round-trip supplied paths through real generated assignment lines. Local
+# CLI input must remain data, including quotes, spaces and shell metacharacters.
+odd="$TMP/owner's \$(touch $TMP/injected)"
+run 0 --tag "$TAG" --dry-run --out "$odd" --go-root "$odd" --assets-dir "$odd"
+assignments=$(run_block 5 | grep -E '^(OUT|GO_ROOT)=')
+bash -c "$assignments"$'\n''printf "%s\n%s\n" "$OUT" "$GO_ROOT"' > "$TMP/quoted.out"
+printf '%s\n%s\n' "$odd" "$odd" > "$TMP/quoted.want"
+cmp "$TMP/quoted.want" "$TMP/quoted.out" || fail "printed assignments did not preserve paths"
+[ ! -e "$TMP/injected" ] || fail "printed assignments executed path text"
+
+# Approval uses this tag's run and must happen before watch. Everything is a
+# PATH fixture: no real approval, dispatch, release write or network request.
+run 0 --tag "$TAG" --dry-run
+run_block 3 > "$TMP/approval.sh"
+mkdir -p "$TMP/approval-bin"
+cat > "$TMP/approval-bin/gh" <<'APPROVAL'
+#!/usr/bin/env bash
+case "$1:$2" in
+  run:list)
+    [[ " $* " == *" --branch v9.9.9 "* && " $* " == *" --event push "* ]] || exit 11
+    printf '%s\n' "${FIXTURE_RUN_ID:-456}" ;;
+  api:-X) touch "${APPROVED:?}" ;;
+  api:*) [[ "$2" == */456/pending_deployments ]] ;;
+  run:watch) [ -f "${APPROVED:?}" ] ;;
+  *) exit 12 ;;
+esac
+APPROVAL
+chmod +x "$TMP/approval-bin/gh"
+env PATH="$TMP/approval-bin:$PATH" APPROVED="$TMP/approved" ENV_ID=123 bash "$TMP/approval.sh" || fail "approval must precede watch"
+rm -f "$TMP/approved"
+if env PATH="$TMP/approval-bin:$PATH" APPROVED="$TMP/approved" ENV_ID=123 FIXTURE_RUN_ID=null bash "$TMP/approval.sh"; then fail "missing run id accepted"; fi
+[ ! -e "$TMP/approved" ] || fail "missing run id reached approval"
+if env PATH="$TMP/approval-bin:$PATH" APPROVED="$TMP/approved" ENV_ID= bash "$TMP/approval.sh" 2>/dev/null; then fail "missing environment id accepted"; fi
+[ ! -e "$TMP/approved" ] || fail "missing environment id reached approval"
+
+# Execute the printed signing block with a local API fixture, never GitHub.
+run_block 9 > "$TMP/signing.sh"
+mkdir -p "$TMP/sign-bin"
+cat > "$TMP/sign-bin/gh" <<'SIGN'
+#!/usr/bin/env bash
+case "$1:$2" in
+  api:*/git/ref/heads/main) printf '%s\n' fixed-head ;;
+  workflow:run) : ;;
+  api:*/actions/runs/456) cat "$SIGN_JSON" ;;
+  run:watch) touch "$WATCHED" ;;
+  *) exit 1 ;;
+esac
+SIGN
+chmod +x "$TMP/sign-bin/gh"
+printf '%s\n' '{"display_title":"apk-sign production v9.9.9 pin sha","event":"workflow_dispatch","head_branch":"main","head_sha":"fixed-head","path":".github/workflows/apk-sign.yml"}' > "$TMP/sign-good.json"
+for field in valid display_title event head_branch head_sha path; do
+  if [ "$field" = valid ]; then cp "$TMP/sign-good.json" "$TMP/sign.json"; else jq --arg field "$field" '.[$field]="wrong"' "$TMP/sign-good.json" > "$TMP/sign.json"; fi
+  rm -f "$TMP/watched"
+  rc=0
+  env PATH="$TMP/sign-bin:$PATH" PIN=pin APK_SHA=sha SIGN_RUN_ID=456 SIGN_JSON="$TMP/sign.json" WATCHED="$TMP/watched" bash "$TMP/signing.sh" > "$TMP/sign.out" 2>&1 || rc=$?
+  if [ "$field" = valid ]; then [ "$rc" = 0 ] && [ -f "$TMP/watched" ] || fail "valid signing identity refused";
+  else [ "$rc" != 0 ] && [ ! -f "$TMP/watched" ] || fail "wrong signing $field accepted"; fi
+done
+
+
+# Draft-only blocks must stop before upload/edit on a public or missing release.
+mkdir -p "$TMP/draft-bin"
+cat > "$TMP/draft-bin/gh" <<'DRAFT'
+#!/usr/bin/env bash
+case "$1:$2" in
+  release:view) printf '%s\n' "${IS_DRAFT:-false}" ;;
+  release:upload|release:edit) echo "$*" >> "${WRITES:?}" ;;
+  *) exit 1 ;;
+esac
+DRAFT
+chmod +x "$TMP/draft-bin/gh"
+for step in 8 10; do
+  run_block "$step" > "$TMP/draft-block.sh"
+  for state in true false null; do
+    : > "$TMP/draft-writes"
+    rc=0
+    (cd "$TMP/flipws" && env PATH="$TMP/draft-bin:$PATH" IS_DRAFT="$state" WRITES="$TMP/draft-writes" OUT="$TMP" SIGNED_APK="$TMP/signed.apk" bash "$TMP/draft-block.sh") > "$TMP/draft.out" 2>&1 || rc=$?
+    if [ "$state" = true ]; then
+      # Step 10 may stop at the absent key generator; upload must be reached.
+      [ -s "$TMP/draft-writes" ] || fail "step $step failed before the draft upload"
+    else
+      [ "$rc" -ne 0 ] || fail "step $step accepted non-draft $state"
+      [ ! -s "$TMP/draft-writes" ] || fail "step $step mutated non-draft $state"
+    fi
+  done
+done
+# Step 10's own notes guard must stop the upload, not only the later flip.
+printf 'built at `<pin commit>`\n' > "$TMP/flipws/docs/release/$TAG-notes.md"
+: > "$TMP/draft-writes"
+if (cd "$TMP/flipws" && env PATH="$TMP/draft-bin:$PATH" IS_DRAFT=true WRITES="$TMP/draft-writes" SIGNED_APK="$TMP/signed.apk" bash "$TMP/draft-block.sh") > "$TMP/draft.out" 2>&1; then fail "step 10 accepted placeholder notes"; fi
+[ ! -s "$TMP/draft-writes" ] || fail "step 10 uploaded before rejecting placeholders"
+printf '# %s release notes\n\nNothing left to fill.\n' "$TAG" > "$TMP/flipws/docs/release/$TAG-notes.md"
+
+# Execute mode must halt at every owner boundary, not merely step 2.
+OWNER_FX="$TMP/owner-fx"
+make_fixture "$OWNER_FX" "$VER"
+for step in 2 3 4 7 8 9 10 11; do
+  want=5; [ "$step" != 7 ] || want=6
+  run "$want" --tag "$TAG" --execute --repo "$OWNER_FX" --from-step "$step" --evidence-dir "$TMP/owner-$step"
+  [ ! -e "$TMP/owner-$step/outputs/$(printf '%02d' "$step")-step.log" ] || fail "owner step $step executed"
+done
+
+
 run 0 --tag "$TAG" --dry-run --evidence-dir "$TMP/never"
 grep_out "$TMP/never"
 [ ! -e "$TMP/never" ] || fail "dry-run created the evidence dir"
@@ -588,5 +729,90 @@ deny_out "needs input"
 
 # ---- nothing this test drives executed a gh or a git mutation -----------
 [ ! -s "$GH_LOG" ] || { cat "$GH_LOG" >&2; fail "the runner executed a gh command"; }
+
+# Pin handoff must never commit unrelated tracked or pre-staged edits.
+run 0 --tag "$TAG" --dry-run
+run_block 4 > "$TMP/pin-block.sh"
+for polluted in no yes; do
+  pinfx="$TMP/pin-$polluted"
+  make_fixture "$pinfx" "$VER"
+  printf 'original\n' > "$pinfx/other"
+  git -C "$pinfx" add other
+  git -C "$pinfx" commit -qm other
+  printf 'unrelated\n' >> "$pinfx/other"
+  [ "$polluted" != yes ] || git -C "$pinfx" add other
+  printf '# pin change\n' >> "$pinfx/openwrt/Makefile"
+  (cd "$pinfx" && bash "$TMP/pin-block.sh") > "$TMP/pin.out" 2>&1 || true
+  if [ "$polluted" = yes ]; then
+    [ "$(git -C "$pinfx" log -1 --format=%s)" = other ] || fail "polluted index committed"
+    git -C "$pinfx" diff --cached --quiet -- openwrt/Makefile || fail "polluted index staged Makefile"
+  else
+    [ "$(git -C "$pinfx" show --format= --name-only HEAD)" = openwrt/Makefile ] || fail "pin commit included unrelated changes"
+  fi
+done
+: > "$GH_LOG"
+
+# Equal timestamps are not strictly later: isolate this from chronology guards.
+awk '/^apk_created=/ {$0="apk_created=2026-12-02T06:54:21Z"} /^smoke_started=/ {$0="smoke_started=2026-12-02T06:54:21Z"} /^recorded_at=/ {$0="recorded_at=2026-12-02T06:54:21Z"} {print}' "$TMP/verdict-good.txt" > "$TMP/equal-time.txt"
+fail_case "recorded time equals creation" "$TMP/draft-good.json" "$TMP/equal-time.txt"
+
+
+# Generated step5 must stop before building on pin failure and propagate the
+# final manifest failure. All build commands are local executable fixtures.
+run 0 --tag "$TAG" --dry-run
+run_block 5 > "$TMP/build-block.sh"
+mkdir -p "$TMP/build-fixture/scripts"
+cat > "$TMP/build-fixture/scripts/check-apk-build-pin.sh" <<'PIN'
+exit "${PIN_RC:-0}"
+PIN
+cat > "$TMP/build-fixture/scripts/build-apk-release.sh" <<'BUILD'
+#!/usr/bin/env bash
+echo build >> "$BUILDS"
+BUILD
+cat > "$TMP/build-fixture/scripts/check-apk-build-manifest.sh" <<'MANIFEST'
+#!/usr/bin/env bash
+exit "${MANIFEST_RC:-0}"
+MANIFEST
+chmod +x "$TMP/build-fixture/scripts/"*.sh
+for bad in pin manifest valid; do
+  pinrc=0; manrc=0
+  case "$bad" in pin) pinrc=17;; manifest) manrc=18;; esac
+  : > "$TMP/builds"
+  rc=0
+  (cd "$TMP/build-fixture" && env GO_ROOT=go OUT=out BUILD_COMMIT=commit PIN_RC="$pinrc" MANIFEST_RC="$manrc" BUILDS="$TMP/builds" bash "$TMP/build-block.sh") || rc=$?
+  case "$bad" in pin) [ "$rc" = 17 ] && [ ! -s "$TMP/builds" ] || fail "failed pin reached build";; manifest) [ "$rc" = 18 ] || fail "manifest failure lost";; valid) [ "$rc" = 0 ] && [ "$(wc -l < "$TMP/builds")" = 2 ] || fail "valid A/B flow failed";; esac
+done
+
+# Step12 API predicates are independent: public, non-prerelease, exact count.
+run_block 12 | tail -1 > "$TMP/public-block.sh"
+mkdir -p "$TMP/public-bin"
+printf '#!/usr/bin/env bash\ncat "$PUBLIC_JSON"\n' > "$TMP/public-bin/curl"
+chmod +x "$TMP/public-bin/curl"
+for bad in valid draft prerelease count; do
+  jq -n --arg bad "$bad" '{draft:($bad=="draft"),prerelease:($bad=="prerelease"),assets:[range(if $bad=="count" then 19 else 20 end)|{name:(tostring)}]}' > "$TMP/public.json"
+  rc=0
+  env PATH="$TMP/public-bin:$PATH" PUBLIC_JSON="$TMP/public.json" bash "$TMP/public-block.sh" > "$TMP/public.out" || rc=$?
+  if [ "$bad" = valid ]; then [ "$rc" = 0 ] || fail "public release rejected"; else [ "$rc" != 0 ] || fail "invalid public release accepted: $bad"; fi
+done
+
+
+# The tag target is the validated snapshot, even if HEAD advances meanwhile.
+run 0 --tag "$TAG" --dry-run
+run_block 2 > "$TMP/tag-snapshot.sh"
+mkdir -p "$TMP/tag-bin" "$TMP/tag-work/scripts"
+printf 'exit 0\n' > "$TMP/tag-work/scripts/release-pretag-check.sh"
+cat > "$TMP/tag-bin/git" <<'TAG_GIT'
+#!/usr/bin/env bash
+case "$1" in
+  rev-parse) echo checked-commit ;;
+  tag) [ "$4" = checked-commit ] || exit 29; touch "$TAGGED" ;;
+  push|ls-remote) : ;;
+  *) exit 1 ;;
+esac
+TAG_GIT
+chmod +x "$TMP/tag-bin/git"
+(cd "$TMP/tag-work" && env PATH="$TMP/tag-bin:$PATH" TAGGED="$TMP/tagged" bash "$TMP/tag-snapshot.sh") || fail "tag command did not pin checked snapshot"
+[ -f "$TMP/tagged" ] || fail "tag fixture not reached"
+
 
 echo "RELEASE-RUN-TEST-PASS"

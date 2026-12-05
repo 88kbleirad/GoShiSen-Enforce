@@ -189,6 +189,27 @@ block before any `gh release edit`.
 This is a guard against mistakes by the maintainer, **not a security control**:
 the file lives on the host and anyone with access there can write one.
 
+Upload blocks require the release to remain a draft. Step 3 approves the
+selected tag's push run before waiting for completion. Step 9 requires an
+explicit `SIGN_RUN_ID`, never the newest run. It checks workflow, event, branch,
+head commit and the structured display title containing mode, tag, source
+commit and unsigned APK hash. Old runs without this identity fail closed.
+Keep the captured `SIGN_HEAD` when continuing after dispatch; if main moved,
+review rather than weakening the comparison.
+
+Timestamps must be real UTC dates with
+`apk_created <= smoke_started <= recorded_at <= now`, with recording strictly
+later than creation. The schema and positive-count rule are unchanged. The
+harness additionally requires every planned probe row in order, without
+duplicate sequence numbers, and binds served, guest and recorded APK bytes.
+
+Historical verdicts remain bound to their archived harness. Check old evidence
+against that exact archived script, not the changed checkout. The current
+step-11 harness-hash comparison intentionally rejects a verdict for an older
+script: never rewrite the verdict or imply that old smoke exercised new code.
+The maintainer must explicitly decide how to handle that evidence before
+publication. A write-token holder can bypass this wrapper entirely.
+
 ## Verification
 
 ```sh
