@@ -476,6 +476,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.metrics.ObservePacket(metrics.VerdictLabels{
 			ActionIdx: actionIdx, ProtocolIdx: protoIdx, StateIdx: stateIdx,
 		}, time.Since(start))
+		if v.Log && v.Matched {
+			d.log.Info("policy match (log: true)",
+				"rule", v.RuleID,
+				"action", v.Action.String(),
+				"src", p.Src.String(), "dst", p.Dst.String(),
+				"src_port", p.SrcPort, "dst_port", p.DstPort)
+		}
 		return v
 	})
 
