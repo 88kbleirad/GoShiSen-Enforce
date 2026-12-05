@@ -251,14 +251,20 @@ func (k *King) IsAccepted(p Packet) bool {
 // accepted flag on the packet for stateful matches. It never mutates
 // the snapshot.
 func (k *King) Process(p Packet) Verdict {
-	if p.State != StateNone && p.State != StateInvalid && k.IsAccepted(p) {
-		p.Accepted = true
-	}
-	v := k.Snapshot().Decide(p)
+	v := k.evalReadOnly(p)
 	if v.Accepted {
 		k.MarkAccepted(p)
 	}
 	return v
+}
+
+// evalReadOnly decides p without recording anything: it stashes the
+// accepted flag for stateful matches but leaves the accepted set alone.
+func (k *King) evalReadOnly(p Packet) Verdict {
+	if p.State != StateNone && p.State != StateInvalid && k.IsAccepted(p) {
+		p.Accepted = true
+	}
+	return k.Snapshot().Decide(p)
 }
 
 // Packet is the engine's view of one packet. It is independent of the
@@ -304,6 +310,10 @@ type Verdict struct {
 	RuleID string
 	// Matched reports whether a rule decided this packet (vs default).
 	Matched bool
+	// Log is true when the matching rule set `log: true`; the caller
+	// emits one audit line per matched packet. Always false for the
+	// default action.
+	Log bool
 	// Accepted is true when this packet is a NEW original-direction
 	// packet the policy accepted; the caller should record the
 	// connection as accepted.
@@ -322,6 +332,7 @@ func (s *Snapshot) Decide(p Packet) Verdict {
 			v.Action = r.Action
 			v.RuleID = r.ID
 			v.Matched = true
+			v.Log = r.Log
 			if r.Action == ActionAccept && p.State == StateNew && p.Direction == DirOriginal {
 				v.Accepted = true
 			}
@@ -367,7 +378,9 @@ func (r Rule) matches(p Packet) bool {
 }
 
 // Simulate evaluates a packet against the current snapshot and returns
-// the verdict and the matching rule ID. It never modifies system state.
+// the verdict and the matching rule ID. It never modifies system state:
+// unlike Process it does not record accepted connections, so a simulated
+// NEW packet cannot pollute later stateful matches.
 func (k *King) Simulate(p Packet) Verdict {
-	return k.Process(p)
+	return k.evalReadOnly(p)
 }
