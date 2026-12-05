@@ -5,10 +5,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -721,5 +723,28 @@ func TestUnauthenticatedOversizedPostRejectedBeforeBodyRead(t *testing.T) {
 	line, _ = rawHTTP(t, f.addr(), "POST", "/v1/policy", true, 1<<20, 1<<20)
 	if !strings.Contains(line, "413") {
 		t.Fatalf("authenticated oversized POST: expected 413, got %s", line)
+	}
+}
+
+// TestStoreErrorDoesNotLeakPaths pins that a store failure returns a generic
+// detail to the client (the real error, paths included, stays in the log),
+// since the GET endpoints are unauthenticated by default.
+func TestStoreErrorDoesNotLeakPaths(t *testing.T) {
+	l := &testLogger{}
+	s := &Server{log: l}
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/v1/policy", nil)
+	s.storeError(rec, r, http.StatusInternalServerError, "store_error", "policy store unavailable",
+		errors.New("store: open /var/lib/goshisen/policy_store/1.yaml: permission denied"))
+
+	body := rec.Body.String()
+	if strings.Contains(body, "policy_store") || strings.Contains(body, "permission denied") {
+		t.Errorf("store error leaked to the client: %s", body)
+	}
+	if !strings.Contains(body, "policy store unavailable") {
+		t.Errorf("generic detail missing: %s", body)
+	}
+	if !l.contains("permission denied") {
+		t.Error("real error was not logged")
 	}
 }
