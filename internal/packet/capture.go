@@ -402,11 +402,13 @@ func classifyConfigReply(m netlink.Message) configReply {
 	}
 }
 
-// configSocket is the subset of *netlink.Conn the config-ACK wait uses. It
-// is an interface so the ACK path can be tested without a kernel.
+// configSocket is the subset of *netlink.Conn that the receive loop and the
+// config-ACK wait use. It is an interface so both paths can be driven by a
+// fake socket without a kernel.
 type configSocket interface {
 	Send(m netlink.Message) (netlink.Message, error)
 	Receive() ([]netlink.Message, error)
+	SetDeadline(t time.Time) error
 }
 
 func (b *Backend) send(c configSocket, family uint8, m netlink.Message) error {
@@ -483,9 +485,20 @@ func recvBackoff(n int) time.Duration {
 	return recvBaseBackoff << uint(n-1)
 }
 
-func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) error {
+// recvErrorTransient reports whether err is a retryable condition that shows
+// the socket is still usable — kernel buffer pressure (ENOBUFS), an
+// interrupted syscall (EINTR), a would-block (EAGAIN) or a kernel allocation
+// failure (ENOMEM) — as opposed to a dead socket (EBADF, ENOTCONN, ...).
+// Transient errors back off but do not count toward the give-up limit: a
+// sustained ENOBUFS flood under queue pressure must not restart the daemon.
+func recvErrorTransient(err error) bool {
+	return errors.Is(err, unix.ENOBUFS) || errors.Is(err, unix.EINTR) ||
+		errors.Is(err, unix.EAGAIN) || errors.Is(err, unix.ENOMEM)
+}
+
+func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) error {
 	c.SetDeadline(time.Time{}) // #nosec G104 -- clearing a lingering deadline cannot fail meaningfully
-	consecutive := 0
+	streak, fatal := 0, 0
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -497,28 +510,34 @@ func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) 
 				return nil
 			}
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				consecutive = 0
+				streak, fatal = 0, 0
 				continue // deadline fired; check ctx again
 			}
-			consecutive++
+			// A failing Receive returns immediately, so a bare continue
+			// would spin the CPU: back off. streak drives the delay (it
+			// grows across any error); fatal counts only non-transient
+			// errors, so a dead socket reaches the limit and Run returns
+			// (the daemon restarts) while a sustained ENOBUFS flood keeps
+			// enforcing instead of restarting.
+			streak++
+			if recvErrorTransient(err) {
+				fatal = 0
+			} else {
+				fatal++
+			}
 			b.Stats.ReceiveErrors.Add(1)
 			b.noteError("receive")
-			// A failing Receive returns immediately, so a bare continue
-			// would spin the CPU. Back off: a transient error (e.g.
-			// ENOBUFS) recovers, while a permanent one (e.g. a closed
-			// socket) reaches the threshold and returns, so the daemon
-			// restarts instead of wedging at 100% CPU.
-			if consecutive >= maxConsecutiveRecvErrors {
-				return fmt.Errorf("receive: %d consecutive failures: %w", consecutive, err)
+			if fatal >= maxConsecutiveRecvErrors {
+				return fmt.Errorf("receive: %d consecutive failures: %w", fatal, err)
 			}
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(recvBackoff(consecutive)):
+			case <-time.After(recvBackoff(streak)):
 			}
 			continue
 		}
-		consecutive = 0
+		streak, fatal = 0, 0
 		for i := range msgs {
 			m := msgs[i]
 			if m.Header.Type != queueMsg(nfqnlMsgPacket) {

@@ -432,9 +432,14 @@ func TestRunGoroutinesExitOnCancel(t *testing.T) {
 // fakeSocket is an in-memory netlink.Socket: it replays scripted receive
 // batches and records what was sent. It exercises the config-ACK path
 // without a kernel.
+type fakeStep struct {
+	msgs []netlink.Message
+	err  error
+}
+
 type fakeSocket struct {
-	recv [][]netlink.Message
-	sent []netlink.Message
+	steps []fakeStep
+	sent  []netlink.Message
 }
 
 func (f *fakeSocket) Send(m netlink.Message) (netlink.Message, error) {
@@ -442,14 +447,24 @@ func (f *fakeSocket) Send(m netlink.Message) (netlink.Message, error) {
 	return m, nil
 }
 
+func (f *fakeSocket) SetDeadline(time.Time) error { return nil }
+
 func (f *fakeSocket) Receive() ([]netlink.Message, error) {
-	if len(f.recv) == 0 {
-		return nil, os.ErrDeadlineExceeded
+	if len(f.steps) == 0 {
+		return nil, fakeTimeout{}
 	}
-	msgs := f.recv[0]
-	f.recv = f.recv[1:]
-	return msgs, nil
+	s := f.steps[0]
+	f.steps = f.steps[1:]
+	return s.msgs, s.err
 }
+
+// fakeTimeout implements net.Error with Timeout() true, like the deadline
+// error a real netlink socket returns when no traffic arrives.
+type fakeTimeout struct{}
+
+func (fakeTimeout) Error() string   { return "fake: i/o timeout" }
+func (fakeTimeout) Timeout() bool   { return true }
+func (fakeTimeout) Temporary() bool { return true }
 
 // TestClassifyConfigReply pins how a message read while waiting for a
 // config ACK is classified: only an NFQUEUE packet message may be
@@ -491,7 +506,7 @@ func TestSendVerdictsQueuedPacketsDuringConfigAck(t *testing.T) {
 			attr(nfqaPayload, buildIPv4(0, 6, "10.0.0.1", "10.0.0.2", 0, 0, 5, tcp4(1, 2, 0)))...),
 	}
 	ack := netlink.Message{Header: netlink.Header{Type: netlink.Error}}
-	sock := &fakeSocket{recv: [][]netlink.Message{{packet}, {ack}}}
+	sock := &fakeSocket{steps: []fakeStep{{msgs: []netlink.Message{packet}}, {msgs: []netlink.Message{ack}}}}
 
 	// b.conn receives the verdict; the fake socket supplies the reads.
 	b := &Backend{conn: conn, conn6: conn, queue: 0, maxlen: 1024}
@@ -521,25 +536,23 @@ func TestRecvBackoffBounded(t *testing.T) {
 	}
 }
 
-// TestRunSocketGivesUpAfterConsecutiveErrors pins the other half of the
-// fix: a socket that fails on every receive must let runSocket return, so
-// the daemon restarts instead of spinning forever.
-func TestRunSocketGivesUpAfterConsecutiveErrors(t *testing.T) {
-	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
-	if err != nil {
-		t.Skipf("cannot open a netfilter netlink socket: %v", err)
-	}
-	c.Close() // every subsequent Receive fails permanently
-
+// TestRunSocketGivesUpOnPermanentReceiveErrors pins the bound on the receive
+// loop: a dead socket (EBADF) must let runSocket return, so the daemon
+// restarts instead of spinning forever.
+func TestRunSocketGivesUpOnPermanentReceiveErrors(t *testing.T) {
 	oldN, oldB := maxConsecutiveRecvErrors, recvBaseBackoff
 	maxConsecutiveRecvErrors, recvBaseBackoff = 3, time.Millisecond
 	defer func() { maxConsecutiveRecvErrors, recvBaseBackoff = oldN, oldB }()
 
+	steps := make([]fakeStep, 0, 8)
+	for range 8 {
+		steps = append(steps, fakeStep{err: os.NewSyscallError("recvmsg", unix.EBADF)})
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	b := &Backend{conn: c, queue: 0, maxlen: 1024}
+	b := &Backend{queue: 0, maxlen: 1024}
 	done := make(chan error, 1)
-	go func() { done <- b.runSocket(ctx, c, afInet) }()
+	go func() { done <- b.runSocket(ctx, &fakeSocket{steps: steps}, afInet) }()
 
 	select {
 	case err := <-done:
@@ -548,6 +561,53 @@ func TestRunSocketGivesUpAfterConsecutiveErrors(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("runSocket did not give up on a permanently failing socket (spins forever)")
+	}
+}
+
+// TestRunSocketSurvivesSustainedTransientErrors pins the ENOBUFS decision: a
+// flood of transient receive errors backs off and is still counted in Stats,
+// but never reaches the permanent-failure limit. Before this split, 32
+// consecutive ENOBUFS restarted the daemon — and the backoff makes the drain
+// slower, which produces more ENOBUFS under queue pressure.
+func TestRunSocketSurvivesSustainedTransientErrors(t *testing.T) {
+	oldN, oldB := maxConsecutiveRecvErrors, recvBaseBackoff
+	maxConsecutiveRecvErrors, recvBaseBackoff = 3, 10*time.Microsecond
+	defer func() { maxConsecutiveRecvErrors, recvBaseBackoff = oldN, oldB }()
+
+	const bursts = 50
+	steps := make([]fakeStep, 0, bursts)
+	for range bursts {
+		steps = append(steps, fakeStep{err: os.NewSyscallError("recvmsg", unix.ENOBUFS)})
+	}
+	// After the burst the fake reports a deadline forever, which is not an
+	// error, so the loop keeps running until ctx is cancelled.
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Backend{queue: 0, maxlen: 1024}
+	done := make(chan error, 1)
+	go func() { done <- b.runSocket(ctx, &fakeSocket{steps: steps}, afInet) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for b.Stats.ReceiveErrors.Load() < bursts && time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("runSocket returned (%v) after %d transient errors; the limit is %d",
+				err, b.Stats.ReceiveErrors.Load(), maxConsecutiveRecvErrors)
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := b.Stats.ReceiveErrors.Load(); got != bursts {
+		t.Fatalf("ReceiveErrors = %d, want %d (each transient error stays counted)", got, bursts)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runSocket returned %v on cancel, want nil", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runSocket did not exit after cancel")
 	}
 }
 
