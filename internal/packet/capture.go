@@ -486,6 +486,35 @@ func recvBackoff(n int) time.Duration {
 	return recvBaseBackoff << uint(n-1)
 }
 
+// maxTransientBurst is how many consecutive transient receive errors are
+// absorbed without any sleep. A real netlink buffer overflow is drained as the
+// kernel delivers, so a successful read (or the 500 ms idle deadline) lands
+// long before 256 attempts; a longer run means the loop is not keeping up at
+// all, and spinning at full CPU would not help.
+const maxTransientBurst = 256
+
+// transientSleep is the small bounded pause after maxTransientBurst
+// consecutive transient errors. It is enough to keep the loop off the CPU
+// while still draining at ~1000 reads/s, and transient errors never reach the
+// give-up limit.
+var transientSleep = 1 * time.Millisecond
+
+// recvSleep sleeps for d, returning false when ctx is cancelled first. It is a
+// var so tests can record the sleeps instead of waiting for them.
+var recvSleep = func(ctx context.Context, d time.Duration) bool {
+	if d <= 0 {
+		return ctx.Err() == nil
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
 // recvErrorTransient reports whether err is a retryable condition that shows
 // the socket is still usable — kernel buffer pressure (ENOBUFS), an
 // interrupted syscall (EINTR), a would-block (EAGAIN) or a kernel allocation
@@ -499,7 +528,7 @@ func recvErrorTransient(err error) bool {
 
 func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) error {
 	c.SetDeadline(time.Time{}) // #nosec G104 -- clearing a lingering deadline cannot fail meaningfully
-	fatal := 0
+	fatal, transient := 0, 0
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -511,38 +540,45 @@ func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) e
 				return nil
 			}
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				fatal = 0
+				fatal, transient = 0, 0
 				continue // deadline fired; check ctx again
 			}
 			// A transient error (kernel buffer pressure: ENOBUFS, EINTR,
 			// EAGAIN, ENOMEM) means the socket is alive, and the right
 			// reaction to a netlink buffer overflow is to keep reading:
 			// no sleep, so the queue drains as fast as the kernel
-			// delivers. noteError feeds only the counter metric (no
-			// per-error log line), so a flood cannot flood the log.
+			// delivers. A stream that never succeeds is not a drain we are
+			// keeping up with, so after maxTransientBurst consecutive
+			// transient errors a small bounded sleep keeps the loop off
+			// the CPU. Transient errors never reach the give-up limit.
+			// noteError feeds only the counter metric (no per-error log
+			// line), so a flood cannot flood the log.
 			if recvErrorTransient(err) {
 				fatal = 0
+				transient++
 				b.Stats.ReceiveErrors.Add(1)
 				b.noteError("receive")
+				if transient > maxTransientBurst && !recvSleep(ctx, transientSleep) {
+					return nil
+				}
 				continue
 			}
 			// A permanent or unknown error would spin if retried
 			// immediately: back off exponentially and give up at the
 			// limit, so Run returns and the supervisor restarts.
+			transient = 0
 			fatal++
 			b.Stats.ReceiveErrors.Add(1)
 			b.noteError("receive")
 			if fatal >= maxConsecutiveRecvErrors {
 				return fmt.Errorf("receive: %d consecutive failures: %w", fatal, err)
 			}
-			select {
-			case <-ctx.Done():
+			if !recvSleep(ctx, recvBackoff(fatal)) {
 				return nil
-			case <-time.After(recvBackoff(fatal)):
 			}
 			continue
 		}
-		fatal = 0
+		fatal, transient = 0, 0
 		for i := range msgs {
 			m := msgs[i]
 			if m.Header.Type != queueMsg(nfqnlMsgPacket) {

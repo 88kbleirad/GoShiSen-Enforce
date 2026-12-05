@@ -540,8 +540,9 @@ func TestRecvBackoffBounded(t *testing.T) {
 // loop: a dead socket (EBADF) must let runSocket return, so the daemon
 // restarts instead of spinning forever.
 func TestRunSocketGivesUpOnPermanentReceiveErrors(t *testing.T) {
+	sleeps := withRecvSleep(t)
 	oldN, oldB := maxConsecutiveRecvErrors, recvBaseBackoff
-	maxConsecutiveRecvErrors, recvBaseBackoff = 3, time.Millisecond
+	maxConsecutiveRecvErrors, recvBaseBackoff = 3, 10*time.Millisecond
 	defer func() { maxConsecutiveRecvErrors, recvBaseBackoff = oldN, oldB }()
 
 	steps := make([]fakeStep, 0, 8)
@@ -561,6 +562,17 @@ func TestRunSocketGivesUpOnPermanentReceiveErrors(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("runSocket did not give up on a permanently failing socket (spins forever)")
+	}
+	// Two exponential backoffs before the third failure hits the limit.
+	got := sleeps.durations()
+	want := []time.Duration{recvBackoff(1), recvBackoff(2)}
+	if len(got) != len(want) {
+		t.Fatalf("permanent-error sleeps = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("sleep %d = %v, want %v", i, got[i], want[i])
+		}
 	}
 }
 
@@ -647,6 +659,124 @@ func TestRunSocketTransientErrorsDrainWithoutSleep(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runSocket did not exit after cancel")
+	}
+}
+
+// sleepRecorder replaces recvSleep so a test can assert what the receive loop
+// would have slept, instead of waiting for it.
+type sleepRecorder struct {
+	mu sync.Mutex
+	ds []time.Duration
+}
+
+func (r *sleepRecorder) sleep(ctx context.Context, d time.Duration) bool {
+	r.mu.Lock()
+	r.ds = append(r.ds, d)
+	r.mu.Unlock()
+	return ctx.Err() == nil
+}
+
+func (r *sleepRecorder) durations() []time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]time.Duration(nil), r.ds...)
+}
+
+func withRecvSleep(t *testing.T) *sleepRecorder {
+	t.Helper()
+	r := &sleepRecorder{}
+	old := recvSleep
+	recvSleep = r.sleep
+	t.Cleanup(func() { recvSleep = old })
+	return r
+}
+
+// transientSteps returns n scripted transient (ENOBUFS) receive failures.
+func transientSteps(n int) []fakeStep {
+	steps := make([]fakeStep, 0, n)
+	for range n {
+		steps = append(steps, fakeStep{err: os.NewSyscallError("recvmsg", unix.ENOBUFS)})
+	}
+	return steps
+}
+
+// awaitReceiveErrors waits until the backend has counted n receive errors,
+// failing if runSocket returns first.
+func awaitReceiveErrors(t *testing.T, b *Backend, n int, done <-chan error) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for b.Stats.ReceiveErrors.Load() < uint64(n) {
+		select {
+		case err := <-done:
+			t.Fatalf("runSocket returned (%v) after %d of %d errors", err, b.Stats.ReceiveErrors.Load(), n)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d receive errors after 5 s", b.Stats.ReceiveErrors.Load(), n)
+		}
+		time.Sleep(200 * time.Microsecond)
+	}
+}
+
+// TestRunSocketShortTransientBurstDoesNotSleep: a burst shorter than
+// maxTransientBurst must drain flat out — the only correct reaction to a
+// netlink buffer overflow is to keep reading.
+func TestRunSocketShortTransientBurstDoesNotSleep(t *testing.T) {
+	sleeps := withRecvSleep(t)
+	const n = maxTransientBurst / 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &Backend{queue: 0, maxlen: 1024}
+	done := make(chan error, 1)
+	go func() { done <- b.runSocket(ctx, &fakeSocket{steps: transientSteps(n)}, afInet) }()
+
+	awaitReceiveErrors(t, b, n, done)
+	if got := sleeps.durations(); len(got) != 0 {
+		t.Errorf("a burst of %d (< maxTransientBurst %d) slept %v; it must drain flat out", n, maxTransientBurst, got)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runSocket did not exit after cancel")
+	}
+}
+
+// TestRunSocketEndlessTransientStreamSleepsButDoesNotExit: a stream that never
+// succeeds must not spin at full CPU and must never reach the give-up limit.
+// Past maxTransientBurst the loop sleeps a small bounded interval per error.
+func TestRunSocketEndlessTransientStreamSleepsButDoesNotExit(t *testing.T) {
+	sleeps := withRecvSleep(t)
+	const n = maxTransientBurst * 4
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Backend{queue: 0, maxlen: 1024}
+	done := make(chan error, 1)
+	go func() { done <- b.runSocket(ctx, &fakeSocket{steps: transientSteps(n)}, afInet) }()
+
+	awaitReceiveErrors(t, b, n, done)
+
+	got := sleeps.durations()
+	if want := n - maxTransientBurst; len(got) != want {
+		t.Fatalf("sleeps = %d, want %d (one per transient error past the burst)", len(got), want)
+	}
+	for i, d := range got {
+		if d != transientSleep {
+			t.Fatalf("transient sleep %d = %v, want the bounded %v", i, d, transientSleep)
+		}
+		if d >= recvBaseBackoff {
+			t.Fatalf("transient sleep %v must not be the permanent backoff (%v)", d, recvBaseBackoff)
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("runSocket returned %v on cancel, want nil (transient errors must not exit)", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("runSocket did not exit after cancel")
 	}
