@@ -723,3 +723,70 @@ func TestUnauthenticatedOversizedPostRejectedBeforeBodyRead(t *testing.T) {
 		t.Fatalf("authenticated oversized POST: expected 413, got %s", line)
 	}
 }
+
+// TestHostGuardAllows pins the normalization: two loopback spellings that
+// net.SplitHostPort / IsLoopbackAPIHost reject on their own (a trailing dot
+// and a bracketed IPv6 literal with no port) must be accepted, and nothing
+// else.
+func TestHostGuardAllows(t *testing.T) {
+	allow := []string{
+		"", "127.0.0.1", "127.0.0.1:8080", "localhost", "localhost:8080",
+		"LOCALHOST:8080", "[::1]:8080", "[::1]", "localhost.", "localhost.:8080",
+		"[::1].", "[::ffff:127.0.0.1]:8080",
+	}
+	deny := []string{
+		"attacker.example", "attacker.example:8080", "localhost.evil.com",
+		"127.0.0.1.evil.com", "10.0.0.1:8080", "192.168.1.1", "[", "[]", ".",
+	}
+	for _, h := range allow {
+		if !hostGuardAllows(h) {
+			t.Errorf("hostGuardAllows(%q) = false, want true", h)
+		}
+	}
+	for _, h := range deny {
+		if hostGuardAllows(h) {
+			t.Errorf("hostGuardAllows(%q) = true, want false", h)
+		}
+	}
+}
+
+// TestAPIHostGuardRejectsForeignHost pins the DNS-rebinding defense: with a
+// loopback listener, a request whose Host is not a loopback name is refused
+// even though the connection reached 127.0.0.1.
+func TestAPIHostGuardRejectsForeignHost(t *testing.T) {
+	f := newFixture(t)
+	f.serve()
+
+	for _, host := range []string{"attacker.example", "myhost.local:8080"} {
+		req, err := http.NewRequest("GET", "http://"+f.addr()+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("Host %q code = %d, want 403", host, resp.StatusCode)
+		}
+	}
+
+	// Loopback hosts are unaffected, including the normalized spellings.
+	for _, host := range []string{"127.0.0.1:8080", "localhost", "localhost."} {
+		req, err := http.NewRequest("GET", "http://"+f.addr()+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("Host %q code = %d, want 200", host, resp.StatusCode)
+		}
+	}
+}
