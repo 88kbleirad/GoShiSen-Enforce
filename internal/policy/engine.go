@@ -310,9 +310,9 @@ type Verdict struct {
 	RuleID string
 	// Matched reports whether a rule decided this packet (vs default).
 	Matched bool
-	// Log is true when the matching rule set `log: true`; the caller
-	// emits one audit line per matched packet. Always false for the
-	// default action.
+	// Log is true when the matching rule set `log: true`; the caller emits
+	// one audit line per flow (bounded), so a packet flood cannot drive the
+	// log rate. Always false for the default action.
 	Log bool
 	// Accepted is true when this packet is a NEW original-direction
 	// packet the policy accepted; the caller should record the
