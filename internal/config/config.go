@@ -243,6 +243,8 @@ func (f *File) UnmarshalYAML(node *yaml.Node) error {
 		}
 		switch key.Value {
 		case "api_port":
+			// A literal key counts as set even when its value is an empty
+			// scalar (`api_port:`), which is an explicit zero.
 			f.apiPortSet = true
 			if val.Kind != yaml.ScalarNode {
 				return fmt.Errorf("config file: api_port must be an integer, got %s", val.ShortTag())
@@ -254,6 +256,19 @@ func (f *File) UnmarshalYAML(node *yaml.Node) error {
 			}
 		}
 	}
+	// A `<<` merge key can also set either port. Decode applies the merge, so
+	// a pointer field is non-nil exactly when the key resolves to a value;
+	// scanning node.Content alone would leave a merged port's flag false, so
+	// an explicit 0 meant to disable the listener would be silently ignored.
+	var probe struct {
+		APIPort     *int `yaml:"api_port"`
+		MetricsPort *int `yaml:"metrics_port"`
+	}
+	if err := node.Decode(&probe); err != nil {
+		return err
+	}
+	f.apiPortSet = f.apiPortSet || probe.APIPort != nil
+	f.metricsPortSet = f.metricsPortSet || probe.MetricsPort != nil
 	return nil
 }
 
@@ -400,6 +415,10 @@ func Load(configFile string, env func(string) (string, bool), ov Overrides) (*Op
 		return nil, envErr
 	}
 	o.loadOverrides(ov)
+
+	// Expand "~" in policy_file once, so the path validated by Check and
+	// the path the daemon opens are the same.
+	o.PolicyFile = ExpandPath(o.PolicyFile)
 
 	if err := o.validate(); err != nil {
 		return nil, err
@@ -688,6 +707,13 @@ func (o *Options) validate() error {
 	var errs []error
 	if o.PolicyFile == "" {
 		errs = append(errs, fmt.Errorf("policy_file is empty (set it with --policy-file, %sPOLICY_FILE, or in the config file)", EnvPrefix))
+	}
+	// Load expands a leading "~/" once. Anything still starting with "~" after
+	// resolution (HOME unset or empty, or a "~user/..." form) would otherwise be
+	// opened as a literal path and fail at the first read, naming a path the
+	// operator never wrote.
+	if strings.HasPrefix(o.PolicyFile, "~") {
+		errs = append(errs, fmt.Errorf("policy_file %q uses ~ but the home directory is unavailable; use an absolute path", o.PolicyFile))
 	}
 	if !isValidLogLevel(o.LogLevel) {
 		errs = append(errs, fmt.Errorf("log_level %q is not one of debug, info, warn, error", o.LogLevel))
