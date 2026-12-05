@@ -131,6 +131,40 @@ func TestWriteDoesNotFollowAPlantedTempSymlink(t *testing.T) {
 	}
 }
 
+// TestLeftoverTempIsNotAVersion pins that a temp file left by a crash (the
+// os.CreateTemp names "1.yaml.tmp-NNNN") is invisible to version listing, so it
+// cannot appear as a rollback target or shift NextVersion.
+func TestLeftoverTempIsNotAVersion(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "policy_store")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if err := s.WritePolicy("1", []byte("version: 1\ndefault_action: DROP\nrules: []\n")); err != nil {
+		t.Fatalf("WritePolicy: %v", err)
+	}
+	for _, stale := range []string{"1.yaml.tmp-1234567890", "1.yaml.tmp", "active.json.tmp-1234567890", "2.yaml.bak"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("crash residue"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	versions, err := s.List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(versions) != 1 || versions[0] != "1" {
+		t.Errorf("List = %v, want [1] (a leftover temp must not be a version)", versions)
+	}
+	next, err := s.NextVersion()
+	if err != nil {
+		t.Fatalf("NextVersion: %v", err)
+	}
+	if next != "2" {
+		t.Errorf("NextVersion = %q, want \"2\" (a leftover temp must not shift it)", next)
+	}
+}
+
 // TestReadsRejectNonRegular guards the store reads against a planted
 // non-regular file: a local writer with access to the store directory
 // could otherwise make an API read (GET /v1/policy, activate) block

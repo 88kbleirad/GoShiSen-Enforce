@@ -708,6 +708,13 @@ func (o *Options) validate() error {
 	if o.PolicyFile == "" {
 		errs = append(errs, fmt.Errorf("policy_file is empty (set it with --policy-file, %sPOLICY_FILE, or in the config file)", EnvPrefix))
 	}
+	// Load expands a leading "~/" once. Anything still starting with "~" after
+	// resolution (HOME unset or empty, or a "~user/..." form) would otherwise be
+	// opened as a literal path and fail at the first read, naming a path the
+	// operator never wrote.
+	if strings.HasPrefix(o.PolicyFile, "~") {
+		errs = append(errs, fmt.Errorf("policy_file %q uses ~ but the home directory is unavailable; use an absolute path", o.PolicyFile))
+	}
 	if !isValidLogLevel(o.LogLevel) {
 		errs = append(errs, fmt.Errorf("log_level %q is not one of debug, info, warn, error", o.LogLevel))
 	}
