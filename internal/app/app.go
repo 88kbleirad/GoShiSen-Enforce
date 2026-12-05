@@ -515,6 +515,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 				"accepted", c.Accepted,
 				"dropped", c.Dropped,
 				"parse_errors", c.ParseErrors,
+				"receive_errors", c.ReceiveErrors,
 			)
 			return nil
 		case <-reload:
