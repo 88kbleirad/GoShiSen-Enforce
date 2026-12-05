@@ -148,6 +148,7 @@ func (r *Registry) ObservePacket(v VerdictLabels, d time.Duration) {
 	for i, b := range h.buckets {
 		if secs <= b {
 			h.counts[i]++
+			break // buckets ascend: one observation lands in exactly one bucket
 		}
 	}
 	r.mu.Unlock()
