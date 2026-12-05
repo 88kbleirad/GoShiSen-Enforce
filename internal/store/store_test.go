@@ -77,6 +77,60 @@ func TestWriteSurvivesLeftoverTemp(t *testing.T) {
 	}
 }
 
+// TestWriteDoesNotFollowAPlantedTempSymlink keeps the #171 ownership boundary
+// on the write path: the store never writes through a symlink and never
+// unlinks one. A symlink planted at the old deterministic temp name is not
+// used at all (os.CreateTemp picks an unpredictable name with O_EXCL, which
+// refuses an existing path of any kind), so its target is untouched and the
+// planted link survives.
+func TestWriteDoesNotFollowAPlantedTempSymlink(t *testing.T) {
+	base := t.TempDir()
+	dir := filepath.Join(base, "policy_store")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	const untouched = "do not touch"
+	victim := filepath.Join(base, "victim.txt")
+	if err := os.WriteFile(victim, []byte(untouched), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	links := []string{filepath.Join(dir, "1.yaml.tmp"), filepath.Join(dir, "active.json.tmp")}
+	for _, l := range links {
+		if err := os.Symlink(victim, l); err != nil {
+			t.Skipf("symlink: %v", err)
+		}
+	}
+
+	content := []byte("version: 1\ndefault_action: DROP\nrules: []\n")
+	if err := s.WritePolicy("1", content); err != nil {
+		t.Fatalf("WritePolicy with a planted temp symlink: %v", err)
+	}
+	if err := s.SetActive("1"); err != nil {
+		t.Fatalf("SetActive with a planted temp symlink: %v", err)
+	}
+
+	// The symlink target is never written through.
+	if got, err := os.ReadFile(victim); err != nil || string(got) != untouched {
+		t.Errorf("symlink target was modified: %q, %v", got, err)
+	}
+	// Nothing was unlinked or replaced: the planted links are still links.
+	for _, l := range links {
+		fi, err := os.Lstat(l)
+		if err != nil {
+			t.Errorf("%s: lstat: %v", l, err)
+			continue
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			t.Errorf("%s was replaced by a regular file (mode %v)", l, fi.Mode())
+		}
+	}
+	// And the policy really is written.
+	if data, err := s.ReadPolicy("1"); err != nil || string(data) != string(content) {
+		t.Errorf("ReadPolicy = %q, %v; want the written policy", data, err)
+	}
+}
+
 // TestReadsRejectNonRegular guards the store reads against a planted
 // non-regular file: a local writer with access to the store directory
 // could otherwise make an API read (GET /v1/policy, activate) block
