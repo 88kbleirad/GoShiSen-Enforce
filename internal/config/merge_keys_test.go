@@ -22,6 +22,27 @@ func loadBodyWithPolicy(t *testing.T, body string) (*Options, error) {
 	return Load(p, func(string) (string, bool) { return "", false }, Overrides{})
 }
 
+// TestLoadMergeKeyPortPresence pins that api_port/metrics_port supplied
+// through a `<<` merge count as explicitly set. Presence gates the
+// documented "an explicit 0 disables the listener" contract, so a merged 0
+// that decoded but left the flag false would silently keep the default
+// listener bound.
+func TestLoadMergeKeyPortPresence(t *testing.T) {
+	o, err := loadBodyWithPolicy(t, "<<: {api_port: 0, metrics_port: 0}\n")
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if o.APIPort != 0 || o.MetricsPort != 0 {
+		t.Errorf("ports = %d/%d, want 0/0 (merged explicit 0)", o.APIPort, o.MetricsPort)
+	}
+	if got := o.Source("api_port"); got != "file" {
+		t.Errorf("api_port source = %q, want file", got)
+	}
+	if got := o.Source("metrics_port"); got != "file" {
+		t.Errorf("metrics_port source = %q, want file", got)
+	}
+}
+
 // TestLoadMergeKeysAccepted pins the YAML merge key forms yaml.v3 supports
 // (a mapping, an alias to one, or a sequence of either). A hand-written
 // reflective strict check that iterates mapping keys would report

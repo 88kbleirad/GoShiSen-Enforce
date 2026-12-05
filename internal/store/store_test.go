@@ -55,6 +55,28 @@ func TestOpenRestrictedPerms(t *testing.T) {
 	}
 }
 
+// TestWriteSurvivesLeftoverTemp pins recovery from an interrupted write: a
+// temp file left by a crash (killed between create and rename) must not
+// wedge every later write with EEXIST.
+func TestWriteSurvivesLeftoverTemp(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "policy_store")
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	for _, stale := range []string{"1.yaml.tmp", "active.json.tmp"} {
+		if err := os.WriteFile(filepath.Join(dir, stale), []byte("half-written"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.WritePolicy("1", []byte("version: 1\ndefault_action: DROP\nrules: []\n")); err != nil {
+		t.Fatalf("WritePolicy after a leftover temp: %v", err)
+	}
+	if err := s.SetActive("1"); err != nil {
+		t.Fatalf("SetActive after a leftover temp: %v", err)
+	}
+}
+
 // TestReadsRejectNonRegular guards the store reads against a planted
 // non-regular file: a local writer with access to the store directory
 // could otherwise make an API read (GET /v1/policy, activate) block

@@ -106,11 +106,13 @@ func (s *Store) WritePolicy(version string, data []byte) error {
 	if _, err := os.Stat(path); err == nil {
 		return fmt.Errorf("store: policy %q already exists", version)
 	}
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- tmp is the store dir + sanitized version (or a constant) + ".tmp"
+	// Unique temp name (not a fixed ".tmp"): a crash that leaves a temp
+	// behind must not wedge every later write with EEXIST.
+	f, err := os.CreateTemp(s.dir, filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("store: create temp: %w", err)
 	}
+	tmp := f.Name()
 	cleanup := func() { _ = os.Remove(tmp) }
 	if _, err := f.Write(data); err != nil {
 		f.Close() // #nosec G104 -- close error is secondary to the returned write error
@@ -245,11 +247,12 @@ func (s *Store) NextVersion() (string, error) {
 }
 
 func atomicWrite(path string, data []byte) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- tmp is the store dir + sanitized version (or a constant) + ".tmp"
+	// Unique temp name: see WritePolicy.
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return fmt.Errorf("store: create temp: %w", err)
 	}
+	tmp := f.Name()
 	cleanup := func() { _ = os.Remove(tmp) }
 	if _, err := f.Write(data); err != nil {
 		f.Close() // #nosec G104 -- close error is secondary to the returned write error
