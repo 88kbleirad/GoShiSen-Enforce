@@ -91,9 +91,12 @@ func TestEvaluatePanicSafety(t *testing.T) {
 	payload := append(attr(nfqaPacketHdr, []byte{0, 0, 0, 9}), attr(nfqaPayload, pkt)...)
 	b := &Backend{}
 	b.decide = func(policy.Packet) policy.Verdict { panic("boom") }
-	_, v := b.evaluate(payload)
+	id, v := b.evaluate(payload)
 	if v != nfDrop {
 		t.Errorf("verdict = %d, want drop on panic", v)
+	}
+	if id != 9 {
+		t.Errorf("packet id = %d, want 9 (the verdicted packet, not 0)", id)
 	}
 	if b.Stats.Panics.Load() != 1 {
 		t.Error("Panics not incremented")
@@ -390,7 +393,8 @@ func TestNormalizeOptions(t *testing.T) {
 		wantErr    bool
 	}{
 		{Options{Queue: 0, Maxlen: 1}, 0, 1, false},
-		{Options{Queue: 65535, Maxlen: 65535}, 65535, 65535, false},
+		{Options{Queue: 65534, Maxlen: 65535}, 65534, 65535, false}, // boundary: queue+1 (IPv6) stays in range
+		{Options{Queue: 65535, Maxlen: 65535}, 0, 0, true},          // queue+1 would wrap to 0
 		{Options{Queue: 0, Maxlen: maxUint32}, 0, maxUint32, false}, // boundary: largest __u32
 		{Options{Queue: 0, Maxlen: 0}, 0, 1024, false},              // default
 		{Options{Queue: 7, Maxlen: -1}, 7, 1024, false},             // default
