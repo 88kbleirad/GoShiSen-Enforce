@@ -26,6 +26,54 @@ func packet(proto Proto, src, dst string, sport, dport uint16) Packet {
 	}
 }
 
+// TestSimulateDoesNotRecordAccepted pins Simulate's read-only contract: a
+// simulated NEW packet must not enter the accepted set, or a later
+// ESTABLISHED match would trust a connection that was never accepted.
+func TestSimulateDoesNotRecordAccepted(t *testing.T) {
+	k := NewKing()
+	k.Replace(mustCompile(t, `
+version: 1
+rules:
+  - id: allow-new
+    action: ACCEPT
+    state: [NEW]
+`))
+	p := packet(ProtoTCP, "1.1.1.1", "2.2.2.2", 1, 2)
+	p.State = StateNew
+	p.Direction = DirOriginal
+
+	if v := k.Simulate(p); v.Action != ActionAccept {
+		t.Fatalf("Simulate(NEW) = %+v, want ACCEPT", v)
+	}
+	if k.IsAccepted(p) {
+		t.Error("Simulate recorded the connection as accepted")
+	}
+
+	// Process still records it (the daemon's stateful path).
+	if v := k.Process(p); v.Action != ActionAccept {
+		t.Fatalf("Process(NEW) = %+v, want ACCEPT", v)
+	}
+	if !k.IsAccepted(p) {
+		t.Error("Process did not record the accepted connection")
+	}
+}
+
+// TestDecideCarriesLogFlag pins that a matched `log: true` rule reaches the
+// caller: the daemon emits one audit line per such packet.
+func TestDecideCarriesLogFlag(t *testing.T) {
+	s := mustCompile(t, `
+version: 1
+rules:
+  - id: noisy
+    action: DROP
+    log: true
+`)
+	v := s.Decide(packet(ProtoTCP, "1.1.1.1", "2.2.2.2", 1, 2))
+	if !v.Matched || v.RuleID != "noisy" || !v.Log {
+		t.Errorf("Decide = %+v, want matched noisy with Log=true", v)
+	}
+}
+
 func mustAddr4(s string) (a netip.Addr) {
 	a, err := netip.ParseAddr(s)
 	if err != nil {

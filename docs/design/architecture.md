@@ -139,7 +139,7 @@ rules:
 | `dst_port` | string | no | same as `src_port` |
 | `state` | list of string | no | `NEW`, `ESTABLISHED`, `RELATED`, `INVALID`; default: all states. ESTABLISHED/RELATED matches require the connection to have been accepted |
 | `in_iface` / `out_iface` | string | — | **reserved**: recognized but rejected; not yet implemented |
-| `log` | bool | no (default `false`) | emit one audit line per matched packet |
+| `log` | bool | no (default `false`) | emit one audit line per matched **flow** (first packet of each 5-tuple, both directions), bounded to ~4096 flows / 5 min per rule |
 | `description` | string | no | free text |
 
 Status: all implemented matchers (`id`, `action`, `protocol`, `src`, `dst`, `src_port`, `dst_port`, `state`, `log`, `description`) are live in `internal/policy`. `in_iface`/`out_iface` remain reserved and rejected until their owning phase.

@@ -448,6 +448,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		})
 	}
 
+	audit := newFlowAudit(maxAuditedFlows, auditFlowTTL, time.Now)
 	be.SetDecider(func(p policy.Packet) policy.Verdict {
 		start := time.Now()
 		v := d.king.Process(p)
@@ -476,6 +477,13 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.metrics.ObservePacket(metrics.VerdictLabels{
 			ActionIdx: actionIdx, ProtocolIdx: protoIdx, StateIdx: stateIdx,
 		}, time.Since(start))
+		if v.Log && v.Matched && audit.first(flowKeyOf(p)) {
+			d.log.Info("policy match (log: true)",
+				"rule", v.RuleID,
+				"action", v.Action.String(),
+				"src", p.Src.String(), "dst", p.Dst.String(),
+				"src_port", p.SrcPort, "dst_port", p.DstPort)
+		}
 		return v
 	})
 
