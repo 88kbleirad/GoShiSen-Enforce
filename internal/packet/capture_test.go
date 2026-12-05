@@ -3,6 +3,7 @@ package packet
 import (
 	"context"
 	"encoding/binary"
+	"os"
 	"runtime"
 	"sync"
 	"testing"
@@ -425,6 +426,128 @@ func TestRunGoroutinesExitOnCancel(t *testing.T) {
 			t.Fatalf("goroutines leaked after Run: %d > %d", n, before)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// fakeSocket is an in-memory netlink.Socket: it replays scripted receive
+// batches and records what was sent. It exercises the config-ACK path
+// without a kernel.
+type fakeSocket struct {
+	recv [][]netlink.Message
+	sent []netlink.Message
+}
+
+func (f *fakeSocket) Send(m netlink.Message) (netlink.Message, error) {
+	f.sent = append(f.sent, m)
+	return m, nil
+}
+
+func (f *fakeSocket) Receive() ([]netlink.Message, error) {
+	if len(f.recv) == 0 {
+		return nil, os.ErrDeadlineExceeded
+	}
+	msgs := f.recv[0]
+	f.recv = f.recv[1:]
+	return msgs, nil
+}
+
+// TestClassifyConfigReply pins how a message read while waiting for a
+// config ACK is classified: only an NFQUEUE packet message may be
+// verdicted, everything else is ignored, and an NLMSG_ERROR ends the wait.
+func TestClassifyConfigReply(t *testing.T) {
+	cases := []struct {
+		name string
+		typ  netlink.HeaderType
+		want configReply
+	}{
+		{"ack", netlink.Error, replyAck},
+		{"packet", queueMsg(nfqnlMsgPacket), replyPacket},
+		{"config", queueMsg(nfqnlMsgConfig), replyIgnore},
+		{"verdict", queueMsg(nfqnlMsgVerdict), replyIgnore},
+	}
+	for _, c := range cases {
+		m := netlink.Message{Header: netlink.Header{Type: c.typ}}
+		if got := classifyConfigReply(m); got != c.want {
+			t.Errorf("%s: classifyConfigReply = %d, want %d", c.name, got, c.want)
+		}
+	}
+}
+
+// TestSendVerdictsQueuedPacketsDuringConfigAck is the invariant the
+// config-ACK fix exists for: conn.Send does not consume the reply, so an
+// NFQUEUE packet message can be read before the ACK. It must be verdicted,
+// never discarded — a discarded packet is never received again and sits
+// unverdicted in the kernel queue until the daemon rebinds.
+func TestSendVerdictsQueuedPacketsDuringConfigAck(t *testing.T) {
+	conn, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		t.Skipf("cannot open a netfilter netlink socket: %v", err)
+	}
+	defer conn.Close()
+
+	packet := netlink.Message{
+		Header: netlink.Header{Type: queueMsg(nfqnlMsgPacket)},
+		Data: append(attr(nfqaPacketHdr, []byte{0, 0, 0, 7}),
+			attr(nfqaPayload, buildIPv4(0, 6, "10.0.0.1", "10.0.0.2", 0, 0, 5, tcp4(1, 2, 0)))...),
+	}
+	ack := netlink.Message{Header: netlink.Header{Type: netlink.Error}}
+	sock := &fakeSocket{recv: [][]netlink.Message{{packet}, {ack}}}
+
+	// b.conn receives the verdict; the fake socket supplies the reads.
+	b := &Backend{conn: conn, conn6: conn, queue: 0, maxlen: 1024}
+	if err := b.send(sock, afInet, netlink.Message{Header: netlink.Header{Type: queueMsg(nfqnlMsgConfig)}}); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if got := b.Stats.PacketsSeen.Load(); got != 1 {
+		t.Errorf("PacketsSeen = %d, want 1: the packet read while waiting for the config ACK was discarded", got)
+	}
+	if got := b.Stats.VerdictsSent.Load(); got != 1 {
+		t.Errorf("VerdictsSent = %d, want 1 (every packet gets a verdict)", got)
+	}
+}
+
+// TestRecvBackoffBounded pins the receive-error backoff: it grows then
+// caps, so a wedged socket cannot spin the CPU and the retry delay stays
+// bounded.
+func TestRecvBackoffBounded(t *testing.T) {
+	if got := recvBackoff(1); got != recvBaseBackoff {
+		t.Errorf("recvBackoff(1) = %v, want %v", got, recvBaseBackoff)
+	}
+	if recvBackoff(2) <= recvBackoff(1) {
+		t.Error("recvBackoff must grow with the failure count")
+	}
+	if got, want := recvBackoff(1000), recvBaseBackoff<<6; got != want {
+		t.Errorf("recvBackoff cap = %v, want %v", got, want)
+	}
+}
+
+// TestRunSocketGivesUpAfterConsecutiveErrors pins the other half of the
+// fix: a socket that fails on every receive must let runSocket return, so
+// the daemon restarts instead of spinning forever.
+func TestRunSocketGivesUpAfterConsecutiveErrors(t *testing.T) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		t.Skipf("cannot open a netfilter netlink socket: %v", err)
+	}
+	c.Close() // every subsequent Receive fails permanently
+
+	oldN, oldB := maxConsecutiveRecvErrors, recvBaseBackoff
+	maxConsecutiveRecvErrors, recvBaseBackoff = 3, time.Millisecond
+	defer func() { maxConsecutiveRecvErrors, recvBaseBackoff = oldN, oldB }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	b := &Backend{conn: c, queue: 0, maxlen: 1024}
+	done := make(chan error, 1)
+	go func() { done <- b.runSocket(ctx, c, afInet) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("runSocket returned nil on a permanently failing socket")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("runSocket did not give up on a permanently failing socket (spins forever)")
 	}
 }
 

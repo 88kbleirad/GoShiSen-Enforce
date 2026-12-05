@@ -302,11 +302,11 @@ func (b *Backend) configureFamily(family uint8, queue uint16, c *netlink.Conn) e
 	ctFlags := msgs[len(msgs)-1]
 	msgs = msgs[:len(msgs)-1]
 	for _, m := range msgs {
-		if err := b.send(c, m); err != nil {
+		if err := b.send(c, family, m); err != nil {
 			return fmt.Errorf("nfqueue config: %w", err)
 		}
 	}
-	if err := b.send(c, ctFlags); err != nil {
+	if err := b.send(c, family, ctFlags); err != nil {
 		if ctFlagsTolerable(err) {
 			return nil
 		}
@@ -382,23 +382,60 @@ func configMsg(gen nfgenmsg, attrs ...[]byte) netlink.Message {
 	}
 }
 
-func (b *Backend) send(c *netlink.Conn, m netlink.Message) error {
+// configReply classifies one message read while waiting for a config ACK.
+type configReply int
+
+const (
+	replyIgnore configReply = iota // not addressed to us; ignore
+	replyAck                       // the requested acknowledgment
+	replyPacket                    // an NFQUEUE packet message
+)
+
+func classifyConfigReply(m netlink.Message) configReply {
+	switch {
+	case m.Header.Type == netlink.Error:
+		return replyAck
+	case m.Header.Type == queueMsg(nfqnlMsgPacket):
+		return replyPacket
+	default:
+		return replyIgnore
+	}
+}
+
+// configSocket is the subset of *netlink.Conn the config-ACK wait uses. It
+// is an interface so the ACK path can be tested without a kernel.
+type configSocket interface {
+	Send(m netlink.Message) (netlink.Message, error)
+	Receive() ([]netlink.Message, error)
+}
+
+func (b *Backend) send(c configSocket, family uint8, m netlink.Message) error {
 	if _, err := c.Send(m); err != nil {
 		return err
 	}
 	// Wait for the kernel acknowledgment. A netlink ACK is an
 	// NLMSG_ERROR message (type Error) with error=0; an error response
 	// has error!=0 and is surfaced by conn.Receive as an error (see
-	// mdlayher checkMessage). So the first message we successfully
-	// receive after a request is the ACK.
+	// mdlayher checkMessage). So the next message carrying an Error is
+	// the ACK.
+	//
+	// conn.Send does not consume the reply, so NFQUEUE packet messages
+	// queued on the same socket can be read here first. Verdict them
+	// instead of discarding them: a discarded packet would never be
+	// received again and would sit unverdicted in the kernel queue.
+	// b.decide is nil during configuration, so such a packet DROPs
+	// (fail-closed).
 	for {
 		msgs, err := c.Receive()
 		if err != nil {
 			return err
 		}
-		for _, m := range msgs {
-			if m.Header.Type == netlink.Error {
+		for _, msg := range msgs {
+			switch classifyConfigReply(msg) {
+			case replyAck:
 				return nil
+			case replyPacket:
+				b.handlePacket(family, msg)
 			}
 		}
 	}
@@ -427,8 +464,28 @@ func (b *Backend) Run(ctx context.Context) error {
 	return firstErr
 }
 
+// maxConsecutiveRecvErrors bounds a permanently failing socket: after this
+// many consecutive non-timeout receive failures runSocket returns, so Run
+// fails and the daemon restarts instead of spinning. A var so tests can
+// shrink it.
+var maxConsecutiveRecvErrors = 32
+
+// recvBaseBackoff is the delay before the first retry after a receive
+// failure; it doubles per consecutive failure, capped at recvBackoff(7).
+var recvBaseBackoff = 10 * time.Millisecond
+
+// recvBackoff returns the delay before retrying after n consecutive receive
+// failures.
+func recvBackoff(n int) time.Duration {
+	if n > 7 {
+		n = 7
+	}
+	return recvBaseBackoff << uint(n-1)
+}
+
 func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) error {
 	c.SetDeadline(time.Time{}) // #nosec G104 -- clearing a lingering deadline cannot fail meaningfully
+	consecutive := 0
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -440,12 +497,28 @@ func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) 
 				return nil
 			}
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
+				consecutive = 0
 				continue // deadline fired; check ctx again
 			}
+			consecutive++
 			b.Stats.ReceiveErrors.Add(1)
 			b.noteError("receive")
+			// A failing Receive returns immediately, so a bare continue
+			// would spin the CPU. Back off: a transient error (e.g.
+			// ENOBUFS) recovers, while a permanent one (e.g. a closed
+			// socket) reaches the threshold and returns, so the daemon
+			// restarts instead of wedging at 100% CPU.
+			if consecutive >= maxConsecutiveRecvErrors {
+				return fmt.Errorf("receive: %d consecutive failures: %w", consecutive, err)
+			}
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(recvBackoff(consecutive)):
+			}
 			continue
 		}
+		consecutive = 0
 		for i := range msgs {
 			m := msgs[i]
 			if m.Header.Type != queueMsg(nfqnlMsgPacket) {
