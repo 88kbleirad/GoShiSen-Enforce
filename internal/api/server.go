@@ -272,6 +272,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// storeError logs the real store error and sends a generic detail to the
+// client: store errors embed filesystem paths, which a rebound page could
+// otherwise read over the unauthenticated GET endpoints.
+func (s *Server) storeError(w http.ResponseWriter, r *http.Request, status int, code, detail string, err error) {
+	if s.log != nil {
+		s.log.Warn("api: store error", "path", r.URL.Path, "remote", remoteIP(r), "code", code, "error", err.Error())
+	}
+	writeError(w, status, code, detail)
+}
+
 // ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
@@ -386,7 +396,7 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	cur, err := s.store.Active()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	if cur == "" {
@@ -395,7 +405,7 @@ func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := s.store.ReadPolicy(cur)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	snap := s.king.Snapshot()
@@ -413,7 +423,7 @@ func (s *Server) handleListVersions(w http.ResponseWriter, r *http.Request) {
 	}
 	versions, err := s.store.List()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	active, _ := s.store.Active()
@@ -491,7 +501,7 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 
 	active, err := s.store.Active()
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	if req.BaseVersion != active {
@@ -505,17 +515,17 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 	next, err := s.store.NextVersion()
 	if err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	if err := s.store.WritePolicy(next, []byte(req.Policy)); err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
-		writeError(w, http.StatusConflict, "store_write_failed", err.Error())
+		s.storeError(w, r, http.StatusConflict, "store_write_failed", "could not persist the policy version", err)
 		return
 	}
 	if err := s.store.SetActive(next); err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	s.king.Replace(snap)
@@ -552,7 +562,7 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 
 	data, err := s.store.ReadPolicy(target)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "unknown_version", err.Error())
+		s.storeError(w, r, http.StatusNotFound, "unknown_version", "no such policy version", err)
 		return
 	}
 	snap, err := policy.Compile(data)
@@ -569,7 +579,7 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 	active, err := s.store.Active()
 	if err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	if req.BaseVersion != active {
@@ -581,7 +591,7 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.store.SetActive(target); err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
 	}
 	s.king.Replace(snap)

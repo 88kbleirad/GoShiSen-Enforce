@@ -151,25 +151,27 @@ var verdictBufPool = sync.Pool{
 
 // Stats exposes backend counters.
 type Stats struct {
-	PacketsSeen  atomic.Uint64
-	VerdictsSent atomic.Uint64
-	Accepted     atomic.Uint64
-	Dropped      atomic.Uint64
-	ParseErrors  atomic.Uint64
-	SendErrors   atomic.Uint64
-	Panics       atomic.Uint64
+	PacketsSeen   atomic.Uint64
+	VerdictsSent  atomic.Uint64
+	Accepted      atomic.Uint64
+	Dropped       atomic.Uint64
+	ParseErrors   atomic.Uint64
+	SendErrors    atomic.Uint64
+	ReceiveErrors atomic.Uint64
+	Panics        atomic.Uint64
 }
 
 // Counters is a plain, race-safe snapshot of Stats for logging and
 // interface boundaries.
 type Counters struct {
-	PacketsSeen  uint64
-	VerdictsSent uint64
-	Accepted     uint64
-	Dropped      uint64
-	ParseErrors  uint64
-	SendErrors   uint64
-	Panics       uint64
+	PacketsSeen   uint64
+	VerdictsSent  uint64
+	Accepted      uint64
+	Dropped       uint64
+	ParseErrors   uint64
+	SendErrors    uint64
+	ReceiveErrors uint64
+	Panics        uint64
 }
 
 func (b *Backend) noteError(kind string) {
@@ -187,13 +189,14 @@ func (b *Backend) SetErrorObserver(observe func(kind string)) {
 // Counters returns a snapshot of the backend counters.
 func (b *Backend) Counters() Counters {
 	return Counters{
-		PacketsSeen:  b.Stats.PacketsSeen.Load(),
-		VerdictsSent: b.Stats.VerdictsSent.Load(),
-		Accepted:     b.Stats.Accepted.Load(),
-		Dropped:      b.Stats.Dropped.Load(),
-		ParseErrors:  b.Stats.ParseErrors.Load(),
-		SendErrors:   b.Stats.SendErrors.Load(),
-		Panics:       b.Stats.Panics.Load(),
+		PacketsSeen:   b.Stats.PacketsSeen.Load(),
+		VerdictsSent:  b.Stats.VerdictsSent.Load(),
+		Accepted:      b.Stats.Accepted.Load(),
+		Dropped:       b.Stats.Dropped.Load(),
+		ParseErrors:   b.Stats.ParseErrors.Load(),
+		SendErrors:    b.Stats.SendErrors.Load(),
+		ReceiveErrors: b.Stats.ReceiveErrors.Load(),
+		Panics:        b.Stats.Panics.Load(),
 	}
 }
 
@@ -439,7 +442,7 @@ func (b *Backend) runSocket(ctx context.Context, c *netlink.Conn, family uint8) 
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
 				continue // deadline fired; check ctx again
 			}
-			b.Stats.SendErrors.Add(1)
+			b.Stats.ReceiveErrors.Add(1)
 			b.noteError("receive")
 			continue
 		}
