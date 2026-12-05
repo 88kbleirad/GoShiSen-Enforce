@@ -611,6 +611,47 @@ func TestRunSocketSurvivesSustainedTransientErrors(t *testing.T) {
 	}
 }
 
+// TestRunSocketTransientErrorsDrainWithoutSleep pins the reaction to a netlink
+// buffer overflow: keep reading. With the default backoff (10 ms doubling to
+// 640 ms) this burst would take over 100 s if transient errors slept, so the
+// elapsed-time bound and the 5 s progress deadline are the observable.
+func TestRunSocketTransientErrorsDrainWithoutSleep(t *testing.T) {
+	const bursts = 200
+	steps := make([]fakeStep, 0, bursts)
+	for range bursts {
+		steps = append(steps, fakeStep{err: os.NewSyscallError("recvmsg", unix.ENOBUFS)})
+	}
+	// Deliberately no override: the production default backoff.
+
+	ctx, cancel := context.WithCancel(context.Background())
+	b := &Backend{queue: 0, maxlen: 1024}
+	done := make(chan error, 1)
+	start := time.Now()
+	go func() { done <- b.runSocket(ctx, &fakeSocket{steps: steps}, afInet) }()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for b.Stats.ReceiveErrors.Load() < bursts && time.Now().Before(deadline) {
+		select {
+		case err := <-done:
+			t.Fatalf("runSocket returned (%v) after %d transient errors", err, b.Stats.ReceiveErrors.Load())
+		default:
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if got := b.Stats.ReceiveErrors.Load(); got != bursts {
+		t.Fatalf("ReceiveErrors = %d, want %d after 5 s: transient errors are sleeping", got, bursts)
+	}
+	if elapsed := time.Since(start); elapsed > 250*time.Millisecond {
+		t.Errorf("draining %d transient errors took %v; transient errors must not sleep", bursts, elapsed)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runSocket did not exit after cancel")
+	}
+}
+
 // TestNormalizeOptions pins the bind-option bounds: the kernel reads
 // NFQA_CFG_QUEUE_MAXLEN as a __u32, so a larger maxlen would wrap in the
 // conversion in normalizeOptions, and the queue number must fit a u16.

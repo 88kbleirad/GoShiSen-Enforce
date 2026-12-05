@@ -472,8 +472,9 @@ func (b *Backend) Run(ctx context.Context) error {
 // shrink it.
 var maxConsecutiveRecvErrors = 32
 
-// recvBaseBackoff is the delay before the first retry after a receive
-// failure; it doubles per consecutive failure, capped at recvBackoff(7).
+// recvBaseBackoff is the delay before the first retry after a permanent
+// receive failure (transient errors do not sleep); it doubles per consecutive
+// failure, capped at recvBackoff(7).
 var recvBaseBackoff = 10 * time.Millisecond
 
 // recvBackoff returns the delay before retrying after n consecutive receive
@@ -498,7 +499,7 @@ func recvErrorTransient(err error) bool {
 
 func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) error {
 	c.SetDeadline(time.Time{}) // #nosec G104 -- clearing a lingering deadline cannot fail meaningfully
-	streak, fatal := 0, 0
+	fatal := 0
 	for {
 		if ctx.Err() != nil {
 			return nil
@@ -510,21 +511,25 @@ func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) e
 				return nil
 			}
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				streak, fatal = 0, 0
+				fatal = 0
 				continue // deadline fired; check ctx again
 			}
-			// A failing Receive returns immediately, so a bare continue
-			// would spin the CPU: back off. streak drives the delay (it
-			// grows across any error); fatal counts only non-transient
-			// errors, so a dead socket reaches the limit and Run returns
-			// (the daemon restarts) while a sustained ENOBUFS flood keeps
-			// enforcing instead of restarting.
-			streak++
+			// A transient error (kernel buffer pressure: ENOBUFS, EINTR,
+			// EAGAIN, ENOMEM) means the socket is alive, and the right
+			// reaction to a netlink buffer overflow is to keep reading:
+			// no sleep, so the queue drains as fast as the kernel
+			// delivers. noteError feeds only the counter metric (no
+			// per-error log line), so a flood cannot flood the log.
 			if recvErrorTransient(err) {
 				fatal = 0
-			} else {
-				fatal++
+				b.Stats.ReceiveErrors.Add(1)
+				b.noteError("receive")
+				continue
 			}
+			// A permanent or unknown error would spin if retried
+			// immediately: back off exponentially and give up at the
+			// limit, so Run returns and the supervisor restarts.
+			fatal++
 			b.Stats.ReceiveErrors.Add(1)
 			b.noteError("receive")
 			if fatal >= maxConsecutiveRecvErrors {
@@ -533,11 +538,11 @@ func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) e
 			select {
 			case <-ctx.Done():
 				return nil
-			case <-time.After(recvBackoff(streak)):
+			case <-time.After(recvBackoff(fatal)):
 			}
 			continue
 		}
-		streak, fatal = 0, 0
+		fatal = 0
 		for i := range msgs {
 			m := msgs[i]
 			if m.Header.Type != queueMsg(nfqnlMsgPacket) {
