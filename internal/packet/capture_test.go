@@ -3,6 +3,7 @@ package packet
 import (
 	"context"
 	"encoding/binary"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -377,6 +378,56 @@ func TestRunSocketReceiveErrorKind(t *testing.T) {
 	}
 	if kinds[0] != "receive" {
 		t.Fatalf("first backend error kind = %q, want %q", kinds[0], "receive")
+	}
+	// The counter snapshot must attribute it the same way: a receive-side
+	// failure must not land in SendErrors.
+	if got := b.Stats.ReceiveErrors.Load(); got == 0 {
+		t.Error("ReceiveErrors not incremented for a failed Receive")
+	}
+	if got := b.Stats.SendErrors.Load(); got != 0 {
+		t.Errorf("SendErrors = %d, want 0 for a receive-side failure", got)
+	}
+}
+
+// TestRunGoroutinesExitOnCancel guards the Run lifecycle (issue #205): the
+// two per-family socket goroutines must exit once the context is cancelled,
+// so a reload or daemon stop cannot leak one goroutine each time.
+func TestRunGoroutinesExitOnCancel(t *testing.T) {
+	c, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		t.Skipf("cannot open a netfilter netlink socket: %v", err)
+	}
+	defer c.Close()
+	c6, err := netlink.Dial(unix.NETLINK_NETFILTER, nil)
+	if err != nil {
+		t.Skipf("cannot open a second netfilter netlink socket: %v", err)
+	}
+	defer c6.Close()
+
+	b := &Backend{conn: c, conn6: c6, queue: 0, maxlen: 1024}
+	before := runtime.NumGoroutine()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+	time.Sleep(50 * time.Millisecond) // let both runSocket goroutines enter the loop
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return after the context was cancelled")
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		n := runtime.NumGoroutine()
+		if n <= before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("goroutines leaked after Run: %d > %d", n, before)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
