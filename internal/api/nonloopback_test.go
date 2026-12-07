@@ -114,7 +114,7 @@ func TestWarnIfExposedOnlyBeyondLoopback(t *testing.T) {
 				t.Fatalf("warn count = %d, want %d; log:\n%s", got, tc.want, strings.Join(l.lines, "\n"))
 			}
 			if tc.want == 1 {
-				for _, want := range []string{"non-loopback", "require_token_for_reads", "metrics_token_required", "not rate limited"} {
+				for _, want := range []string{"non-loopback", "require_token_for_reads", "metrics_token_required", "rate limited per source"} {
 					if !l.contains(want) {
 						t.Errorf("warning does not mention %q; log:\n%s", want, strings.Join(l.lines, "\n"))
 					}

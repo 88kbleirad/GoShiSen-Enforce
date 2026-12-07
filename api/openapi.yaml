@@ -12,6 +12,9 @@ info:
     new policy uses optimistic concurrency: include the `base_version`
     you observed; if the active version has moved on, the request fails
     with 409 so concurrent clients never silently overwrite each other.
+    Failed bearer-token attempts are rate limited per source when the
+    listener is bound beyond loopback: 5 failures within a minute answer
+    429 with `Retry-After` until the lockout expires.
 servers:
   - url: http://127.0.0.1:8080/v1
 security: []
@@ -68,6 +71,8 @@ paths:
                   previous: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '409':
           $ref: '#/components/responses/Conflict'
         '413':
@@ -122,6 +127,8 @@ paths:
                   default_action: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '413':
           $ref: '#/components/responses/TooLarge'
         '422':
@@ -163,6 +170,8 @@ paths:
                   previous: {type: string}
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
@@ -243,6 +252,15 @@ components:
   responses:
     Unauthorized:
       description: Missing or invalid bearer token
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+    TooManyRequests:
+      description: Too many failed bearer-token attempts from this source (locked out)
+      headers:
+        Retry-After:
+          description: Seconds until the lockout expires
+          schema: {type: integer}
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
