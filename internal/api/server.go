@@ -3,6 +3,9 @@
 // Properties:
 //   - binds to 127.0.0.1 by default (localhost only)
 //   - administrative operations require a bearer token
+//   - repeated failed bearer-token attempts from one source are throttled
+//     (429 with Retry-After) when the listener is bound beyond loopback,
+//     see authThrottle
 //   - request bodies are bounded (MaxBodyBytes)
 //   - read/write/idle timeouts are set on the HTTP server
 //   - errors are structured JSON {"error": code, "detail": msg}
@@ -49,6 +52,10 @@ type Logger interface {
 type Server struct {
 	mu    *sync.Mutex // shared policy-mutation lock (nil → own)
 	token string
+	// throttle charges repeated failed bearer-token attempts per source
+	// (F-01); throttleApplies reports when it is active. The zero value is
+	// ready to use.
+	throttle authThrottle
 	// requireTokenForReads / metricsTokenRequired are opt-in hardening
 	// switches: they only take effect when a token is configured.
 	requireTokenForReads bool
@@ -190,7 +197,8 @@ func (s *Server) Addr() string {
 // bound beyond loopback. It runs after net.Listen has succeeded, so the
 // exposure is real: with a token configured the GET endpoints stay
 // unauthenticated unless require_token_for_reads / metrics_token_required
-// is set, and failed bearer-token attempts are not rate limited.
+// is set, and failed bearer-token attempts are rate limited per source
+// (see authThrottle).
 func (s *Server) warnIfExposed() {
 	if s.log == nil {
 		return
@@ -202,7 +210,7 @@ func (s *Server) warnIfExposed() {
 	if config.IsLoopbackAPIHost(host) {
 		return
 	}
-	s.log.Warn("api listener bound to a non-loopback address: the API is reachable from the network; the GET endpoints are unauthenticated unless require_token_for_reads / metrics_token_required is set; failed bearer-token attempts are not rate limited, so use a long random token",
+	s.log.Warn("api listener bound to a non-loopback address: the API is reachable from the network; the GET endpoints are unauthenticated unless require_token_for_reads / metrics_token_required is set; failed bearer-token attempts are rate limited per source, but use a long random token",
 		"api_host", host)
 }
 
@@ -312,14 +320,56 @@ func (s *Server) requireReadAuth(w http.ResponseWriter, r *http.Request, action 
 
 // requireAuth enforces authentication for an administrative operation and
 // audit-logs the outcome. It returns false when the caller must stop.
+//
+// A source inside a lockout is answered 429 before the token is even
+// compared, so a guessing client pays a delay it cannot skip; the lockout is
+// audited once, when it starts (see authThrottle). With no token configured
+// there is no credential to guess and nothing to throttle: the request is
+// simply refused.
 func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request, action string) bool {
+	source := remoteIP(r)
+	throttled := s.throttleApplies()
+	if throttled {
+		if retryAfter, locked := s.throttle.locked(source); locked {
+			// Ceil to whole seconds; Retry-After carries no sub-second form.
+			seconds := int((retryAfter + time.Second - 1) / time.Second)
+			if seconds < 1 {
+				seconds = 1
+			}
+			w.Header().Set("Retry-After", strconv.Itoa(seconds))
+			writeError(w, http.StatusTooManyRequests, "rate_limited",
+				"too many failed bearer-token attempts; retry after the Retry-After delay")
+			return false
+		}
+	}
 	if !s.authorized(r) {
 		// Never log the presented credential.
 		s.audit(r, action, "denied", "", "missing or invalid token")
+		if throttled {
+			if lockout, started := s.throttle.noteFailure(source); started {
+				s.audit(r, action, "throttled", "", "too many failed bearer-token attempts; locked out for "+lockout.String())
+			}
+		}
 		writeError(w, http.StatusUnauthorized, "unauthorized", "valid bearer token required")
 		return false
 	}
+	if throttled {
+		s.throttle.noteSuccess(source)
+	}
 	return true
+}
+
+// throttleApplies reports whether failed-auth throttling is active: only when
+// a token is configured AND the listener is bound beyond loopback.
+//
+// The accounting key is the TCP peer address, and every local client shares
+// 127.0.0.1 on a loopback-bound listener: throttling there would let any local
+// process lock every other local client out of the API, for no gain against a
+// remote attacker (there is none — the listener is not reachable from the
+// network). The exposed case, which is what the finding is about, is
+// throttled. loopbackBound is set by Serve before any request is handled.
+func (s *Server) throttleApplies() bool {
+	return s.token != "" && !s.loopbackBound.Load()
 }
 
 func constantTimeEqual(a, b string) bool {
@@ -351,7 +401,7 @@ func (s *Server) audit(r *http.Request, action, outcome, version, detail string)
 	if detail != "" {
 		args = append(args, "detail", detail)
 	}
-	if outcome == "denied" {
+	if outcome == "denied" || outcome == "throttled" {
 		s.log.Warn("admin action", args...)
 		return
 	}
