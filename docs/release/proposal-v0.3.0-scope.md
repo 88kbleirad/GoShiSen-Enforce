@@ -1,8 +1,8 @@
 # Proposal — v0.3.0 scope (after v0.2.11)
 
-**Status: scope decided from `main`; release not cut.** Base: `main` at
-`8f30904a89f20252e0266167a2ec7a91ece11ca6` (2026-12-06). The v0.2.11 tag is
-`8b744fa0b0800a8096ef1d3f78af459b372dd0c1` (tag object
+**Status: scope decided and the prep commits landed on `main`; release not
+cut.** Base: `main` at `8f30904a89f20252e0266167a2ec7a91ece11ca6` (2026-12-06).
+The v0.2.11 tag is `8b744fa0b0800a8096ef1d3f78af459b372dd0c1` (tag object
 `2065622911d4bde35d7857f1cb4aec2781642dc1`); **16 commits** have landed since,
 all through merged PRs. Toolchain unchanged: **go1.27.4**
 (`packaging/go-toolchain.env`).
@@ -12,6 +12,23 @@ CI on the base: `main` run
 = **success** (21 jobs, including the privileged `integration (real netns lab)`,
 `openwrt e2e` and `openwrt e2e v6 stateful`); PR checks 42/42 on the last
 commit merged (#230).
+
+**Prep record (2026-12-07).** Two commits landed on `main` after the base, both
+42/42 checks green as PRs:
+
+| PR | merge commit | merged (UTC) | content |
+| --- | --- | --- | --- |
+| #231 | `bdf27bf37b8f1c8e5bc8883190688993306617ec` | 2026-12-07T05:42:58Z | `openwrt/Makefile`: `PKG_VERSION:=0.3.0`, `PKG_RELEASE:=1` (pre-tag bump) |
+| #232 | `666e7fa13bf811047a80158336ed41403681a658` | 2026-12-07T05:43:21Z | this file + `docs/release/v0.3.0-notes.md` |
+
+Step 1 of `scripts/release-run.sh --execute` then ran on `main` `666e7fa` and
+passed (`PASS: pre-tag pin/version agreement gate passed (tag v0.3.0)`); the
+run halted at step 2, the tag, with exit 5 as designed. Evidence:
+`~/release-evidence/v0.3.0-20261207T054507Z/run.md` (step-1 output sha256
+`9b5c11852c3d3cf9afb5a7221a7e155aad1e681ca447d643357a557b816ba7b8`). CI on
+`666e7fa` is run
+[47758396658](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/47758396658):
+**success**, 21/21 jobs.
 
 **Version: `v0.3.0`, not `v0.2.12`.** Four operator-visible behaviour changes,
 one of them a refusal that breaks a working deployment (§ *Breaking /
@@ -81,15 +98,20 @@ not a new key.
    `nft delete table` failure is surfaced with nft's output and a non-zero
    exit; the `apk del` prerm path still ignores the status by design.
 
-## Gates still to run (none of these has run for v0.3.0)
+## Gates (gate 1 closed 2026-12-07; the rest have not run for v0.3.0)
 
-1. **Pre-tag version bump PR.** `openwrt/Makefile` still carries
-   `PKG_VERSION:=0.2.11` / `PKG_SOURCE_VERSION:=8b744fa…` (the v0.2.11 pin), so
-   `scripts/release-pretag-check.sh --tag v0.3.0` (release-run step 1) **fails
-   today**. The bump to `0.3.0` must be on `main` before the tag.
+1. **Pre-tag version bump PR (#231) — closed 2026-12-07.** Merged as
+   `bdf27bf`; `main` now carries `PKG_VERSION:=0.3.0` /
+   `PKG_SOURCE_VERSION:=8b744fa…` (the v0.2.11 pin, set by #212) and
+   `PKG_RELEASE:=1`. `scripts/release-pretag-check.sh --tag v0.3.0` (release-run
+   step 1) **passes** on `666e7fa`; the next F-01 run is step 2's, pinned to the
+   commit that is tagged.
 2. **`scripts/release-run.sh --tag v0.3.0 --dry-run`** — 12 steps, printed
-   clean (verified 2026-12-06, rc 0, mutates nothing). [`docs/release/release-run.md`](release-run.md)
-3. **Steps 1-2 (agent/mantainer):** F-01 pre-tag gate; annotated tag + push.
+   clean (verified 2026-12-07 on `666e7fa`, rc 0, mutates nothing). [`docs/release/release-run.md`](release-run.md)
+3. **Step 1 (agent) — closed 2026-12-07:** F-01 pre-tag gate exited 0 on
+   `666e7fa`, and the run then halted at step 2 (exit 5) as designed.
+   **Step 2 (maintainer):** annotated tag + push, with the F-01 gate pinned to
+   the tagged commit.
 4. **Step 3:** release workflow `validate → build → sign`, draft release from
    the tag (`--draft`; never auto-publishes).
 5. **Step 4:** post-tag pin PR (`openwrt/Makefile` only) — `PKG_SOURCE_VERSION`
