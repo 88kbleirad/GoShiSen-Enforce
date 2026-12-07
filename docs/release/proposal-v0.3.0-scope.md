@@ -30,6 +30,24 @@ run halted at step 2, the tag, with exit 5 as designed. Evidence:
 [47758396658](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/47758396658):
 **success**, 21/21 jobs.
 
+**Pre-tag build rehearsal (2026-12-07).** CI on the tag candidate `1e3c75d` is
+run
+[47760300586](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/47760300586)
+= **success, 21/21 jobs** (including the privileged `integration (real netns
+lab)` and both QEMU e2e jobs). A *test* build of the committed
+recipe at the tag candidate (`1e3c75d`, clean tree) was run before the tag
+exists, to prove the `PKG_VERSION` bump did not break the SDK build path:
+`scripts/build-apk-release.sh --commit 1e3c75d… --pkg-release 99 --label dry`
+in the digest-pinned SDK (`a17d6436…`) with the pinned `go1.27.4` root.
+PASS in ~8 min: apk `7c8c7065…` (3,289,955 B), payload `b1b2f7cb…`
+(`--version` → `goshisen 0.3.0`, static, buildinfo go1.27.4), unsigned
+(`UNTRUSTED signature`, as required), `APK-BUILD-MANIFEST-CHECK-PASS`,
+`S-005-APK-PAYLOAD-GO-GATE-PASS`. Evidence:
+`~/release-evidence/v0.3.0-pretag-build-dryrun-20261207/` (`REPORT.md`,
+`SHA256SUMS`, manifest, artifacts, container logs). This is **not** release
+evidence: the payload comes from the unchanged v0.2.11 source pin, and the
+release's own A/B build is still step 5.
+
 **Version: `v0.3.0`, not `v0.2.12`.** Four operator-visible behaviour changes,
 one of them a refusal that breaks a working deployment (§ *Breaking /
 upgrade items*), make this a minor bump under semver 0.y.z.
@@ -115,7 +133,16 @@ not a new key.
 4. **Step 3:** release workflow `validate → build → sign`, draft release from
    the tag (`--draft`; never auto-publishes).
 5. **Step 4:** post-tag pin PR (`openwrt/Makefile` only) — `PKG_SOURCE_VERSION`
-   = the v0.3.0 tag commit + derived `PKG_MIRROR_HASH`.
+   = the v0.3.0 tag commit + derived `PKG_MIRROR_HASH`. The hash **must** be
+   derived at that commit: it is version-entangled, because the SDK tars the
+   source under `PKG_SOURCE_SUBDIR=$(PKG_NAME)-$(PKG_VERSION)`. The pre-tag
+   rehearsal measured the effect on the same source pin (`8b744fa…`):
+   `goshisen-0.2.11.tar.zst` = 601,951 B `9e3058b0…` (the value on `main` now),
+   `goshisen-0.3.0.tar.zst` = 602,005 B `ea2afd56…`. So `9e3058b0…` can never be
+   reused for a 0.3.0 build; the zero-hash two-pass derives the right one in
+   ~2 min. The PR should also restate the `PKG_MIRROR_HASH` comment, which still
+   documents the 0.2.11 tarball name and size (comments are excluded from
+   `check-apk-build-manifest.sh`'s normalized comparison).
 6. **Step 5:** apk build A/B from the **pin commit** (`check-apk-build-pin.sh`
    refuses the tag commit), ~1.7 GB scratch, 10-30 min per build.
 7. **Step 6:** `check-apk-build-manifest.sh` A/B equality +
@@ -125,11 +152,17 @@ not a new key.
    changed, so both smoke runs are mandatory: unsigned VM smoke (pristine
    no-daemon image) and the **signed-apk upgrade smoke with a step-10 verdict**
    (`scripts/release-verdict.sh check`), which step 11 requires before it will
-   publish. Run under `sudo` (the harness needs root; `sudo` inside a script
-   fails in this sandbox).
+   publish. Run under `sudo` (the harness needs root): passwordless `sudo` is
+   available in this sandbox and the QEMU lab ran here for v0.2.11
+   (`~/release-evidence/v0.2.11-step7-lab/`). There is no `/dev/kvm`, so QEMU
+   runs TCG — slow, but the prior smokes completed.
 9. **Checklist §2 privileged suite** (`scripts/lab.sh up` + `sudo make
    integration`, zero mandatory skips) and §3 security checks, on the release
-   commit.
+   commit. §2 **cannot run in this sandbox**: the inner kernel is built with
+   `# CONFIG_NETFILTER_NETLINK_QUEUE is not set` and has no `/lib/modules`, so
+   the netns NFQUEUE probe fails (`modprobe` FATAL; `queue` rule → ENOENT) even
+   as root. The CI `integration (real netns lab, privileged)` job on the tagged
+   commit is therefore the only §2 evidence; §3 is static and unaffected.
 10. **Steps 8-9:** unsigned apk into the draft; production `apk-sign.yml`
     dispatch (needs the `signing` environment approval).
 11. **Step 11-12:** publish flip (refuses without a step-10 verdict for this
