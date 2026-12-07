@@ -1,0 +1,144 @@
+# Proposal — v0.3.0 scope (after v0.2.11)
+
+**Status: scope decided from `main`; release not cut.** Base: `main` at
+`8f30904a89f20252e0266167a2ec7a91ece11ca6` (2026-12-06). The v0.2.11 tag is
+`8b744fa0b0800a8096ef1d3f78af459b372dd0c1` (tag object
+`2065622911d4bde35d7857f1cb4aec2781642dc1`); **16 commits** have landed since,
+all through merged PRs. Toolchain unchanged: **go1.27.4**
+(`packaging/go-toolchain.env`).
+
+CI on the base: `main` run
+[47606265336](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/47606265336)
+= **success** (21 jobs, including the privileged `integration (real netns lab)`,
+`openwrt e2e` and `openwrt e2e v6 stateful`); PR checks 42/42 on the last
+commit merged (#230).
+
+**Version: `v0.3.0`, not `v0.2.12`.** Four operator-visible behaviour changes,
+one of them a refusal that breaks a working deployment (§ *Breaking /
+upgrade items*), make this a minor bump under semver 0.y.z.
+
+## What is IN v0.3.0 (decided)
+
+Seven audited fixes plus release-process, packaging and docs work. **The
+enforcement path changes in this release** (`internal/packet`,
+`internal/policy`, `internal/hook`) — unlike v0.2.11, which it did not.
+
+| PR | commit | change | operator-visible behaviour |
+| --- | --- | --- | --- |
+| #222 | `72309d8` | `internal/api/server.go`: refuse a non-loopback `Host` header on a loopback listener (`403 forbidden_host`); accepts `localhost.` and `[::1]` spellings | A DNS-rebinding page can no longer read the unauthenticated GET endpoints through a loopback-bound API. **Breaking** for deployments that address the API by a foreign name — see *Breaking / upgrade items* 1. |
+| #223 | `b75442e` | `internal/metrics/metrics.go`: `ObservePacket` incremented every bucket ≥ the observation and `WritePrometheus` accumulated them again, so exported buckets grew quadratically and the last finite bucket exceeded `+Inf` (contract violation for `histogram_quantile`) | `goshisen_packet_verdict_latency_seconds` values change — previously **inflated**. No name or label changed. See *Breaking / upgrade items* 5. |
+| #224 | `56853c0` | `internal/config/config.go`, `internal/store/store.go`: `policy_file` expands `~` once so the checked and opened paths agree; `~` that cannot be resolved is now a validation error; `api_port`/`metrics_port` supplied through a YAML `<<` merge key now set their presence flag (including an explicit `0`); the policy store's temp file is unique (`os.CreateTemp`) instead of a fixed `<name>.tmp` with `O_EXCL` | Two behaviour changes and two fixes — items 2 and 3 below. Valid configs load identically. |
+| #225 | `254402d` | `internal/policy/engine.go`, `internal/app/logaudit.go`: `King.Simulate` uses the read-only path (no longer records accepted connections); `Verdict.Log` is carried and a rule with `log: true` emits one `INFO` line per matched **flow** through a bounded table | `log: true` now produces log lines (it produced none); bounded at 4096 flows/5 min per rule (~13.7 lines/s). See item 4. |
+| #226 | `acb4f62` | `internal/packet/capture.go`: `evaluate`'s results are named, so recovering from a panic sends the **panicking packet's own** DROP instead of a verdict for packet id 0; the library refuses queue 65535 (IPv6 uses `queue+1`, which wrapped to 0) | A malformed packet no longer stalls its queue slot until a rebind, and no unrelated id-0 entry is dropped in its place. `config.validate` already refused queue 65535; the library now agrees. |
+| #228 | `d83e3f2` | `internal/hook/hook.go`: `Cleanup()` no longer discards `nft delete table` failures (it lists the table first; absent = idempotent no-op); `internal/api/server.go`: a store failure returns a generic detail and logs the real error; `internal/packet/capture.go`: a receive failure is counted in a new `ReceiveErrors` counter (reported in the shutdown log) instead of `SendErrors`; goroutine-leak test for `Run` (issue #205) | `goshisen hook cleanup` can now **fail loudly** with nft's output (item 6); GET clients no longer see policy-store filesystem paths in an error body; the shutdown log reports `receive_errors` separately. No new Prometheus metric name. |
+| #230 | `8f30904` | `internal/packet/capture.go`: verdict packets are read during the config ACK; the receive loop is bounded; transient receive errors neither sleep nor count toward the restart limit; the transient-error drain sleeps briefly after 256 | Recovery no longer stalls when the kernel queues verdict packets while the daemon is re-configuring. Re-cut of #220 (see *History*). |
+
+Release-process / packaging / docs / lab tooling (no runtime change):
+#211 `0a3ac53` (placeholder gate), #212 `f9b965e` (v0.2.11 post-tag pin),
+#213 `a2bc417` (disk watchdog really stops the apk build), #214 `2adf06a`,
+#215 `16a0406` (harness cross-checks the staged upgrade payload), #216
+`86e06ec`, #227 `f519891` (v0.2.11 notes true after publication), #217
+`7ee284e` (`apk-verify`/`verify-release-assets`/`govuln-verdict` fail closed),
+#218 `78125e1` (step-10 verdict bound to the archived harness and the run's
+inputs; printed release actions guarded).
+
+Runtime `.go` files touched since v0.2.11: `internal/api/server.go`,
+`internal/app/app.go`, `internal/app/logaudit.go` (new),
+`internal/config/config.go`, `internal/hook/hook.go`,
+`internal/metrics/metrics.go`, `internal/packet/capture.go`,
+`internal/policy/engine.go`, `internal/store/store.go`.
+
+No config key was added, removed, renamed or re-defaulted; the `api_port` /
+`metrics_port` struct fields in the `#224` probe are an internal decode probe,
+not a new key.
+
+## Breaking / upgrade items (what the notes and the guide must say)
+
+1. **Loopback `Host` guard (#222).** With the default loopback bind, a request
+   whose `Host` is not a loopback name gets `403 forbidden_host`. A reverse
+   proxy (or LuCI proxy) that preserves the client's `Host` must rewrite it
+   (`proxy_set_header Host 127.0.0.1`); an SSH tunnel addressed by hostname
+   must use `http://localhost:8080` / `http://127.0.0.1:8080`. Binding the API
+   to a non-loopback address (with `allow_non_loopback_api_host`) is exempt.
+2. **`policy_file` with an unresolvable `~` is a startup error (#224).** With
+   `HOME` unset or empty (or the unsupported `~user/...` form) the daemon now
+   refuses to start, naming the option, instead of opening a literal path that
+   failed at the first read. Use an absolute path.
+3. **Ports set through a YAML merge key are now honoured (#224).** A
+   `<<`-merged `api_port`/`metrics_port` — including an explicit `0` meant to
+   disable a listener — was silently ignored and the default 8080/9090 was
+   used; the merged value now applies. Check any config that relies on merge
+   keys for the ports.
+4. **`log: true` produces log volume (#225).** One `INFO` line per matched
+   flow, bounded at 4096 flows per rule with a 5-minute expiry (~13.7 lines/s
+   sustained per rule); under a flood of new flows the audit is a sample, not a
+   complete record. Raise `log_level` above `info` to suppress.
+5. **Verdict-latency metric values change (#223).** The histogram was exported
+   inflated (quadratic buckets, last finite bucket above `+Inf`); dashboards
+   and alerts on the latency percentiles will shift. Names and labels are
+   unchanged.
+6. **`goshisen hook cleanup` reports failures (#228).** A real
+   `nft delete table` failure is surfaced with nft's output and a non-zero
+   exit; the `apk del` prerm path still ignores the status by design.
+
+## Gates still to run (none of these has run for v0.3.0)
+
+1. **Pre-tag version bump PR.** `openwrt/Makefile` still carries
+   `PKG_VERSION:=0.2.11` / `PKG_SOURCE_VERSION:=8b744fa…` (the v0.2.11 pin), so
+   `scripts/release-pretag-check.sh --tag v0.3.0` (release-run step 1) **fails
+   today**. The bump to `0.3.0` must be on `main` before the tag.
+2. **`scripts/release-run.sh --tag v0.3.0 --dry-run`** — 12 steps, printed
+   clean (verified 2026-12-06, rc 0, mutates nothing). [`docs/release/release-run.md`](release-run.md)
+3. **Steps 1-2 (agent/mantainer):** F-01 pre-tag gate; annotated tag + push.
+4. **Step 3:** release workflow `validate → build → sign`, draft release from
+   the tag (`--draft`; never auto-publishes).
+5. **Step 4:** post-tag pin PR (`openwrt/Makefile` only) — `PKG_SOURCE_VERSION`
+   = the v0.3.0 tag commit + derived `PKG_MIRROR_HASH`.
+6. **Step 5:** apk build A/B from the **pin commit** (`check-apk-build-pin.sh`
+   refuses the tag commit), ~1.7 GB scratch, 10-30 min per build.
+7. **Step 6:** `check-apk-build-manifest.sh` A/B equality +
+   `release-pin-gate.sh` (with `GATE_S005_CHECKS=1`): payload Go version and
+   `govulncheck -mode=binary`.
+8. **Step 7 + step 10 — the release-blocking lab gates.** The enforcement path
+   changed, so both smoke runs are mandatory: unsigned VM smoke (pristine
+   no-daemon image) and the **signed-apk upgrade smoke with a step-10 verdict**
+   (`scripts/release-verdict.sh check`), which step 11 requires before it will
+   publish. Run under `sudo` (the harness needs root; `sudo` inside a script
+   fails in this sandbox).
+9. **Checklist §2 privileged suite** (`scripts/lab.sh up` + `sudo make
+   integration`, zero mandatory skips) and §3 security checks, on the release
+   commit.
+10. **Steps 8-9:** unsigned apk into the draft; production `apk-sign.yml`
+    dispatch (needs the `signing` environment approval).
+11. **Step 11-12:** publish flip (refuses without a step-10 verdict for this
+    tag) and the post-publish sweep.
+12. **CI already covering the base:** `build, vet, test`, both govuln gates,
+    `apk-payload-go-gate`, `apk-build-manifest-gate`, `verify-release-assets
+    exit codes`, `apk-verify negative exit codes`, `harness verdict writer`,
+    `release-run`, `release-tag-guard`, `release-pretag-gate`,
+    `release-workflow-guard`, `check-backup-key`, `sign + verify release
+    artifacts (test key, fail-closed)`, `integration (real netns lab)`,
+    `openwrt e2e`, `openwrt e2e v6 stateful`, `arm64 cross-build + static ELF`,
+    `CLI anomaly sweep + config fuzz + lint gates`, `package + verify release
+    archives` — all green on `main` `8f30904a`. The next release must be run
+    again on the bumped/pinned commits.
+
+## Open items NOT in the scope
+
+- Issue #204 — bearer-token rate limit / lockout (analysis in
+  `docs/release/next-backlog.md` row 7: a verifier-first limiter ships no
+  brute-force protection; a pre-check throttle locks out shared-address
+  clients). Decision still needed.
+- LuCI (issue #8), hardware arm64 runtime (issue #7), signed release tags
+  (`docs/release/signed-tags-plan.md`).
+- The `Host` guard has **no opt-out for a loopback bind** by design; if a
+  deployment needs a foreign `Host` on loopback, that is a scope discussion,
+  not a v0.3.0 gate.
+
+## Boundaries
+
+Publishing, issue closing, repository/environment/settings changes, tags,
+signing and the apk-sign dispatch each require **explicit per-run maintainer
+authorization**. The agent never creates/moves/deletes tags, never
+signs/publishes releases, never touches secrets/signing keys/the APK anchor,
+and never merges PRs.
