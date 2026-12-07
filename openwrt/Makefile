@@ -11,18 +11,19 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=goshisen
-PKG_VERSION:=0.2.11
+PKG_VERSION:=0.3.0
 # Package version is independent of the CLI release, but for this release
-# it is aligned with the CLI tag (v0.2.11). The daemon source is pinned by
+# it is aligned with the CLI tag (v0.3.0). The daemon source is pinned by
 # PKG_SOURCE_VERSION below (the v0.2.11 tag commit; set by the post-tag pin
 # PR after the tag exists — a tag cannot contain its own hash).
 # PKG_RELEASE=1 restarts the package release counter for the new
-# PKG_VERSION (0.2.11-r1 > 0.2.10-r1 under apk ordering).
+# PKG_VERSION (0.3.0-r1 > 0.2.11-r1 under apk ordering).
 PKG_RELEASE:=1
-# NOTE: PKG_SOURCE_VERSION / PKG_MIRROR_HASH were set by the POST-tag pin PR
-# (pin = the v0.2.11 tag commit + derived mirror hash); the tagged commit's
-# Makefile already carries PKG_VERSION:=0.2.11 — what
-# scripts/release-pretag-check.sh (F-01) demands before the tag is created.
+# NOTE: PKG_SOURCE_VERSION / PKG_MIRROR_HASH are deliberately NOT bumped in
+# this pre-tag PR. They are the POST-tag pin PR's job (pin = the v0.3.0 tag
+# commit + derived mirror hash), so that the tagged commit's Makefile
+# already carries PKG_VERSION:=0.3.0 — what scripts/release-pretag-check.sh
+# (F-01) demands before the tag is created.
 
 PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/88kbleirad/GoShiSen-Enforce.git
