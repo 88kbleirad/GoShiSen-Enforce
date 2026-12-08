@@ -327,7 +327,7 @@ func (s *Server) requireReadAuth(w http.ResponseWriter, r *http.Request, action 
 // there is no credential to guess and nothing to throttle: the request is
 // simply refused.
 func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request, action string) bool {
-	source := remoteIP(r)
+	source := throttleKey(r)
 	throttled := s.throttleApplies()
 	if throttled {
 		if retryAfter, locked := s.throttle.locked(source); locked {
@@ -362,12 +362,13 @@ func (s *Server) requireAuth(w http.ResponseWriter, r *http.Request, action stri
 // throttleApplies reports whether failed-auth throttling is active: only when
 // a token is configured AND the listener is bound beyond loopback.
 //
-// The accounting key is the TCP peer address, and every local client shares
-// 127.0.0.1 on a loopback-bound listener: throttling there would let any local
-// process lock every other local client out of the API, for no gain against a
-// remote attacker (there is none — the listener is not reachable from the
-// network). The exposed case, which is what the finding is about, is
-// throttled. loopbackBound is set by Serve before any request is handled.
+// The accounting key is the TCP peer IP (an IPv6 source is grouped by its /64,
+// see throttleKey), and every local client shares 127.0.0.1 on a loopback-bound
+// listener: throttling there would let any local process lock every other local
+// client out of the API, for no gain against a remote attacker (there is none —
+// the listener is not reachable from the network). The exposed case, which is
+// what the finding is about, is throttled. loopbackBound is set by Serve before
+// any request is handled.
 func (s *Server) throttleApplies() bool {
 	return s.token != "" && !s.loopbackBound.Load()
 }

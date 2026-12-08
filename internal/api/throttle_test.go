@@ -15,8 +15,10 @@ import (
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/store"
 )
 
-// Sources for the throttle tests: the key is the TCP peer address, so the
-// port is part of the address and each pair is one independent budget.
+// Sources for the throttle tests: the key is the peer IP only — the port is
+// stripped and never part of it (throttleKey, and TestThrottleKey pins that) —
+// so these three are three budgets because their addresses differ, not because
+// their ports do.
 const (
 	lockedSource  = "203.0.113.10:41000"
 	otherSource   = "203.0.113.11:41001"
@@ -270,5 +272,205 @@ func TestAuthThrottleStateBounded(t *testing.T) {
 	th.mu.Unlock()
 	if n > authStateMax {
 		t.Errorf("throttle holds %d sources, want at most %d", n, authStateMax)
+	}
+}
+
+// TestThrottleKey pins the key normalisation: IPv4 unchanged, IPv6 grouped by
+// /64, IPv4-mapped IPv6 folded onto its IPv4 address, zone identifiers dropped,
+// and the raw-text fallback for a RemoteAddr with no host:port form.
+func TestThrottleKey(t *testing.T) {
+	for _, tc := range []struct{ remote, want string }{
+		{"203.0.113.10:41000", "203.0.113.10"},
+		// Same address, another port: still one key.
+		{"203.0.113.10:55555", "203.0.113.10"},
+		{"[2001:db8:aaaa:bbbb::1]:41000", "2001:db8:aaaa:bbbb::/64"},
+		{"[2001:db8:aaaa:bbbb::99]:41001", "2001:db8:aaaa:bbbb::/64"},
+		{"[2001:db8:aaaa:cccc::1]:41000", "2001:db8:aaaa:cccc::/64"},
+		{"[::ffff:203.0.113.77]:41002", "203.0.113.77"},
+		{"[fe80::1%eth0]:41000", "fe80::/64"},
+		{"[::1]:41000", "::/64"},
+		// No host:port form: the raw text is the key, as it always was.
+		{"1.2.3.4", "1.2.3.4"},
+		{"not-an-address", "not-an-address"},
+		{"", ""},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+		req.RemoteAddr = tc.remote
+		if got := throttleKey(req); got != tc.want {
+			t.Errorf("throttleKey(%q) = %q, want %q", tc.remote, got, tc.want)
+		}
+	}
+}
+
+// TestAPIAuthThrottleKeysOnIPNotPort pins that a reconnect from a new port is
+// still the same source: the port must not hand out a fresh budget.
+func TestAPIAuthThrottleKeysOnIPNotPort(t *testing.T) {
+	f := newFixture(t)
+
+	authFailures(t, f.srv, "POST", "/v1/policy", "203.0.113.20:41000", authFailureLimit)
+	wantThrottled(t, authRequest(t, f.srv, "POST", "/v1/policy", "{}", "wrong", "203.0.113.20:55555"), authLockoutBase)
+}
+
+// TestAPIAuthThrottleMalformedRemoteAddr pins the fallback: an address with no
+// host:port form keys as its raw text and still gets a working budget.
+func TestAPIAuthThrottleMalformedRemoteAddr(t *testing.T) {
+	f := newFixture(t)
+
+	authFailures(t, f.srv, "POST", "/v1/policy", "not-an-address", authFailureLimit)
+	wantThrottled(t, authRequest(t, f.srv, "POST", "/v1/policy", "{}", "wrong", "not-an-address"), authLockoutBase)
+}
+
+// TestAPIAuthThrottleV6Slash64Grouping pins the IPv6 half of the key: two
+// addresses in one /64 share one budget, and another /64 has its own.
+func TestAPIAuthThrottleV6Slash64Grouping(t *testing.T) {
+	f := newFixture(t)
+
+	a := "[2001:db8:aaaa:bbbb::1]:41000"
+	b := "[2001:db8:aaaa:bbbb::99]:41001"
+	other := "[2001:db8:aaaa:cccc::1]:41002"
+
+	authFailures(t, f.srv, "POST", "/v1/policy", a, authFailureLimit)
+	wantThrottled(t, authRequest(t, f.srv, "POST", "/v1/policy", "{}", "wrong", b), authLockoutBase)
+	if rec := authRequest(t, f.srv, "POST", "/v1/policy", "{}", "wrong", other); rec.Code != http.StatusUnauthorized {
+		t.Errorf("source in another /64: code = %d (%s), want 401", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAPIAuthThrottleMappedV4SharesBudget pins the IPv4-mapped folding: a
+// client seen as ::ffff:a.b.c.d and as a.b.c.d is one source.
+func TestAPIAuthThrottleMappedV4SharesBudget(t *testing.T) {
+	f := newFixture(t)
+
+	authFailures(t, f.srv, "POST", "/v1/policy", "203.0.113.77:41000", authFailureLimit)
+	wantThrottled(t, authRequest(t, f.srv, "POST", "/v1/policy", "{}", "wrong", "[::ffff:203.0.113.77]:41001"), authLockoutBase)
+}
+
+// TestAuthThrottleCapKeepsLockedVictim pins the eviction rule: at the cap, a
+// flood of distinct unlocked sources must never evict an active lockout —
+// forgetting it would let that source guess again.
+func TestAuthThrottleCapKeepsLockedVictim(t *testing.T) {
+	var th authThrottle
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	th.now = func() time.Time { return now }
+
+	victim := "203.0.113.10"
+	for range authFailureLimit {
+		th.noteFailure(victim)
+	}
+	if _, locked := th.locked(victim); !locked {
+		t.Fatal("victim not locked after the failure budget")
+	}
+
+	for i := range authStateMax + 50 {
+		th.noteFailure(fmt.Sprintf("198.51.100.%d:%d", i%256, i))
+		now = now.Add(time.Millisecond)
+	}
+
+	if _, locked := th.locked(victim); !locked {
+		t.Error("the flood evicted the locked victim")
+	}
+	th.mu.Lock()
+	n := len(th.state)
+	_, present := th.state[victim]
+	th.mu.Unlock()
+	if !present {
+		t.Error("the locked victim's record was removed")
+	}
+	if n > authStateMax {
+		t.Errorf("throttle holds %d sources, want at most %d", n, authStateMax)
+	}
+}
+
+// TestAuthThrottleAllLockedEvictsSoonest pins the last-resort rule: when every
+// record is locked there is nothing safe to drop, so the lock that expires
+// soonest — the one forgotten for the shortest time — is evicted.
+func TestAuthThrottleAllLockedEvictsSoonest(t *testing.T) {
+	var th authThrottle
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	th.now = func() time.Time { return now }
+	lock := func(source string) {
+		for range authFailureLimit {
+			th.noteFailure(source)
+		}
+	}
+
+	soonest := "203.0.113.1"
+	lock(soonest) // locked first, so its lock expires first
+
+	for i := range authStateMax {
+		now = now.Add(time.Millisecond)
+		lock(fmt.Sprintf("198.51.100.%d:%d", i%256, i))
+	}
+
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	if _, present := th.state[soonest]; present {
+		t.Error("the soonest-expiring lock was not the record evicted")
+	}
+	if len(th.state) != authStateMax {
+		t.Errorf("map = %d, want %d", len(th.state), authStateMax)
+	}
+	for source, entry := range th.state {
+		if !entry.lockedUntil.After(now) {
+			t.Fatalf("%s survived unlocked while every record was locked", source)
+		}
+	}
+}
+
+// TestAuthThrottleEvictsUnlockedEmptyKey pins that the empty key — a legal
+// key, since a RemoteAddr with no host:port form keys as its raw text — is a
+// candidate like any other: with it idle the eviction must still prefer it
+// over an actively locked record, which an empty-string "no candidate" sentinel
+// would get wrong.
+func TestAuthThrottleEvictsUnlockedEmptyKey(t *testing.T) {
+	var th authThrottle
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	th.now = func() time.Time { return now }
+	lock := func(source string) {
+		for range authFailureLimit {
+			th.noteFailure(source)
+		}
+	}
+
+	spare := ""
+	th.noteFailure(spare) // one failure: unlocked, inside its window
+
+	for i := range authStateMax {
+		now = now.Add(time.Millisecond)
+		lock(fmt.Sprintf("198.51.100.%d:%d", i%256, i))
+	}
+
+	th.mu.Lock()
+	_, present := th.state[spare]
+	n := len(th.state)
+	th.mu.Unlock()
+	if present {
+		t.Error("the unlocked empty-key record was kept while a locked record was evicted")
+	}
+	if n > authStateMax {
+		t.Errorf("throttle holds %d sources, want at most %d", n, authStateMax)
+	}
+}
+
+// TestAuthThrottleIdleExpiryBelowCap pins that the 1 h idle expiry also fires
+// below the cap, on the amortised sweep.
+func TestAuthThrottleIdleExpiryBelowCap(t *testing.T) {
+	var th authThrottle
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	th.now = func() time.Time { return now }
+
+	th.noteFailure("203.0.113.10")
+	now = now.Add(2 * time.Hour)
+	th.noteFailure("203.0.113.11")
+
+	th.mu.Lock()
+	n := len(th.state)
+	_, stale := th.state["203.0.113.10"]
+	th.mu.Unlock()
+	if stale {
+		t.Errorf("stale record survived below the cap (map = %d)", n)
+	}
+	if n != 1 {
+		t.Errorf("map = %d, want the one live record", n)
 	}
 }
