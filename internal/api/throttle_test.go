@@ -417,6 +417,41 @@ func TestAuthThrottleAllLockedEvictsSoonest(t *testing.T) {
 	}
 }
 
+// TestAuthThrottleEvictsUnlockedEmptyKey pins that the empty key — a legal
+// key, since a RemoteAddr with no host:port form keys as its raw text — is a
+// candidate like any other: with it idle the eviction must still prefer it
+// over an actively locked record, which an empty-string "no candidate" sentinel
+// would get wrong.
+func TestAuthThrottleEvictsUnlockedEmptyKey(t *testing.T) {
+	var th authThrottle
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	th.now = func() time.Time { return now }
+	lock := func(source string) {
+		for range authFailureLimit {
+			th.noteFailure(source)
+		}
+	}
+
+	spare := ""
+	th.noteFailure(spare) // one failure: unlocked, inside its window
+
+	for i := range authStateMax {
+		now = now.Add(time.Millisecond)
+		lock(fmt.Sprintf("198.51.100.%d:%d", i%256, i))
+	}
+
+	th.mu.Lock()
+	_, present := th.state[spare]
+	n := len(th.state)
+	th.mu.Unlock()
+	if present {
+		t.Error("the unlocked empty-key record was kept while a locked record was evicted")
+	}
+	if n > authStateMax {
+		t.Errorf("throttle holds %d sources, want at most %d", n, authStateMax)
+	}
+}
+
 // TestAuthThrottleIdleExpiryBelowCap pins that the 1 h idle expiry also fires
 // below the cap, on the amortised sweep.
 func TestAuthThrottleIdleExpiryBelowCap(t *testing.T) {

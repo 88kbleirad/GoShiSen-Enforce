@@ -221,36 +221,43 @@ func (t *authThrottle) prune(now time.Time) {
 //  3. only when every record is locked, the one whose lock expires soonest —
 //     the least harmful lockout to forget.
 //
+// The candidates carry explicit found flags: "" is a legal key (a RemoteAddr
+// with no host:port form keys as its raw text), so it cannot double as "no
+// candidate yet".
+//
 // The caller holds t.mu.
 func (t *authThrottle) evictOne(now time.Time) {
 	var (
 		idleSource   string
 		idleSeen     time.Time
+		haveIdle     bool
 		unlockedSrc  string
 		unlockedSeen time.Time
+		haveUnlocked bool
 		lockedSrc    string
 		lockedUntil  time.Time
+		haveLocked   bool
 	)
 	for source, entry := range t.state {
 		switch locked := entry.lockedUntil.After(now); {
 		case !locked && now.Sub(entry.lastSeen) >= authStateIdle:
-			if idleSource == "" || entry.lastSeen.Before(idleSeen) {
-				idleSource, idleSeen = source, entry.lastSeen
+			if !haveIdle || entry.lastSeen.Before(idleSeen) {
+				idleSource, idleSeen, haveIdle = source, entry.lastSeen, true
 			}
 		case !locked:
-			if unlockedSrc == "" || entry.lastSeen.Before(unlockedSeen) {
-				unlockedSrc, unlockedSeen = source, entry.lastSeen
+			if !haveUnlocked || entry.lastSeen.Before(unlockedSeen) {
+				unlockedSrc, unlockedSeen, haveUnlocked = source, entry.lastSeen, true
 			}
 		default:
-			if lockedSrc == "" || entry.lockedUntil.Before(lockedUntil) {
-				lockedSrc, lockedUntil = source, entry.lockedUntil
+			if !haveLocked || entry.lockedUntil.Before(lockedUntil) {
+				lockedSrc, lockedUntil, haveLocked = source, entry.lockedUntil, true
 			}
 		}
 	}
 	switch {
-	case idleSource != "":
+	case haveIdle:
 		delete(t.state, idleSource)
-	case unlockedSrc != "":
+	case haveUnlocked:
 		delete(t.state, unlockedSrc)
 	default:
 		delete(t.state, lockedSrc)
