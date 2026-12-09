@@ -69,4 +69,12 @@ stub "goshisen-0.9.9-r1.apk: OK"
 [ "$(run --key "$TMP/anchor.pub" --sha256 "$TMP/typo.apk=$SHA" "$TMP/goshisen-0.9.9-r1.apk")" = 1 ] \
   || fail "an unused recorded hash must not silently disable the byte check"
 
+# 6. A missing apk tool is an environment error (2), not a signature verdict (4).
+rc=0
+APK_TOOL="$TMP/no-such-apk" bash "$VERIFY" --key "$TMP/anchor.pub" "$TMP/goshisen-0.9.9-r1.apk" \
+  >"$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 2 ] || { cat "$TMP/out" >&2; fail "a missing apk tool must exit 2, got $rc"; }
+grep -q 'ERROR: apk tool not found' "$TMP/out" || { cat "$TMP/out" >&2; fail "the missing apk tool was not reported"; }
+if grep -q 'VERIFY-FAIL' "$TMP/out"; then cat "$TMP/out" >&2; fail "a missing apk tool must not be a VERIFY-FAIL"; fi
+
 echo "APK-VERIFY-UNTRUSTED-TEST-PASS"

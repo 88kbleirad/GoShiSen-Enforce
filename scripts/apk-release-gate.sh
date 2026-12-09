@@ -13,7 +13,7 @@
 # Fail-closed (never falls back to --allow-untrusted; never publishes):
 #   - missing secret                -> exit 1 (BLOCKED)
 #   - missing anchor / fingerprint mismatch -> exit 1 (BLOCKED)
-#   - missing apk file             -> exit 2
+#   - missing apk file or apk tool -> exit 2
 #   - signing failure               -> exit 3
 #   - verify UNTRUSTED / sha256 mismatch / provenance mismatch -> exit 4
 #
@@ -103,12 +103,17 @@ for a in "${APKS[@]}"; do
   fi
 
   # 5. Record full-file sha256 (post-sign) and verify signature + integrity.
+  #    apk-verify.sh exits 2 when the environment (the apk tool) is missing;
+  #    keep that class instead of collapsing it into the UNTRUSTED verdict (4).
   sha="$(sha256sum "$out" | awk '{print $1}')"
-  if ! APK_TOOL="${APK_TOOL:-apk}" bash "$VERIFY" \
-       --keys-dir "$tmp/keys" --sha256 "$out=$sha" "$out"; then
-    echo "FAIL: verification failed for $out" >&2
-    exit 4
-  fi
+  verify_rc=0
+  APK_TOOL="${APK_TOOL:-apk}" bash "$VERIFY" \
+    --keys-dir "$tmp/keys" --sha256 "$out=$sha" "$out" || verify_rc=$?
+  case "$verify_rc" in
+    0) ;;
+    2) echo "ERROR: apk tool or apk file missing while verifying $out" >&2; exit 2 ;;
+    *) echo "FAIL: verification failed for $out" >&2; exit 4 ;;
+  esac
 
   echo "$base $sha" >> "$OUTDIR/provenance.txt"
 done

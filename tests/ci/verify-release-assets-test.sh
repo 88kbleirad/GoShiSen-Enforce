@@ -9,7 +9,8 @@
 # answered by a stub APK_TOOL. Each case pins one exit code of the contract:
 #
 #   0  all assets verified        6  stale provenance (--commit)
-#   2  usage / missing key        7  arch mismatch
+#   2  usage / missing key /      7  arch mismatch
+#      missing apk tool
 #   3  missing signature          4  bad signature / apk UNTRUSTED / apk sha256
 #   5  provenance mismatch        8  missing provenance
 set -euo pipefail
@@ -172,5 +173,22 @@ cp "$DIST/goshisen-9.9.9-r1.apk" "$DIST/goshisen-9.9.9-r2.apk"
 expect_rc 2 "ambiguous APK set" --apk-sha256 "$APK_SHA"
 expect_rc 2 "ambiguous APK set without a digest"
 rm "$DIST/goshisen-9.9.9-r2.apk"
+
+# A missing apk tool is an environment error (2), never the apk-UNTRUSTED class
+# (4), and it is reported before the CLI assets are staged and verified.
+rc=0
+APK_TOOL="$TMP/no-such-apk" bash "$VERIFY" --dir "$DIST" --cli-key "$TMP/public_key.pem" \
+  --apk-anchor "$TMP/public_key.pem" --apk-sha256 "$APK_SHA" >"$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 2 ] || { cat "$TMP/out" >&2; fail "missing apk tool: exit $rc, want 2"; }
+grep -q 'ERROR: apk tool not found' "$TMP/out" || { cat "$TMP/out" >&2; fail "the missing apk tool was not reported"; }
+if grep -q 'RELEASE-VERIFY-PASS' "$TMP/out"; then cat "$TMP/out" >&2; fail "a missing apk tool passed the release"; fi
+
+# A CLI-only release needs no apk tool at all.
+mv "$DIST/goshisen-9.9.9-r1.apk" "$TMP/missing-tool.apk"
+rc=0
+APK_TOOL="$TMP/no-such-apk" bash "$VERIFY" --dir "$DIST" --cli-key "$TMP/public_key.pem" \
+  --apk-anchor "$TMP/public_key.pem" >"$TMP/out" 2>&1 || rc=$?
+[ "$rc" = 0 ] || { cat "$TMP/out" >&2; fail "CLI-only release required the apk tool (exit $rc)"; }
+mv "$TMP/missing-tool.apk" "$DIST/goshisen-9.9.9-r1.apk"
 
 echo "VERIFY-RELEASE-ASSETS-TEST-PASS"

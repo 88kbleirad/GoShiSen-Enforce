@@ -8,7 +8,7 @@
 # Exit codes:
 #   0  all apks verified (trusted signature + optional sha256 match)
 #   1  usage / missing trust anchor
-#   2  an apk file missing
+#   2  an apk file missing, or the apk tool is not found
 #   4  an apk is UNTRUSTED or fails the optional recorded-sha256 check
 #
 # `apk verify` validates the embedded v3 package signature and the
@@ -69,6 +69,13 @@ elif [ -n "$KEY" ]; then
   kd="$tmpdir"
 else
   usage
+fi
+
+# The tool is an environment dependency, not part of the signature verdict:
+# a missing binary must be exit 2, never the apk UNTRUSTED class (4).
+if ! command -v "$APK" >/dev/null 2>&1; then
+  echo "ERROR: apk tool not found: $APK (set APK_TOOL to an executable apk-tools v3 binary)" >&2
+  exit 2
 fi
 
 rc=0
