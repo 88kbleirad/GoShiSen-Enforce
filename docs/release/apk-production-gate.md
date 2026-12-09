@@ -8,7 +8,7 @@ anchor are provisioned. **Date:** 2026-11-14. **Base:** main `3250f9d`.
 
 | File | Purpose |
 | --- | --- |
-| `scripts/apk-release-gate.sh` | Production gate orchestrator: secret-gated sign (`apk-sign.sh`, `adbsign --sign-key`) → verify (`apk-verify.sh --keys-dir` + `--sha256` full-file integrity) → provenance manifest. Fail-closed: missing secret→1 (BLOCKED), anchor missing/fingerprint mismatch→1, missing apk→2, sign fail→3, verify/provenance fail→4. Never `--allow-untrusted`, never publishes. |
+| `scripts/apk-release-gate.sh` | Production gate orchestrator: secret-gated sign (`apk-sign.sh`, `adbsign --sign-key`) → verify (`apk-verify.sh --keys-dir` + `--sha256` full-file integrity) → provenance manifest. Fail-closed: missing secret→1 (BLOCKED), anchor missing/fingerprint mismatch→1, missing apk or apk tool→2, sign fail→3, verify/provenance fail→4. Never `--allow-untrusted`, never publishes. |
 | `.github/workflows/apk-sign.yml` | `workflow_dispatch` workflow. `test` mode uses an ephemeral key end-to-end; `production` mode requires `GH_RELEASE_APK_SIGNING_KEY` + approved anchor + fingerprint. `negative-controls` job runs fail-closed gate cases. No upload/publish step. |
 | `Makefile` | `apk-sign`, `apk-verify`, `apk-release-gate-test` targets (test path; reference for the production wiring). |
 | `tests/package/apk_signing_test.go` | +3 gate-orchestrator tests (missing secret, fingerprint mismatch, missing anchor). |

@@ -52,6 +52,9 @@ that option requires exactly one APK with the recorded digest.
 APK verification requires both a successful `apk verify` exit status and its
 trusted result. Every `--sha256 file=hash` passed to `scripts/apk-verify.sh` must
 name a selected APK; a misspelled path is an error, not an unchecked package.
+A missing apk-tools binary is an environment error (exit 2,
+`ERROR: apk tool not found`), not a signature verdict; set `APK_TOOL` to an
+executable apk-tools v3 binary.
 These checks do not replace independent verification of the trusted public key.
 
 ## Install from release binaries

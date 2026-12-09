@@ -22,7 +22,7 @@
 #
 # Exit codes (mirror verify-signatures.sh / apk-verify.sh):
 #   0  all assets verified
-#   2  usage / missing key / missing artifact
+#   2  usage / missing key / missing artifact / missing apk tool
 #   3  missing signature (verify-signatures.sh)
 #   4  bad signature / apk UNTRUSTED / apk sha256 mismatch
 #   5  provenance mismatch
@@ -69,6 +69,15 @@ if [ -n "$EXPECT_APK_SHA" ]; then
   [ "${#APKS[@]}" -eq 1 ] || { echo "ERROR: --apk-sha256 requires a release APK" >&2; exit 2; }
 fi
 
+APK_TOOL="${APK_TOOL:-apk}"
+# The apk tool is an environment dependency, not a signature verdict: check it
+# before any asset is staged, so a missing binary is exit 2 and never the apk
+# UNTRUSTED class (4). A CLI-only release has no apk and needs no tool.
+if [ "${#APKS[@]}" -eq 1 ] && ! command -v "$APK_TOOL" >/dev/null 2>&1; then
+  echo "ERROR: apk tool not found: $APK_TOOL (set APK_TOOL to an executable apk-tools v3 binary)" >&2
+  exit 2
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # 1. CLI trust domain: signatures + provenance + arch, fail closed.
@@ -94,7 +103,7 @@ if [ "${#APKS[@]}" -eq 1 ]; then
   APK="${APKS[0]}"
   APK_ARGS=(--key "$APK_ANCHOR")
   [ -n "$EXPECT_APK_SHA" ] && APK_ARGS+=(--sha256 "$APK=$EXPECT_APK_SHA")
-  APK_TOOL="${APK_TOOL:-apk}" "$HERE/apk-verify.sh" "${APK_ARGS[@]}" "$APK"
+  APK_TOOL="$APK_TOOL" "$HERE/apk-verify.sh" "${APK_ARGS[@]}" "$APK"
 else
   echo "note: no goshisen-*.apk in $DIR — CLI-only release" >&2
 fi
