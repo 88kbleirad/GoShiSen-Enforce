@@ -92,12 +92,15 @@ Two steps are honest about gaps instead of inventing commands:
   the `<placeholder>`s of a plan whose values are not known yet; `--execute`
   refuses to run a step whose block still holds one.
 
-### `--apk-tool` (step 6)
+### `--apk-tool` (steps 6 and 12)
 
 Step 6's gates read the payload back out of the built apk. An apk v3 package is
 not a tar (`tar tf` fails), so the gates need an executable apk-tools v3 binary
 and the host usually has no `apk`; without it they fail *after* the ~30 min A/B
-build. The pinned SDK image carries one — copy it out (~144 MB):
+build. Step 12 runs the full-release verifier, which makes the same apk check on
+the published asset, so it needs the same binary; its block carries the same
+guard/export as step 6. The pinned SDK image carries one — copy it out
+(~144 MB):
 
 ```sh
 digest="$(grep -m1 -oE 'image:[[:space:]]*openwrt/sdk@sha256:[0-9a-f]{64}' \
