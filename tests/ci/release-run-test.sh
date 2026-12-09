@@ -258,6 +258,16 @@ flip_line="$(grep -n "gh release edit $TAG --draft=false" <<<"$flip_block" | cut
 grep -q "git diff --quiet -- openwrt/Makefile" <<<"$(run_block 4)" || fail "step 4 does not refuse an unedited Makefile (D-7)"
 grep -q "jq -e '.draft == false" <<<"$(run_block 12)" || fail "step 12 does not gate on the published release (D-6)"
 
+# Step 12 runs the full-release verifier, which checks the published apk too:
+# its block guards and exports the same APK_TOOL as step 6, before the verifier
+# runs, or a pasted block on a host without `apk` fails at the apk.
+b12="$(run_block 12)"
+grep -qF ': "${APK_TOOL:?set APK_TOOL' <<<"$b12" || fail "step 12 has no APK_TOOL guard"
+apk_line="$(grep -nF 'export APK_TOOL' <<<"$b12" | head -n1 | cut -d: -f1 || true)"
+verify_line="$(grep -nF 'verify-release-assets.sh --dir' <<<"$b12" | head -n1 | cut -d: -f1 || true)"
+[ -n "$apk_line" ] && [ -n "$verify_line" ] && [ "$apk_line" -lt "$verify_line" ] \
+  || fail "step 12 does not export APK_TOOL before the full-release verifier"
+
 # ---- step 11 semantics: the verdict gate, the digest gate, the asset gate --
 # A stub `gh` serves `release view` from a fixture and records `release edit`;
 # the real verdict checker and the real jq run against it.
@@ -680,6 +690,19 @@ run 2 --tag "$TAG" --execute --repo "$FX" --from-step 6 --out /tmp/out \
 grep_out "invalid --apk-tool"
 [ ! -e "$TMP/ev2c" ] || fail "an invalid --apk-tool still wrote evidence"
 
+# Step 12 needs the same binary (the full-release verifier checks the published
+# apk). A tagged fixture makes PIN known, so APK_TOOL is the only input left
+# missing and the stop names exactly it.
+make_fixture "$TMP/fx12" "$VER"
+git -C "$TMP/fx12" tag -a "$TAG" -m "fixture tag"
+run 7 --tag "$TAG" --execute --repo "$TMP/fx12" --from-step 12 \
+  --assets-dir "$TMP/assets" --signed-apk-sha "$(printf '1%.0s' {1..64})" \
+  --evidence-dir "$TMP/ev12"
+grep_out "STOP — step 12 needs input"
+grep_out "needs input: APK_TOOL"
+grep -q '| 12 | agent | input-required | - |' "$TMP/ev12/run.md" || fail "step 12 missing-input not recorded"
+[ ! -e "$TMP/ev12/outputs/12-step.log" ] || fail "the missing-input step 12 ran anyway"
+
 # ... and the same step prints concrete assignments when the inputs are given
 # (dry-run shape check only: the real build needs the SDK image and ~30 min,
 # so this asserts the guard/assignment, not a build).
@@ -711,20 +734,26 @@ run 7 --tag "$TAG" --execute --repo "$FX" --from-step 12 --evidence-dir "$TMP/ev
 grep_out "STOP — step 12 needs input"
 grep_out "ASSETS_DIR PIN SIGNED_APK_SHA"
 
-# With --signed-apk-sha the step is no longer input-blocked: the value reaches
-# the printed block as a concrete assignment next to the command that uses it,
-# and --execute actually runs the step. The tag must exist for PIN to resolve
-# (step 12 requires ASSETS_DIR PIN SIGNED_APK_SHA); the step then reaches
-# verify-release-assets.sh and fails on the missing assets dir, so the run ends
-# as a step failure (1) instead of input-required (7).
+# With --signed-apk-sha and --apk-tool the step is no longer input-blocked: the
+# values reach the printed block as concrete assignments next to the commands
+# that use them, and --execute actually runs the step. The tag must exist for
+# PIN to resolve (step 12 requires ASSETS_DIR PIN SIGNED_APK_SHA APK_TOOL); the
+# step then reaches verify-release-assets.sh and fails on the missing assets
+# dir, so the run ends as a step failure (1) instead of input-required (7).
 GOOD_SIGNED_SHA=3333333333333333333333333333333333333333333333333333333333333333
-run 0 --tag "$TAG" --dry-run --repo "$FX" --assets-dir "$TMP/assets" --signed-apk-sha "$GOOD_SIGNED_SHA"
+APK_STUB="$TMP/apk-tool-stub"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$APK_STUB"
+chmod +x "$APK_STUB"
+run 0 --tag "$TAG" --dry-run --repo "$FX" --assets-dir "$TMP/assets" \
+  --signed-apk-sha "$GOOD_SIGNED_SHA" --apk-tool "$APK_STUB"
 grep_out "SIGNED_APK_SHA='$GOOD_SIGNED_SHA'"
+grep_out "APK_TOOL='$(realpath "$APK_STUB")'"
 grep_out '--apk-sha256 "$SIGNED_APK_SHA"'
 deny_out ': "${SIGNED_APK_SHA:?set SIGNED_APK_SHA'
+deny_out ': "${APK_TOOL:?set APK_TOOL'
 git -C "$FX" tag -a "$TAG" -m "test tag" 2>/dev/null || true
 run 1 --tag "$TAG" --execute --repo "$FX" --from-step 12 --evidence-dir "$TMP/ev4" \
-  --assets-dir "$TMP/no-such-assets" --signed-apk-sha "$GOOD_SIGNED_SHA"
+  --assets-dir "$TMP/no-such-assets" --signed-apk-sha "$GOOD_SIGNED_SHA" --apk-tool "$APK_STUB"
 deny_out "needs input"
 
 # ---- nothing this test drives executed a gh or a git mutation -----------

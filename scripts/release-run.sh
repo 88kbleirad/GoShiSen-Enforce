@@ -80,10 +80,11 @@ usage: scripts/release-run.sh --tag vX.Y.Z --dry-run [options]
   --go-root DIR         verified go1.27.4 tree for the apk build (step 5)
   --out DIR             build output dir (steps 5-6: manifests, apk, payload)
   --apk-tool PATH       executable apk-tools v3 binary for step 6's payload,
-                        pin and S-005 gates. The host usually has no `apk`
-                        and the gates cannot read an apk v3 package with tar;
-                        extract the SDK image's (docs/release/release-run.md).
-                        Required for --execute --from-step 6.
+                        pin and S-005 gates and step 12's full-release
+                        verifier. The host usually has no `apk` and the gates
+                        cannot read an apk v3 package with tar; extract the SDK
+                        image's (docs/release/release-run.md).
+                        Required for --execute --from-step 6 or 12.
   --build-commit REF    step 5's BUILD_COMMIT: the post-tag pin commit from
                         step 4 (never the tag commit — a tag cannot contain its
                         own hash; scripts/check-apk-build-pin.sh proves it)
@@ -210,7 +211,7 @@ fi
 REQUIRES=()
 REQUIRES[5]="GO_ROOT OUT BUILD_COMMIT"
 REQUIRES[6]="OUT APK_TOOL"
-REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA"
+REQUIRES[12]="ASSETS_DIR PIN SIGNED_APK_SHA APK_TOOL"
 
 # prologue <VAR> <message> — the first line of a printed block: a concrete
 # assignment when the runner knows the value, else an abort-if-unset guard.
@@ -626,6 +627,8 @@ cmds_12() {
 $(prologue ASSETS_DIR "set ASSETS_DIR to the downloaded-assets dir first")
 $(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
 $(prologue SIGNED_APK_SHA "set SIGNED_APK_SHA to the published signed apk sha256 from step 9 first")
+$(prologue APK_TOOL "set APK_TOOL to an executable apk-tools v3 binary (the host has no apk; see docs/release/release-run.md)")
+export APK_TOOL && \\
 scripts/verify-release-assets.sh --dir "\$ASSETS_DIR" \\
   --cli-key "\$ASSETS_DIR/public_key.pem" \\
   --apk-anchor keys/goshisen-apk.pub.pem --commit "\$PIN" \\
