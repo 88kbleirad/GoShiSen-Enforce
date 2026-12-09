@@ -131,6 +131,8 @@ grep_out "Resume semantics of --execute"
 grep_out "bash scripts/release-pretag-check.sh --tag $TAG"
 grep_out "git tag -a $TAG"
 grep_out "gh run watch"
+grep_out "the dispatch run waits in the 'signing' environment's required review"
+grep_out "the watch above blocks (printing nothing) until"
 grep_out 'bash scripts/check-apk-build-pin.sh --tag '"$TAG"' --commit "$BUILD_COMMIT"'
 grep_out 'scripts/build-apk-release.sh --commit "$BUILD_COMMIT" --tag '"$TAG"
 grep_out '--manifest "$OUT/build-manifest-A.json" --compare "$OUT/build-manifest-B.json"'

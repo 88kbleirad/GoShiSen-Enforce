@@ -49,7 +49,7 @@ interpolate it, so a specially-named tag must not reach a shell.
 | 6 | `check-apk-build-manifest.sh` + `release-pin-gate.sh --manifest` | agent (runs) | no |
 | 7 | unsigned VM smoke (privileged QEMU lab) | **manual** | yes |
 | 8 | upload the unsigned apk into the draft | maintainer | yes |
-| 9 | `apk-sign.yml` production dispatch | maintainer | yes |
+| 9 | `apk-sign.yml` production dispatch (run waits on a `signing` deployment approval) | maintainer | yes |
 | 10 | signed VM smoke + attach the signed apk + notes | maintainer | yes |
 | 11 | publish flip (`gh release edit --draft=false`) | maintainer | yes |
 | 12 | post-publish sweep (`verify-release-assets.sh` + unauthenticated API check) | agent (runs) | no |
@@ -196,7 +196,10 @@ Upload blocks require the release to remain a draft. Step 3 approves the
 selected tag's push run before waiting for completion. Step 9 requires an
 explicit `SIGN_RUN_ID`, never the newest run. It checks workflow, event, branch,
 head commit and the structured display title containing mode, tag, source
-commit and unsigned APK hash. Old runs without this identity fail closed.
+commit and unsigned APK hash. Old runs without this identity fail closed. The
+dispatched run waits for a deployment approval in the `signing` environment
+before the `sign` job starts, so step 9's `gh run watch` blocks — printing
+nothing — until a maintainer approves it from the run page.
 Keep the captured `SIGN_HEAD` when continuing after dispatch; if main moved,
 review rather than weakening the comparison.
 
