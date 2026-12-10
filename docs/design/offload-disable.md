@@ -144,7 +144,7 @@ into readiness:
 
 ## 8. Known limitations
 
-### Readiness lifecycle race (known, not reproduced)
+### Readiness lifecycle race (unreproduced risk)
 
 `Run` owns readiness: it sets it true once the hook is installed and the queue
 is bound, and clears it on every exit path (`defer d.ready.Store(false)`) —
@@ -162,13 +162,14 @@ the enforcement path is already down.
   kernel drops (fail-closed), and the process exits and is restarted. Only
   policies that let the watcher raise readiness are exposed — `readiness`, or
   `enforce` without `allow_bypass`; `warn` and `refuse` never touch readiness.
-- **Reproduction conditions (no reproducer available):** the window is the
-  scheduling delay between the backend goroutine's `done <- err` send and
-  `Run`'s `select`, sub-millisecond and load-dependent, and has not been
-  reproduced in CI or in the lab. It needs all of: (1) `offload_policy:
-  readiness`, or `enforce` without `allow_bypass`; (2) offload state
-  `disabled` at the tick; (3) the NFQUEUE backend returning while `Run` is
-  unwinding; (4) the watcher tick landing inside that window.
+- **Classification: unreproduced risk.** The race has not been reproduced in
+  CI or in the lab, and its window has not been measured — no duration is
+  claimed. The window is the scheduling delay between the backend goroutine's
+  `done <- err` send and `Run`'s `select`; it exists whenever the backend
+  returns on its own. Conditions needed: (1) `offload_policy: readiness`, or
+  `enforce` without `allow_bypass`; (2) offload state `disabled` at the tick;
+  (3) the NFQUEUE backend returning while `Run` is unwinding; (4) the watcher
+  tick landing inside that window.
 - Recorded per maintainer instruction (audit close-out); fixing it needs the
   watcher to gate restoration on an "enforcement path is up" flag that `Run`
   sets and clears in the same critical section as readiness, so the two can

@@ -141,7 +141,7 @@ hai chính sách hứa hành động lên khoảng trống mang kết quả vào
 
 ## 8. Giới hạn đã biết
 
-### Race vòng đời sẵn sàng (đã biết, chưa tái hiện được)
+### Race vòng đời sẵn sàng (rủi ro chưa tái hiện được)
 
 `Run` sở hữu sẵn sàng: nó đặt true sau khi hook được cài và queue được bind,
 và xóa trên mọi đường thoát (`defer d.ready.Store(false)`) — kể cả khi backend
@@ -158,12 +158,13 @@ watcher vẫn có thể đặt lại `ready = true` trong khi đường thực t
   kernel DROP (fail-closed), và tiến trình thoát rồi được restart. Chỉ các
   chính sách cho watcher phép nâng sẵn sàng mới bị ảnh hưởng — `readiness`, hoặc
   `enforce` không `allow_bypass`; `warn` và `refuse` không bao giờ đụng sẵn sàng.
-- **Điều kiện tái hiện (chưa có reproducer):** cửa sổ là độ trễ lập lịch giữa
-  lần gửi `done <- err` của goroutine backend và `select` của `Run`, dưới một
-  mili-giây và phụ thuộc tải, chưa tái hiện được trong CI hay lab. Cần đủ:
-  (1) `offload_policy: readiness`, hoặc `enforce` không `allow_bypass`;
-  (2) trạng thái offload `disabled` tại tick đó; (3) backend NFQUEUE trả về
-  trong lúc `Run` đang thoát; (4) tick của watcher rơi vào cửa sổ đó.
+- **Phân loại: rủi ro chưa tái hiện được.** Race chưa tái hiện trong CI hay
+  lab, và cửa sổ của nó chưa được đo — không có khẳng định về độ dài. Cửa sổ
+  là độ trễ lập lịch giữa lần gửi `done <- err` của goroutine backend và `select`
+  của `Run`; nó tồn tại mỗi khi backend tự trả về. Điều kiện cần: (1)
+  `offload_policy: readiness`, hoặc `enforce` không `allow_bypass`; (2) trạng
+  thái offload `disabled` tại tick đó; (3) backend NFQUEUE trả về trong lúc `Run`
+  đang thoát; (4) tick của watcher rơi vào cửa sổ đó.
 - Ghi lại theo chỉ đạo của người bảo trì (kết thúc audit); cách sửa cần watcher
   chỉ khôi phục khi có cờ "đường thực thi đang up" do `Run` đặt và xóa trong
   cùng vùng tới hạn với sẵn sàng, để hai thứ không thể lệch nhau. Để lại như một
