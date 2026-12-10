@@ -79,11 +79,27 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   (`disabled`). Readiness is a report, never a packet-path action: the
   queue keeps deciding packets while `/readyz` answers 503, so a
   readiness degradation is not a block — the 503 is the signal a
-  supervisor acts on. Only `enforce` (an explicit opt-in) modifies the
+  supervisor acts on. One known race is recorded in
+  `docs/design/offload-disable.md` §8: if the NFQUEUE backend dies, a
+  watcher tick can re-assert `/readyz` 200 before the daemon exits. It is
+  an **unreproduced risk whose window has not been measured** (no duration
+  is claimed); it has no packet-path effect — fail-closed — and `warn`/
+  `refuse` never touch readiness. Only `enforce` (an explicit opt-in) modifies the
   user's firewall, and only by deleting flowtables and `flow offload`/
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
   that rely on GoShiSen enforcement.
+- **Policy-recovery fallback**: when the durable active policy is unusable
+  (unreadable, corrupt or symlinked pointer/version file, or invalid YAML),
+  the daemon keeps enforcing but falls back to the configured
+  `policy_file`, which may be **wider** than the policy last applied over
+  the API. The failure is logged and counted
+  (`goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}`),
+  and the widening is pinned by `internal/app/recovery_test.go`
+  (`TestRecoveryFallbackWidensBeyondActivePolicy`) — but that pins the
+  *behavior*, not its safety: the fallback is a fail-open policy path, and
+  nothing compares the two policies. A deny-first contract is proposed in
+  `docs/design/policy-recovery.md`; it is **not implemented**.
 - **Stateful IPv6**: on kernels whose `nfnetlink_queue` does not
   deliver conntrack attributes for IPv6, IPv6 packets arrive as INVALID
   and are dropped (fail-closed). Stateless IPv6 rules still work.
