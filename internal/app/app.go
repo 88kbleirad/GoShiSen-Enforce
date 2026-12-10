@@ -99,23 +99,80 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 	}
 }
 
+// offloadReadinessEffect classifies one flow-offload observation for the
+// enforcement path's readiness (GET /readyz). Readiness is a *report*:
+// it never blocks, drops, or alters a packet. While /readyz answers 503
+// the queue keeps deciding packets with the active policy — only
+// established flows inside an open offload gap bypass it.
+type offloadReadinessEffect int
+
+const (
+	// offloadReadinessUntouched: the policy does not carry offloading
+	// into readiness (`warn`; `refuse`, which gates startup only; or
+	// `enforce` downgraded by the explicit allow_bypass hatch). Startup
+	// owns readiness.
+	offloadReadinessUntouched offloadReadinessEffect = iota
+	// offloadReadinessDegraded: the enforcement path cannot be proven
+	// intact — a flow-offload gap is present, a disable did not take
+	// effect (`failed`), or (under `enforce`) detection could not run at
+	// all (`unknown`). /readyz must report 503 until the state is
+	// provably safe again.
+	offloadReadinessDegraded
+	// offloadReadinessRestored: the observation proves no gap, so
+	// readiness may be restored once the other conditions hold.
+	offloadReadinessRestored
+)
+
+// offloadReadinessEffectFor is the single readiness contract for
+// flow-offload observations. Daemon startup and the runtime watcher both
+// use it, so the two can never disagree:
+//
+//	offload_policy     disabled    enabled/failed   unknown
+//	warn               untouched   untouched        untouched
+//	refuse             untouched   untouched        untouched
+//	readiness          restored    degraded         restored (a)
+//	enforce            restored    degraded         degraded
+//	enforce+bypass     untouched   untouched        untouched
+//
+// (a) `readiness` reports only a *proven* gap, so an unprovable state is
+// not one. `enforce` refuses to start with — and must not claim safety
+// under — an unprovable state, so it degrades for `unknown` too.
+// `enforce`+`allow_bypass` is documented warn semantics: it never changes
+// readiness.
+func offloadReadinessEffectFor(policy string, allowBypass bool, rep hook.FlowOffloadReport) offloadReadinessEffect {
+	switch policy {
+	case config.OffloadPolicyReadiness:
+		if rep.Active {
+			return offloadReadinessDegraded
+		}
+		return offloadReadinessRestored
+	case config.OffloadPolicyEnforce:
+		if allowBypass {
+			return offloadReadinessUntouched
+		}
+		if rep.Active || rep.State == hook.FlowOffloadUnknown {
+			return offloadReadinessDegraded
+		}
+		return offloadReadinessRestored
+	default:
+		return offloadReadinessUntouched
+	}
+}
+
 // watchFlowOffload re-runs flow-offload detection periodically so a
 // firewall reload that enables or disables offloading is reflected in
 // the metric and the warning without a daemon restart. Best-effort.
 //
-// Under offload_policy=readiness, readiness tracks the enforcement gap
-// in both directions: it drops when offloading appears, and recovers
-// once the ruleset is clean again (the gap is gone). Readiness is never
-// raised during shutdown (ctx cancelled).
-//
-// Under offload_policy=enforce, an offload that appears after startup
-// is re-attempted; if the disable fails the daemon logs an error and
-// (without allow_bypass) records the state as failed. That is a gap it
-// refuses to start with, so readiness is dropped for as long as the gap
-// stays open (and restored once it is closed). A detection that cannot
-// run (`unknown`) counts as unverified under enforce too: the daemon
-// cannot prove the enforcement path is intact. `allow_bypass` restores
-// warn semantics, so it never changes readiness.
+// Readiness carries the result through offloadReadinessEffectFor, the
+// same contract startup uses: under offload_policy=readiness it tracks
+// the enforcement gap in both directions, and under offload_policy=enforce
+// (without allow_bypass) an offload that appears after startup is
+// re-attempted, dropping readiness for as long as the gap stays open
+// (enabled/failed) or while detection cannot run at all (unknown) —
+// enforce refuses to *start* in that state, so it must not claim safety
+// at runtime either. `allow_bypass` restores warn semantics, which never
+// changes readiness, and readiness is never raised during shutdown
+// (ctx cancelled).
 //
 // Readiness is only a report: the queue keeps deciding packets while
 // /readyz answers 503.
@@ -155,18 +212,10 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 		d.metrics.SetFlowTableHits(hitsAvailable, hitsPackets)
 
 		// Readiness degradation is a report, never a packet-path action:
-		// the queue keeps deciding packets while /readyz answers 503. Only
-		// the two policies that promise to act on a gap track it here —
-		// `readiness` and `enforce` — and allow_bypass downgrades enforce
-		// to warn semantics (documented diagnostic hatch), so it never
-		// touches readiness. `warn` only reports.
-		enforceActive := d.opts.OffloadPolicy == config.OffloadPolicyEnforce && !d.opts.AllowBypass
-		gapPolicy := d.opts.OffloadPolicy == config.OffloadPolicyReadiness || enforceActive
-		// A gap that cannot be proven closed: an offload that is present
-		// or was not disabled, or — under enforce, which refuses to start
-		// when it cannot prove safety — a detection that could not run at
-		// all (`unknown`).
-		unverified := rep.Active || (enforceActive && rep.State == hook.FlowOffloadUnknown)
+		// the queue keeps deciding packets while /readyz answers 503. The
+		// contract is shared with startup (offloadReadinessEffectFor), so
+		// the two cannot disagree — `warn`/`refuse` and enforce under
+		// allow_bypass leave readiness alone.
 		switch {
 		case rep.Active:
 			d.log.Warn("flow offloading detected: established flows bypass goshisen queue (enforcement gap)",
@@ -175,10 +224,13 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 			d.log.Warn("flow-offload state could not be determined: cannot prove established flows reach the queue",
 				"detail", rep.Detail)
 		}
-		if gapPolicy {
-			if unverified {
-				d.ready.Store(false)
-			} else if ctx.Err() == nil {
+		switch offloadReadinessEffectFor(d.opts.OffloadPolicy, d.opts.AllowBypass, rep) {
+		case offloadReadinessDegraded:
+			d.ready.Store(false)
+		case offloadReadinessRestored:
+			// Never raise readiness during shutdown: Run clears it on
+			// every exit path, and a late tick must not undo that.
+			if ctx.Err() == nil {
 				d.ready.Store(true)
 			}
 		}
@@ -474,14 +526,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 	d.log.Info("NFQUEUE bound", "queue", queueNum, "maxlen", d.opts.QueueMaxlen)
 
 	// The enforcement path is now fully up: hook installed and queue
-	// bound. Only now does readiness become true. With
-	// offload_policy=readiness (or enforce that could not close the
-	// gap), readiness stays false while flow offloading is active
-	// (enforcement gap present); the API keeps reporting 503 and the
-	// metric carries the gauge.
-	if offload.Active && d.opts.OffloadPolicy == config.OffloadPolicyReadiness {
-		d.log.Error("offload_policy=readiness: flow offloading active, staying not-ready",
-			"detail", offload.Detail)
+	// bound. Only now can readiness become true. The same contract the
+	// runtime watcher uses (offloadReadinessEffectFor) decides whether
+	// the observed offload state still allows it: a degraded state keeps
+	// /readyz at 503 while the queue keeps deciding packets (readiness is
+	// a report, not a packet-path action).
+	if offloadReadinessEffectFor(d.opts.OffloadPolicy, d.opts.AllowBypass, offload) == offloadReadinessDegraded {
+		d.log.Error("flow offloading active: staying not-ready (/readyz 503) until the enforcement path is provably intact; the queue keeps deciding packets",
+			"policy", d.opts.OffloadPolicy, "state", offload.State.String(), "detail", offload.Detail)
 	} else {
 		d.ready.Store(true)
 	}

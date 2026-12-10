@@ -81,6 +81,25 @@ Thứ tự: phát hiện chạy lúc daemon khởi động **sau** quyết đị
 | `readiness` | chạy, ready | chạy, enforce, gauge, **không bao giờ ready** cho đến khi bị vô hiệu hóa | chạy, ready (warn) |
 | `enforce` (mới) | chạy, ready | **thử vô hiệu hóa; nếu xác minh được → chạy+ready, log; nếu vô hiệu hóa thất bại (`failed`) → khởi động thất bại (fail-closed)** | **fail closed** (không thể chứng minh an toàn) |
 
+Ma trận là quyết định *khởi động*. Watchdog 10 s đánh giá lại lúc chạy, và
+hai chính sách hứa hành động lên khoảng trống mang kết quả vào mức sẵn sàng:
+
+| Trạng thái lúc chạy | `readiness` | `enforce` (không `allow_bypass`) |
+| --- | --- | --- |
+| offload `disabled` | ready | ready |
+| offload `enabled` (đã xác minh vô hiệu hóa) | ready | ready (khoảng trống đã đóng) |
+| offload `enabled`/`failed` (khoảng trống mở) | **503** | **503**, thử vô hiệu hóa lại mỗi tick |
+| offload `unknown` (không chạy được phép dò) | ready — unknown không phải khoảng trống *đã chứng minh* | **503** — enforce từ chối khởi động ở trạng thái này, nên lúc chạy cũng không được tự nhận an toàn |
+
+- **Sẵn sàng là báo cáo, không phải hành động lên đường gói tin.** Trong khi
+  `/readyz` trả 503, hàng đợi vẫn quyết định gói tin với chính sách đang hoạt
+  động; chỉ các luồng established trong một khoảng trống *đang mở* mới bỏ qua nó
+  (xem §2 và `SECURITY.md` → residual gaps).
+- **Một hợp đồng, khởi động và lúc chạy.** Cổng khởi động và watcher 10 s đánh
+  giá cùng một bảng (`offloadReadinessEffectFor` trong `internal/app`), nên một
+  trạng thái không thể giữ `/readyz` lúc khởi động mà lại qua được lúc chạy
+  (hoặc ngược lại). `failed` mang cùng ý nghĩa như `enabled` với sẵn sàng: một
+  vô hiệu hóa không hiệu lực vẫn là khoảng trống mở.
 - `enforce` là chế độ fail-closed mới: nó chủ động đóng lỗ hổng và từ chối
   chạy khi không thể.
 - **Cửa thoát hiểm chẩn đoán/phát triển:** cấu hình tường minh `allow_bypass: true`
@@ -91,10 +110,12 @@ Thứ tự: phát hiện chạy lúc daemon khởi động **sau** quyết đị
 
 ## 5. Metrics & logging
 
-- Gauge `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown;
-  thay thế boolean `..._active` để có trạng thái phong phú hơn, counter được dẫn xuất).
-- Counter `goshisen_flow_offload_disables_total` + `..._failed_total` (kết quả
-  vô hiệu hóa, không có label — cardinality bị chặn).
+- Gauges `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown,
+  3 failed) và `goshisen_flow_offload_active` (1 khi có khoảng trống hoặc
+  chưa được đóng); `goshisen_flowtable_hits_packets` / `..._available` mang
+  counter hit đã đo được.
+- Counter `goshisen_flow_offload_disables_total{result="success"|"failed"}`
+  (kết quả vô hiệu hóa, không thêm chiều label — cardinality bị chặn).
 - Các dòng log: chuyển trạng thái (`offload state=enabled detail=...`), mọi
   hành động vô hiệu hóa (`offload disable: removed flowtable ...`), vô hiệu hóa thất bại
   (`offload disable FAILED: ...`), lỗi khởi động fail-closed của enforce.

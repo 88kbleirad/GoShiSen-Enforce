@@ -98,6 +98,11 @@ into readiness:
   answers 503 the queue keeps deciding packets with the active policy; only
   established flows in an *open* gap bypass it (see §2 of this document and
   `SECURITY.md` → residual gaps).
+- **One contract, startup and runtime.** The startup gate and the 10 s
+  watcher evaluate the same table (`offloadReadinessEffectFor` in
+  `internal/app`), so a state cannot hold `/readyz` at startup and pass at
+  runtime (or the reverse). `failed` means the same thing as `enabled` for
+  readiness: a disable that did not take effect is still an open gap.
 - `enforce` is the fail-closed mode: it actively closes the gap and refuses
   to run when it cannot.
 - **Diagnostic/development escape hatch:** explicit config `allow_bypass: true`

@@ -72,11 +72,14 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   enforcing but keeps `/readyz` at 503 while offloading is active; and
   `enforce` actively deletes the detected flow-offload objects at
   startup — and refuses to start when the delete does not take effect,
-  or when detection is unknown — and drops `/readyz` to 503 if a gap
-  appears later and cannot be closed, or if a later detection cannot run
-  at all (`unknown`). Readiness is only a report: the queue keeps
-  deciding packets while `/readyz` answers 503, and the 503 is the signal
-  a supervisor acts on. Only `enforce` (an explicit opt-in) modifies the
+  or when detection is unknown — and at runtime re-checks every 10 s:
+  `/readyz` is 503 while the state is `enabled` (gap present), `failed`
+  (the disable did not take effect), or `unknown` (detection cannot
+  run), and returns to 200 only when the ruleset is provably clean
+  (`disabled`). Readiness is a report, never a packet-path action: the
+  queue keeps deciding packets while `/readyz` answers 503, so a
+  readiness degradation is not a block — the 503 is the signal a
+  supervisor acts on. Only `enforce` (an explicit opt-in) modifies the
   user's firewall, and only by deleting flowtables and `flow offload`/
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
