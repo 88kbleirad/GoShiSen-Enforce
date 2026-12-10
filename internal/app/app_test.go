@@ -25,6 +25,15 @@ import (
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/policy"
 )
 
+// readyUp marks the readiness components a test does not exercise as up
+// (backend + recovery) and the offload component as up, so a watcher that
+// degrades or restores readiness has to do it itself.
+func readyUp(d *Daemon) {
+	d.readyBackend.Store(true)
+	d.readyRecovery.Store(true)
+	d.readyOffload.Store(true)
+}
+
 func testOptions(t *testing.T) *config.Options {
 	t.Helper()
 	pol := filepath.Join(t.TempDir(), "policy.yaml")
@@ -566,7 +575,7 @@ func TestWatchFlowOffloadReadinessRecovery(t *testing.T) {
 		}
 		return hook.FlowOffloadReport{}
 	}
-	d.ready.Store(true) // simulate enforcement already up
+	readyUp(d) // simulate enforcement already up
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

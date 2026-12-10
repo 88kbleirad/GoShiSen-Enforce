@@ -334,7 +334,7 @@ func TestAPISharedMutexWithDaemonPublish(t *testing.T) {
 				nerr = st.WritePolicy(next, []byte(pol))
 			}
 			if nerr == nil {
-				nerr = st.SetActive(next)
+				_, nerr = st.SetActive(next)
 			}
 			if nerr == nil {
 				king.Replace(snap)
@@ -382,7 +382,7 @@ func TestAPIRestartRecovery(t *testing.T) {
 	if err := st.WritePolicy("1", []byte(validPolicy("1"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetActive("1"); err != nil {
+	if _, err := st.SetActive("1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -435,7 +435,7 @@ func TestPublishKillFailClosedSimulation(t *testing.T) {
 	if err := st.WritePolicy("1", []byte(validPolicy("1"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetActive("1"); err != nil {
+	if _, err := st.SetActive("1"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -620,7 +620,7 @@ func TestStoreAtomicity(t *testing.T) {
 	if err := st.WritePolicy("1", []byte(validPolicy("1"))); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetActive("1"); err != nil {
+	if _, err := st.SetActive("1"); err != nil {
 		t.Fatal(err)
 	}
 	// active.json must be parseable and correct.

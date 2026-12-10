@@ -89,17 +89,24 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
   that rely on GoShiSen enforcement.
-- **Policy-recovery fallback**: when the durable active policy is unusable
-  (unreadable, corrupt or symlinked pointer/version file, or invalid YAML),
-  the daemon keeps enforcing but falls back to the configured
-  `policy_file`, which may be **wider** than the policy last applied over
-  the API. The failure is logged and counted
+- **Policy recovery is deny-first**: the durable active policy is
+  authoritative. The configured `policy_file` decides only when the store is
+  genuinely empty (first initialization); if the store is unusable —
+  unreadable, corrupt or symlinked pointer/version file, a pointer missing
+  while versions exist, invalid YAML, or a permission failure — the daemon
+  enforces an **in-memory deny-all policy** (`default_action: DROP`, no
+  rules). It never substitutes the configured file during recovery, never
+  activates another stored version, and never infers a "last known good"
+  from a version number. The store bytes are preserved (the unusable
+  pointer is archived as `active.json.corrupt-<UTC>` before a replacement
+  is written), the failure is logged and counted
   (`goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}`),
-  and the widening is pinned by `internal/app/recovery_test.go`
-  (`TestRecoveryFallbackWidensBeyondActivePolicy`) — but that pins the
-  *behavior*, not its safety: the fallback is a fail-open policy path, and
-  nothing compares the two policies. A deny-first contract is proposed in
-  `docs/design/policy-recovery.md`; it is **not implemented**.
+  `GET /v1/policy` reports the live policy plus a `recovery` block, and
+  `/readyz` answers **503** until an explicit publish (API `POST /v1/policy`
+  with `base_version: ""`, or SIGHUP) durably replaces it. Enforcement
+  continues throughout: the queue keeps deciding packets with the deny-all
+  policy. A restart cannot repair a broken store, so the 503 is an operator
+  signal, not a restart trigger. See `docs/design/policy-recovery.md`.
 - **Stateful IPv6**: on kernels whose `nfnetlink_queue` does not
   deliver conntrack attributes for IPv6, IPv6 packets arrive as INVALID
   and are dropped (fail-closed). Stateless IPv6 rules still work.
@@ -121,6 +128,9 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - The hook touches only the app-owned `inet goshisen` table; firewall4
   and other tables are never listed, flushed, or modified.
 - Metric label cardinality bounded; no addresses or flow IDs as labels.
+- Recovery never widens: `internal/app/recovery_test.go` pins deny-first on
+  every corruption class (and the privileged IPv4/IPv6 lab tests prove it
+  with real packets); the store is byte-identical after recovery.
 
 ## Supported versions
 

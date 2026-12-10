@@ -65,6 +65,10 @@ type Server struct {
 	metrics              *metrics.Registry
 	log                  Logger
 	ready                func() bool
+	recovery             func() RecoveryState
+	preserveRecovery     func() (string, error)
+	policyPublished      func(string)
+	liveVersion          func() string
 	srv                  *http.Server
 	// ln is the bound listener: set by Listen, used by Serve. A
 	// successful Listen is what makes actualAddr mean "bound".
@@ -102,6 +106,39 @@ type Options struct {
 	// when a token is configured. Off by default so Prometheus scraping
 	// keeps working.
 	MetricsTokenRequired bool
+	// RecoveryState reports the deny-first policy-recovery state, if any.
+	// GET /v1/policy reports it so a client can tell an active stored
+	// policy from a recovery policy, and the mutation endpoints use it to
+	// accept the explicit-recovery base_version "".
+	RecoveryState func() RecoveryState
+	// PreserveRecovery runs before a mutation replaces an unusable active
+	// pointer, so recovery evidence is archived rather than overwritten.
+	// A non-nil error aborts the mutation (the deny-all policy stays in
+	// force).
+	PreserveRecovery func() (string, error)
+	// PolicyPublished runs after a mutation made a new active version
+	// durable AND applied it; it ends deny-first recovery.
+	PolicyPublished func(version string)
+	// LiveVersion reports the stored version the daemon is actually
+	// enforcing, or "" when the live policy is not a stored version (the
+	// in-memory recovery policy, or the configured file on first boot).
+	// GET /v1/policy uses it so it never presents stored bytes that are not
+	// the live policy as if they were.
+	LiveVersion func() string
+}
+
+// RecoveryState is the policy-recovery view the API reports. The zero value
+// means "no recovery": a usable active policy is in force.
+type RecoveryState struct {
+	// Failed is true while the daemon enforces the in-memory deny-all
+	// recovery policy because the durable state is unusable.
+	Failed bool `json:"failed"`
+	// Kind is "pointer", "read", or "invalid" when Failed.
+	Kind string `json:"kind,omitempty"`
+	// Detail explains the failure; never policy contents.
+	Detail string `json:"detail,omitempty"`
+	// UnusableVersion is the version that could not be used, when known.
+	UnusableVersion string `json:"unusable_version,omitempty"`
 }
 
 // New builds the API server (it does not listen until Serve).
@@ -136,6 +173,10 @@ func New(o Options) (*Server, error) {
 		metrics:              o.Metrics,
 		log:                  o.Log,
 		ready:                ready,
+		recovery:             o.RecoveryState,
+		preserveRecovery:     o.PreserveRecovery,
+		policyPublished:      o.PolicyPublished,
+		liveVersion:          o.LiveVersion,
 	}
 
 	mux := http.NewServeMux()
@@ -461,30 +502,84 @@ func readBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
 // Handlers
 // ---------------------------------------------------------------------------
 
+// recoveryState returns the daemon's recovery view, or the zero value when
+// no hook is configured (tests without a daemon).
+func (s *Server) recoveryState() RecoveryState {
+	if s.recovery == nil {
+		return RecoveryState{}
+	}
+	return s.recovery()
+}
+
+// handleGetPolicy reports the policy that is actually enforcing. It must
+// never present a stored file whose bytes are unusable as "the active
+// policy": during deny-first recovery the live policy is the in-memory
+// recovery policy, so the response carries null version/policy and the
+// recovery block instead.
 func (s *Server) handleGetPolicy(w http.ResponseWriter, r *http.Request) {
 	if !s.requireReadAuth(w, r, "get_policy", s.requireTokenForReads) {
 		return
 	}
-	cur, err := s.store.Active()
-	if err != nil {
-		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
-		return
-	}
-	if cur == "" {
-		writeError(w, http.StatusNotFound, "no_active_policy", "no policy has been applied yet")
-		return
-	}
-	data, err := s.store.ReadPolicy(cur)
-	if err != nil {
-		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
-		return
-	}
 	snap := s.king.Snapshot()
+	rec := s.recoveryState()
+	live := ""
+	if s.liveVersion != nil {
+		live = s.liveVersion()
+	} else {
+		// No live view (an API server built without the daemon, e.g. in
+		// tests): the store is the only source, and an unusable store is
+		// still not something to echo.
+		st := s.store.Status()
+		switch st.Kind {
+		case store.StatusEmpty:
+			writeError(w, http.StatusNotFound, "no_active_policy",
+				"no policy has been applied yet; the daemon enforces the configured policy file")
+			return
+		case store.StatusOK:
+			live = st.Version
+		default:
+			writeError(w, http.StatusInternalServerError, "store_error",
+				fmt.Sprintf("policy store unavailable: %s: %s", st.Kind, st.Detail))
+			return
+		}
+	}
+	if rec.Failed || live == "" {
+		// The live policy is not a stored version: it is either the
+		// in-memory deny-all recovery policy (reported with the recovery
+		// block) or the configured file on first boot (reported as before).
+		if !rec.Failed {
+			writeError(w, http.StatusNotFound, "no_active_policy",
+				"no policy has been applied yet; the daemon enforces the configured policy file")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":        nil,
+			"policy":         nil,
+			"rules":          snap.Len(),
+			"default_action": snap.DefaultAction().String(),
+			"recovery":       rec,
+		})
+		return
+	}
+	// A stored version is live; its bytes are what the daemon enforces.
+	data, err := s.store.ReadPolicy(live)
+	if err != nil {
+		// The live policy is in memory; only its durable copy is gone.
+		writeJSON(w, http.StatusOK, map[string]any{
+			"version":        live,
+			"policy":         nil,
+			"rules":          snap.Len(),
+			"default_action": snap.DefaultAction().String(),
+			"recovery":       rec,
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":        cur,
+		"version":        live,
 		"policy":         string(data),
 		"rules":          snap.Len(),
 		"default_action": snap.DefaultAction().String(),
+		"recovery":       rec,
 	})
 }
 
@@ -535,6 +630,63 @@ func (s *Server) handleValidate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// activeForCAS returns the version a client must send as base_version,
+// and whether that value is authoritative.
+//
+// During deny-first recovery the store has no usable pointer, so the
+// expected base_version is "" and the request is the explicit-recovery
+// publish the contract requires. Outside recovery an unreadable store is a
+// hard error (the caller must not guess a base version).
+func (s *Server) activeForCAS() (string, error) {
+	active, err := s.store.Active()
+	if err == nil {
+		return active, nil
+	}
+	if s.recoveryState().Failed {
+		return "", nil
+	}
+	return "", err
+}
+
+// preserveRecoveryEvidence archives an unusable active pointer before a
+// mutation replaces it. It returns an error the caller must treat as fatal
+// for the mutation (deny-all stays in force, evidence stays intact).
+func (s *Server) preserveRecoveryEvidence() error {
+	if s.preserveRecovery == nil {
+		return nil
+	}
+	archived, err := s.preserveRecovery()
+	if err != nil {
+		return err
+	}
+	if archived != "" && s.log != nil {
+		s.log.Warn("preserved the unusable active pointer before replacing it", "archive", archived)
+	}
+	return nil
+}
+
+// commitPointer applies a written version as the active pointer, honoring
+// the durability caveat: a warning means the rename landed but the
+// directory fsync failed, which is not a reason to leave the live policy
+// behind the durable pointer.
+func (s *Server) commitPointer(version string) error {
+	warning, err := s.store.SetActive(version)
+	if err != nil {
+		return err
+	}
+	if warning != "" && s.log != nil {
+		s.log.Warn("active pointer updated without a directory fsync", "version", version, "detail", warning)
+	}
+	return nil
+}
+
+// published ends deny-first recovery once a mutation is durable AND applied.
+func (s *Server) published(version string) {
+	if s.policyPublished != nil {
+		s.policyPublished(version)
+	}
+}
+
 // handleApplyNew stores a new immutable version and activates it, guarded
 // by base_version compare-and-swap.
 func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
@@ -570,7 +722,7 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	active, err := s.store.Active()
+	active, err := s.activeForCAS()
 	if err != nil {
 		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
@@ -580,6 +732,13 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateConflict)
 		writeError(w, http.StatusConflict, "version_conflict",
 			fmt.Sprintf("active version is %q, not %q", active, req.BaseVersion))
+		return
+	}
+	// Recovery evidence is archived before the new pointer replaces it.
+	if err := s.preserveRecoveryEvidence(); err != nil {
+		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
+		s.storeError(w, r, http.StatusInternalServerError, "store_error",
+			"could not preserve the unusable active pointer; the deny-all recovery policy stays in force", err)
 		return
 	}
 
@@ -594,7 +753,7 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, r, http.StatusConflict, "store_write_failed", "could not persist the policy version", err)
 		return
 	}
-	if err := s.store.SetActive(next); err != nil {
+	if err := s.commitPointer(next); err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
@@ -602,6 +761,7 @@ func (s *Server) handleApplyNew(w http.ResponseWriter, r *http.Request) {
 	s.king.Replace(snap)
 	s.setVersionMetric(next)
 	s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateSuccess)
+	s.published(next)
 	s.audit(r, "apply_policy", "applied", next, fmt.Sprintf("rules=%d", snap.Len()))
 	writeJSON(w, http.StatusCreated, map[string]any{"applied": next, "previous": active})
 }
@@ -647,7 +807,7 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	active, err := s.store.Active()
+	active, err := s.activeForCAS()
 	if err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
@@ -660,7 +820,13 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 			fmt.Sprintf("active version is %q, not %q", active, req.BaseVersion))
 		return
 	}
-	if err := s.store.SetActive(target); err != nil {
+	if err := s.preserveRecoveryEvidence(); err != nil {
+		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
+		s.storeError(w, r, http.StatusInternalServerError, "store_error",
+			"could not preserve the unusable active pointer; the deny-all recovery policy stays in force", err)
+		return
+	}
+	if err := s.commitPointer(target); err != nil {
 		s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		s.storeError(w, r, http.StatusInternalServerError, "store_error", "policy store unavailable", err)
 		return
@@ -668,6 +834,7 @@ func (s *Server) handleActivate(w http.ResponseWriter, r *http.Request) {
 	s.king.Replace(snap)
 	s.setVersionMetric(target)
 	s.metrics.ObservePolicyUpdate(metrics.PolicyUpdateSuccess)
+	s.published(target)
 	s.audit(r, "activate_policy", "activated", target, "")
 	writeJSON(w, http.StatusOK, map[string]any{"active": target, "previous": active})
 }

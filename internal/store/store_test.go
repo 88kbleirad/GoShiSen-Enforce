@@ -43,7 +43,7 @@ func TestOpenRestrictedPerms(t *testing.T) {
 	}
 
 	// active.json is written via atomicWrite -> 0600.
-	if err := s.SetActive("1"); err != nil {
+	if _, err := s.SetActive("1"); err != nil {
 		t.Fatalf("SetActive: %v", err)
 	}
 	ai, err := os.Stat(filepath.Join(dir, "active.json"))
@@ -72,7 +72,7 @@ func TestWriteSurvivesLeftoverTemp(t *testing.T) {
 	if err := s.WritePolicy("1", []byte("version: 1\ndefault_action: DROP\nrules: []\n")); err != nil {
 		t.Fatalf("WritePolicy after a leftover temp: %v", err)
 	}
-	if err := s.SetActive("1"); err != nil {
+	if _, err := s.SetActive("1"); err != nil {
 		t.Fatalf("SetActive after a leftover temp: %v", err)
 	}
 }
@@ -106,7 +106,7 @@ func TestWriteDoesNotFollowAPlantedTempSymlink(t *testing.T) {
 	if err := s.WritePolicy("1", content); err != nil {
 		t.Fatalf("WritePolicy with a planted temp symlink: %v", err)
 	}
-	if err := s.SetActive("1"); err != nil {
+	if _, err := s.SetActive("1"); err != nil {
 		t.Fatalf("SetActive with a planted temp symlink: %v", err)
 	}
 
