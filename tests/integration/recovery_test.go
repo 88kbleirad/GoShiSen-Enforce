@@ -6,7 +6,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -103,6 +105,41 @@ func assertBlocked(t *testing.T, host string, port int, what string) {
 	t.Helper()
 	if rc, out := probe(t, "tcp", host, port); rc == 0 {
 		t.Fatalf("%s: the flow was forwarded although the enforced policy grants nothing: %s", what, out)
+	}
+}
+
+// droppedPackets reads the daemon's DROP verdict counter from the metrics
+// listener inside the router namespace.
+func droppedPackets(t *testing.T, what string) int {
+	t.Helper()
+	body, err := commandInNs("gsh_fw", probeBin, "httpget", "tcp", "127.0.0.1", "9090", "/metrics").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s: /metrics unavailable, so the verdict cannot be attributed: %v: %s", what, err, body)
+	}
+	total := 0
+	for _, line := range strings.Split(string(body), "\n") {
+		if !strings.HasPrefix(line, `goshisen_packets_total{action="drop"`) {
+			continue
+		}
+		fields := strings.Fields(line)
+		if n, err := strconv.Atoi(fields[len(fields)-1]); err == nil {
+			total += n
+		}
+	}
+	return total
+}
+
+// assertBlockedByPolicy requires the probe's connection to fail AND the daemon
+// to have decided at least one DROP for the phase. A timeout alone is not
+// proof of a firewall drop — the listener is alive and the configured file
+// allows the port, so the verdict counter is what attributes the failure to
+// the enforced policy.
+func assertBlockedByPolicy(t *testing.T, host string, port int, what string) {
+	t.Helper()
+	before := droppedPackets(t, what)
+	assertBlocked(t, host, port, what)
+	if after := droppedPackets(t, what); after <= before {
+		t.Fatalf("%s: the probe failed but the daemon decided no DROP (counter %d -> %d), so the failure is not attributable to the enforced policy", what, before, after)
 	}
 }
 
@@ -213,11 +250,12 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "stored deny-all")
-	assertBlocked(t, "10.99.1.2", v4ProbePorts.storedDeny, "stored deny-all")
+	assertBlockedByPolicy(t, "10.99.1.2", v4ProbePorts.storedDeny, "stored deny-all")
 	stopDaemon(t, fp)
 
 	// Corruption: the configured file allows the flow, the store is unusable.
-	// Deny-first must drop it — no widening.
+	// Deny-first must drop it — no widening — and the drop must be the daemon's
+	// own verdict, not an unrelated network failure.
 	corruptAllow := allowProbePolicy(v4ProbePorts.corrupt)
 	startProbe(t, "gsh_server", "tcp", v4ProbePorts.corrupt)
 	badStore := filepath.Join(t.TempDir(), "store-bad")
@@ -226,7 +264,25 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
-	assertBlocked(t, "10.99.1.2", v4ProbePorts.corrupt, "corrupted store")
+	assertBlockedByPolicy(t, "10.99.1.2", v4ProbePorts.corrupt, "corrupted store")
+
+	// Explicit recovery, on the listener that has been waiting all along: the
+	// operator's SIGHUP publishes the configured file durably, which must end
+	// deny-first recovery and restore connectivity.
+	if err := fp.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+		t.Fatalf("signal SIGHUP: %v", err)
+	}
+	waitForLog(t, fp.logPath, "recovery end in the log", "policy recovery ended")
+	assertForwarded(t, "10.99.1.2", v4ProbePorts.corrupt, "corrupted store after explicit recovery")
+
+	// The unusable pointer is evidence: it must have been archived, unmodified.
+	archived, err := filepath.Glob(filepath.Join(badStore, "active.json.corrupt-*"))
+	if err != nil || len(archived) != 1 {
+		t.Fatalf("the unusable active pointer was not archived as evidence (err=%v, matches=%v)", err, archived)
+	}
+	if data, err := os.ReadFile(archived[0]); err != nil || string(data) != "{not json\n" {
+		t.Fatalf("archived evidence changed: err=%v bytes=%q", err, data)
+	}
 	stopDaemon(t, fp)
 }
 
@@ -361,6 +417,6 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
-	assertBlocked(t, "fd00:99:1::2", v6ProbePorts.corrupt, "corrupted store (v6)")
+	assertBlockedByPolicy(t, "fd00:99:1::2", v6ProbePorts.corrupt, "corrupted store (v6)")
 	stopDaemon(t, fp)
 }
