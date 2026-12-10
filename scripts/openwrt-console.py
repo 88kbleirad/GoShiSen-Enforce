@@ -9,6 +9,13 @@ Usage:
 Connects to the QEMU telnet serial server (raw TCP), optionally waits
 for a marker, sends a command, waits for an expected output, and prints
 the session transcript.
+
+Exit codes:
+  0  every --wait marker was seen and every --expect marker was found
+  1  the connection failed, or an --expect marker was missing
+  4  a --wait marker was not seen before the deadline: the console is
+     not ready, so no command was sent and the transcript is printed
+     for diagnosis (issue #239)
 """
 import argparse
 import socket
@@ -50,6 +57,12 @@ def read_until_prompt(sock, transcript, timeout):
 
 
 def recv_until(sock, marker, timeout, transcript):
+    """Read until `marker` appears or the deadline passes.
+
+    Returns (buf, found). `found` is True only when the marker was seen;
+    a timeout is otherwise indistinguishable from success, which is what
+    let a wedged boot pass for a ready console (issue #239).
+    """
     sock.settimeout(timeout)
     buf = b""
     deadline = time.time() + timeout
@@ -63,8 +76,8 @@ def recv_until(sock, marker, timeout, transcript):
         buf += chunk
         transcript += chunk
         if marker and marker.encode() in buf:
-            return buf
-    return buf
+            return buf, True
+    return buf, marker.encode() in buf
 
 
 def main():
@@ -92,17 +105,23 @@ def main():
 
     if args.enter:
         send(b"\r")
+    wait_found = True
     if args.wait:
-        recv_until(s, args.wait, args.timeout, transcript)
-    for c in args.cmd:
-        send(c.encode() + b"\r")
-    # Collect output until the guest shell prompt returns (see
-    # read_until_prompt); a fixed window truncates slow commands.
-    read_until_prompt(s, transcript, args.timeout)
+        _, wait_found = recv_until(s, args.wait, args.timeout, transcript)
+    if wait_found:
+        for c in args.cmd:
+            send(c.encode() + b"\r")
+        # Collect output until the guest shell prompt returns (see
+        # read_until_prompt); a fixed window truncates slow commands.
+        read_until_prompt(s, transcript, args.timeout)
     s.close()
 
     text = transcript.decode(errors="replace")
     sys.stdout.write(text)
+    if not wait_found:
+        print(f"\n[openwrt-console] wait marker not seen: {args.wait}",
+              file=sys.stderr)
+        sys.exit(4)
     missing = [e for e in args.expect if e not in text]
     if missing:
         print(f"\n[openwrt-console] missing expected markers: {missing}",

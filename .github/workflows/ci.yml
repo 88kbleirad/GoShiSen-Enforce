@@ -110,6 +110,21 @@ jobs:
       - name: Disk-watchdog abort must stop the build without pkill
         run: bash tests/ci/build-apk-watchdog-kill-test.sh
 
+  lab-tooling:
+    # #239/#240: lab tooling that must fail closed. `openwrt-console.py --wait`
+    # used to ignore a missing marker and exit 0, so a guest that never booted
+    # past the marker read as a ready console; and `e2e-runner.sh`'s image-prep
+    # retry ran `losetup -D`, detaching every loop device on the host. Both
+    # helpers are driven against stubs (no QEMU, no root).
+    name: lab tooling (#239, #240)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: --wait must fail when its marker is absent
+        run: bash tests/ci/openwrt-console-test.sh
+      - name: image-prep retry must detach only this run's loop devices
+        run: bash tests/ci/e2e-runner-loop-cleanup-test.sh
+
   release-pretag-gate:
     # F-01 regression gate: the commit being tagged must ALREADY carry a
     # matching openwrt/Makefile (PKG_VERSION == tag version, PKG_RELEASE
