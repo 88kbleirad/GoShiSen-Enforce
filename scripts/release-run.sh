@@ -482,6 +482,8 @@ cmds_9() {
   cat <<EOF
 $(prologue PIN "set PIN to the $TAG tag commit (step 4) first")
 $(prologue APK_SHA "set APK_SHA to the unsigned apk sha256 from the step-5 manifest first")
+# the dispatch run waits in the 'signing' environment's required review;
+# approve it from the run page — the watch below blocks until then
 SIGN_HEAD="\$(gh api $(shell_quote "repos/$REPO_SLUG/git/ref/heads/main") --jq .object.sha)" && \\
 gh workflow run apk-sign.yml --ref main \\
   -f mode=production \\
@@ -504,8 +506,11 @@ EOF
 }
 note_9() {
   cat <<'EOF'
-credential-gated (environment 'signing' holds GH_RELEASE_APK_SIGNING_KEY).
-expected_sha256 is mandatory in production: a mismatch fails closed.
+credential-gated (environment 'signing' holds GH_RELEASE_APK_SIGNING_KEY) and
+review-gated: the 'sign' job needs a deployment approval, so the dispatched run
+sits in "Waiting for review" and the watch above blocks (printing nothing) until
+a maintainer approves it from the run page. expected_sha256 is mandatory in
+production: a mismatch fails closed.
 EOF
 }
 
