@@ -16,9 +16,11 @@ import (
 // usable store the flow is forwarded (control), with a corrupted store it is
 // dropped by the in-memory deny-all recovery policy.
 //
-// The state matcher is deliberately omitted from the allow rule so the
-// control does not depend on conntrack attributes being delivered for the
-// family under test.
+// The allow rule matches only the original direction, so the reply needs the
+// explicit ESTABLISHED/RELATED rule the lab's other allow tests use: an
+// established match requires the connection to have been accepted first
+// (internal/policy/engine.go), and the reply's ephemeral source port never
+// matches the destination-port rule.
 
 func allowProbePolicy(port int) string {
 	return fmt.Sprintf(`version: 1
@@ -28,7 +30,29 @@ rules:
     action: ACCEPT
     protocol: tcp
     dst_port: %d
+  - id: allow-estab
+    action: ACCEPT
+    protocol: tcp
+    state: [ESTABLISHED, RELATED]
 `, port)
+}
+
+// recoveryLogNeedle is the ERROR line the daemon logs when it enters
+// deny-first recovery (app.enterRecovery).
+const recoveryLogNeedle = "enforcing an in-memory deny-all policy"
+
+// assertNoRecovery fails when a daemon that was supposed to enforce a usable
+// stored policy entered deny-first recovery instead — otherwise a control
+// failure would be misread as a blocked flow.
+func assertNoRecovery(t *testing.T, logPath, what string) {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("%s: read daemon log: %v", what, err)
+	}
+	if strings.Contains(string(data), recoveryLogNeedle) {
+		t.Fatalf("%s: the daemon entered deny-first recovery although the store was usable:\n%s", what, data)
+	}
 }
 
 const denyAllPolicyDoc = "version: 1\ndefault_action: DROP\nrules: []\n"
@@ -92,6 +116,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	writeStore(t, okStore, "1", allow, activePointer("1"))
 	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
 	waitForDaemonReady(t, fp.logPath)
+	assertNoRecovery(t, fp.logPath, "control")
 	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
 		t.Fatalf("control: the allowed flow was not forwarded (rc=%d): %s", rc, out)
 	}
@@ -103,6 +128,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	writeStore(t, denyStore, "1", denyAllPolicyDoc, activePointer("1"))
 	fp = startFirewallFull(t, allow, "--policy-dir", denyStore)
 	waitForDaemonReady(t, fp.logPath)
+	assertNoRecovery(t, fp.logPath, "stored deny-all")
 	if rc, _ := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
 		t.Fatal("the configured file overrode the stored deny-all policy")
 	}
@@ -114,7 +140,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	writeStore(t, badStore, "1", allow, "{not json\n")
 	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
 	waitForDaemonReady(t, fp.logPath)
-	waitForLog(t, fp.logPath, "deny-first recovery in the log", "deny-all policy")
+	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
 	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
 		t.Fatalf("corrupted persistent state widened permissions: the probe connected although the recovery policy grants nothing: %s", out)
 	}
@@ -185,6 +211,7 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	writeStore(t, okStore, "1", allow, activePointer("1"))
 	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
 	waitForDaemonReady(t, fp.logPath)
+	assertNoRecovery(t, fp.logPath, "v6 control")
 	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
 		t.Fatalf("v6 control: the allowed flow was not forwarded (rc=%d): %s", rc, out)
 	}
@@ -195,7 +222,7 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	writeStore(t, badStore, "1", allow, "{not json\n")
 	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
 	waitForDaemonReady(t, fp.logPath)
-	waitForLog(t, fp.logPath, "deny-first recovery in the log", "deny-all policy")
+	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
 	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc == 0 {
 		t.Fatalf("corrupted persistent state widened IPv6 permissions: %s", out)
 	}
