@@ -11,16 +11,25 @@ import (
 )
 
 // Privileged packet-level proof of the recovery contract
-// (docs/design/policy-recovery.md): corrupted persistent state must not
-// widen permissions. The configured file allows the probe's port; with a
-// usable store the flow is forwarded (control), with a corrupted store it is
-// dropped by the in-memory deny-all recovery policy.
+// (docs/design/policy-recovery.md): corrupted persistent state must not widen
+// permissions. Each phase starts its own listener on its own port —
+// `probe listen` serves exactly one connection, so a listener shared across
+// phases would make a "must be blocked" assertion pass even when the enforced
+// policy widened. The configured file always allows the phase's port, so a
+// blocked flow means the durable state (or its deny-first replacement)
+// decided, not the file.
 //
-// The allow rule matches only the original direction, so the reply needs the
-// explicit ESTABLISHED/RELATED rule the lab's other allow tests use: an
+// The v4 allow rule matches only the original direction, so the reply needs
+// the explicit ESTABLISHED/RELATED rule the lab's other allow tests use: an
 // established match requires the connection to have been accepted first
 // (internal/policy/engine.go), and the reply's ephemeral source port never
 // matches the destination-port rule.
+
+// v4ProbePorts are the per-phase ports; the listener is restarted for each.
+var v4ProbePorts = struct{ control, storedDeny, corrupt int }{8443, 8444, 8445}
+
+// v6ProbePorts mirror v4ProbePorts for the v6 test.
+var v6ProbePorts = struct{ raw, control, corrupt int }{8446, 8447, 8448}
 
 func allowProbePolicy(port int) string {
 	return fmt.Sprintf(`version: 1
@@ -35,54 +44,6 @@ rules:
     protocol: tcp
     state: [ESTABLISHED, RELATED]
 `, port)
-}
-
-// recoveryLogNeedle is the ERROR line the daemon logs when it enters
-// deny-first recovery (app.enterRecovery).
-const recoveryLogNeedle = "enforcing an in-memory deny-all policy"
-
-// assertNoRecovery fails when a daemon that was supposed to enforce a usable
-// stored policy entered deny-first recovery instead — otherwise a control
-// failure would be misread as a blocked flow.
-func assertNoRecovery(t *testing.T, logPath, what string) {
-	t.Helper()
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("%s: read daemon log: %v", what, err)
-	}
-	if strings.Contains(string(data), recoveryLogNeedle) {
-		t.Fatalf("%s: the daemon entered deny-first recovery although the store was usable:\n%s", what, data)
-	}
-}
-
-// watchDiagnostics dumps the daemon log and its packet counters when the test
-// fails. A blocked flow and a queue whose packets were never verdicted look
-// identical from the probe's side; the counters separate them
-// (goshisen_packets_total says what was decided, goshisen_packets_by_state_total
-// whether the kernel delivered conntrack attributes). Registered after
-// startFirewallFull, so it runs before the daemon is stopped.
-func watchDiagnostics(t *testing.T, fp *firewallProc) {
-	t.Helper()
-	t.Cleanup(func() {
-		if !t.Failed() {
-			return
-		}
-		if data, err := os.ReadFile(fp.logPath); err == nil {
-			t.Logf("daemon log:\n%s", data)
-		}
-		out, err := commandInNs("gsh_fw", probeBin, "httpget", "127.0.0.1", "9090", "/metrics").CombinedOutput()
-		if err != nil {
-			t.Logf("metrics unavailable: %v: %s", err, out)
-			return
-		}
-		var keep []string
-		for _, line := range strings.Split(string(out), "\n") {
-			if strings.HasPrefix(line, "goshisen_packets") {
-				keep = append(keep, line)
-			}
-		}
-		t.Logf("daemon counters:\n%s", strings.Join(keep, "\n"))
-	})
 }
 
 // allowProbePolicy6 is the v6 counterpart of allowProbePolicy, stateless on
@@ -107,6 +68,81 @@ rules:
 }
 
 const denyAllPolicyDoc = "version: 1\ndefault_action: DROP\nrules: []\n"
+
+// recoveryLogNeedle is the ERROR line the daemon logs when it enters
+// deny-first recovery (app.enterRecovery).
+const recoveryLogNeedle = "enforcing an in-memory deny-all policy"
+
+// assertNoRecovery fails when a daemon that was supposed to enforce a usable
+// stored policy entered deny-first recovery instead — otherwise a control
+// failure would be misread as a blocked flow.
+func assertNoRecovery(t *testing.T, logPath, what string) {
+	t.Helper()
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatalf("%s: read daemon log: %v", what, err)
+	}
+	if strings.Contains(string(data), recoveryLogNeedle) {
+		t.Fatalf("%s: the daemon entered deny-first recovery although the store was usable:\n%s", what, data)
+	}
+}
+
+// assertForwarded requires the probe's connection to complete.
+func assertForwarded(t *testing.T, host string, port int, what string) {
+	t.Helper()
+	if rc, out := probe(t, "tcp", host, port); rc != 0 || !strings.Contains(out, "CONNECTED") {
+		t.Fatalf("%s: the allowed flow was not forwarded (rc=%d): %s", what, rc, out)
+	}
+}
+
+// assertBlocked requires the probe's connection to fail. The phase's listener
+// is alive and the configured file allows the port, so a completed connection
+// would prove the enforced policy widened.
+func assertBlocked(t *testing.T, host string, port int, what string) {
+	t.Helper()
+	if rc, out := probe(t, "tcp", host, port); rc == 0 {
+		t.Fatalf("%s: the flow was forwarded although the enforced policy grants nothing: %s", what, out)
+	}
+}
+
+// watchDiagnostics dumps the evidence a blocked-flow failure needs when the
+// test fails: the daemon log, the nftables counters (did the packets reach the
+// queue rule at all), the forwarding switches, and the packet counters
+// (goshisen_packets_total says what was decided,
+// goshisen_packets_by_state_total whether the kernel delivered conntrack
+// attributes). Registered after startFirewallFull, so it runs before the
+// daemon is stopped.
+func watchDiagnostics(t *testing.T, fp *firewallProc) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		if data, err := os.ReadFile(fp.logPath); err == nil {
+			t.Logf("daemon log:\n%s", data)
+		}
+		if out, err := runNs(t, "gsh_fw", "nft", "list", "table", "inet", "goshisen"); err != nil {
+			t.Logf("nft counters unavailable: %v: %s", err, out)
+		} else {
+			t.Logf("nft counters:\n%s", out)
+		}
+		out, _ := runNs(t, "gsh_fw", "sysctl", "net.ipv6.conf.all.forwarding",
+			"net.ipv6.conf.gsh-fw0.forwarding", "net.ipv6.conf.gsh-fw1.forwarding")
+		t.Logf("forwarding switches:\n%s", out)
+		body, err := commandInNs("gsh_fw", probeBin, "httpget", "tcp", "127.0.0.1", "9090", "/metrics").CombinedOutput()
+		if err != nil {
+			t.Logf("metrics unavailable: %v: %s", err, body)
+			return
+		}
+		var keep []string
+		for _, line := range strings.Split(string(body), "\n") {
+			if strings.HasPrefix(line, "goshisen_packets") || strings.HasPrefix(line, "goshisen_backend_errors") {
+				keep = append(keep, line)
+			}
+		}
+		t.Logf("daemon counters:\n%s", strings.Join(keep, "\n"))
+	})
+}
 
 // writeStore seeds a durable store with one policy version and, when
 // pointer is non-empty, the active pointer's exact bytes.
@@ -153,56 +189,51 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	t.Cleanup(func() { runLab(t, false) })
 	buildProbe(t)
 
-	const port = 8443
-	startProbe(t, "gsh_server", "tcp", port)
-	allow := allowProbePolicy(port)
-	file := filepath.Join(t.TempDir(), "policy.yaml")
-	if err := os.WriteFile(file, []byte(allow), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	// Control: a usable store whose active policy allows the probe. This
-	// proves the probe path itself works (no false "blocked" result).
+	// Control: a usable store whose active policy allows the phase's port.
+	// This proves the probe path itself works (no false "blocked" result).
+	control := allowProbePolicy(v4ProbePorts.control)
+	startProbe(t, "gsh_server", "tcp", v4ProbePorts.control)
 	okStore := filepath.Join(t.TempDir(), "store-ok")
-	writeStore(t, okStore, "1", allow, activePointer("1"))
-	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
+	writeStore(t, okStore, "1", control, activePointer("1"))
+	fp := startFirewallFull(t, control, "--policy-dir", okStore)
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "control")
-	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
-		t.Fatalf("control: the allowed flow was not forwarded (rc=%d): %s", rc, out)
-	}
+	assertForwarded(t, "10.99.1.2", v4ProbePorts.control, "control")
 	stopDaemon(t, fp)
 
-	// A usable store that DENIES while the configured file allows: the
-	// stored policy is authoritative.
+	// A usable store that DENIES while the configured file allows the port:
+	// the stored policy is authoritative, so the flow must not be forwarded.
+	storedDenyAllow := allowProbePolicy(v4ProbePorts.storedDeny)
+	startProbe(t, "gsh_server", "tcp", v4ProbePorts.storedDeny)
 	denyStore := filepath.Join(t.TempDir(), "store-deny")
 	writeStore(t, denyStore, "1", denyAllPolicyDoc, activePointer("1"))
-	fp = startFirewallFull(t, allow, "--policy-dir", denyStore)
+	fp = startFirewallFull(t, storedDenyAllow, "--policy-dir", denyStore)
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "stored deny-all")
-	if rc, _ := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
-		t.Fatal("the configured file overrode the stored deny-all policy")
-	}
+	assertBlocked(t, "10.99.1.2", v4ProbePorts.storedDeny, "stored deny-all")
 	stopDaemon(t, fp)
 
-	// Corruption: the configured file allows the flow, the store is
-	// unusable. Deny-first must drop it — no widening.
+	// Corruption: the configured file allows the flow, the store is unusable.
+	// Deny-first must drop it — no widening.
+	corruptAllow := allowProbePolicy(v4ProbePorts.corrupt)
+	startProbe(t, "gsh_server", "tcp", v4ProbePorts.corrupt)
 	badStore := filepath.Join(t.TempDir(), "store-bad")
-	writeStore(t, badStore, "1", allow, "{not json\n")
-	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
+	writeStore(t, badStore, "1", corruptAllow, "{not json\n")
+	fp = startFirewallFull(t, corruptAllow, "--policy-dir", badStore)
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
-	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
-		t.Fatalf("corrupted persistent state widened permissions: the probe connected although the recovery policy grants nothing: %s", out)
-	}
+	assertBlocked(t, "10.99.1.2", v4ProbePorts.corrupt, "corrupted store")
 	stopDaemon(t, fp)
 }
 
 // enableLabIPv6 gives the IPv4-only lab an IPv6 path: addresses on the same
-// veths, default routes, and forwarding in the router namespace.
+// veths, default routes, and forwarding in the router namespace. Forwarding is
+// set both globally and per interface and then read back, because the test must
+// prove the router side is actually forwarding — a silently disabled switch
+// would otherwise look like a policy drop.
 func enableLabIPv6(t *testing.T) {
 	t.Helper()
 	cmds := [][]string{
@@ -213,12 +244,39 @@ func enableLabIPv6(t *testing.T) {
 		{"gsh_server", "ip", "-6", "addr", "add", "fd00:99:1::2/64", "dev", "gsh-s0"},
 		{"gsh_server", "ip", "-6", "route", "add", "default", "via", "fd00:99:1::1"},
 		{"gsh_fw", "sysctl", "-w", "net.ipv6.conf.all.forwarding=1"},
+		{"gsh_fw", "sysctl", "-w", "net.ipv6.conf.gsh-fw0.forwarding=1"},
+		{"gsh_fw", "sysctl", "-w", "net.ipv6.conf.gsh-fw1.forwarding=1"},
 	}
 	for _, c := range cmds {
 		if out, err := runNs(t, c[0], c[1:]...); err != nil {
 			t.Fatalf("enable IPv6 (%v): %v: %s", c, err, out)
 		}
 	}
+	for _, iface := range []string{"gsh-fw0", "gsh-fw1"} {
+		out, err := runNs(t, "gsh_fw", "sysctl", "-n", "net.ipv6.conf."+iface+".forwarding")
+		if err != nil || strings.TrimSpace(out) != "1" {
+			t.Fatalf("IPv6 forwarding is not on for %s (err=%v, value=%q)", iface, err, strings.TrimSpace(out))
+		}
+	}
+	waitForIPv6Usable(t, "gsh_client", "gsh-c0", "fd00:99:0::2")
+	waitForIPv6Usable(t, "gsh_server", "gsh-s0", "fd00:99:1::2")
+}
+
+// waitForIPv6Usable waits until addr is no longer tentative: while duplicate
+// address detection runs, the kernel silently drops traffic to it, which would
+// otherwise be indistinguishable from a policy drop.
+func waitForIPv6Usable(t *testing.T, ns, dev, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		out, err := runNs(t, ns, "ip", "-6", "-o", "addr", "show", "dev", dev)
+		if err == nil && strings.Contains(out, addr) && !strings.Contains(out, "tentative") {
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	out, _ := runNs(t, ns, "ip", "-6", "-o", "addr", "show", "dev", dev)
+	t.Fatalf("%s on %s/%s never became usable: %s", addr, ns, dev, out)
 }
 
 // commandInNs builds an `ip netns exec <ns> <cmd...>` command.
@@ -240,9 +298,9 @@ func startProbe6(t *testing.T, ns string, port int) {
 	waitForPort(t, ns, "tcp", port)
 }
 
-// TestRecoveryDenyFirstV6 proves the IPv6 behaviour end to end (the lab's
-// own nftables table is IPv4-only, so the v6 verdict comes from the daemon's
-// inet table and its queue_num+1 binding). The policy is stateless for the
+// TestRecoveryDenyFirstV6 proves the IPv6 behaviour end to end (the lab's own
+// nftables table is IPv4-only, so the v6 verdict comes from the daemon's inet
+// table and its queue_num+1 binding). The policy is stateless for the
 // portability reason in allowProbePolicy6.
 func TestRecoveryDenyFirstV6(t *testing.T) {
 	if reason := checkPrereqs(t); reason != "" {
@@ -253,35 +311,33 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	buildProbe(t)
 	enableLabIPv6(t)
 
-	const port = 8444
-	startProbe6(t, "gsh_server", port)
-	allow := allowProbePolicy6(port)
-	file := filepath.Join(t.TempDir(), "policy.yaml")
-	if err := os.WriteFile(file, []byte(allow), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	// The lab must carry v6 before any policy exists: nothing intercepts v6
+	// here (the lab's own table queues IPv4 only), so this separates "the lab
+	// cannot forward v6" from "the enforced policy dropped it".
+	startProbe6(t, "gsh_server", v6ProbePorts.raw)
+	assertForwarded(t, "fd00:99:1::2", v6ProbePorts.raw, "raw v6 path (no firewall)")
 
 	// Control (v6): a usable store that allows the flow.
+	control := allowProbePolicy6(v6ProbePorts.control)
+	startProbe6(t, "gsh_server", v6ProbePorts.control)
 	okStore := filepath.Join(t.TempDir(), "store-ok6")
-	writeStore(t, okStore, "1", allow, activePointer("1"))
-	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
+	writeStore(t, okStore, "1", control, activePointer("1"))
+	fp := startFirewallFull(t, control, "--policy-dir", okStore)
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "v6 control")
-	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
-		t.Fatalf("v6 control: the allowed flow was not forwarded (rc=%d): %s", rc, out)
-	}
+	assertForwarded(t, "fd00:99:1::2", v6ProbePorts.control, "v6 control")
 	stopDaemon(t, fp)
 
 	// Corruption (v6): deny-first must drop the flow too.
+	corruptAllow := allowProbePolicy6(v6ProbePorts.corrupt)
+	startProbe6(t, "gsh_server", v6ProbePorts.corrupt)
 	badStore := filepath.Join(t.TempDir(), "store-bad6")
-	writeStore(t, badStore, "1", allow, "{not json\n")
-	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
+	writeStore(t, badStore, "1", corruptAllow, "{not json\n")
+	fp = startFirewallFull(t, corruptAllow, "--policy-dir", badStore)
 	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
-	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc == 0 {
-		t.Fatalf("corrupted persistent state widened IPv6 permissions: %s", out)
-	}
+	assertBlocked(t, "fd00:99:1::2", v6ProbePorts.corrupt, "corrupted store (v6)")
 	stopDaemon(t, fp)
 }
