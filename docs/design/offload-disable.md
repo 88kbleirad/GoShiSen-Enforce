@@ -141,3 +141,35 @@ into readiness:
   inspect; `enforce` fails closed only on nft-observable offload. This is the
   stated limitation (backlog #3 remains).
 - ethtool inventory is recorded as evidence, not as a check.
+
+## 8. Known limitations
+
+### Readiness lifecycle race (known, not reproduced)
+
+`Run` owns readiness: it sets it true once the hook is installed and the queue
+is bound, and clears it on every exit path (`defer d.ready.Store(false)`) —
+including when the NFQUEUE backend returns on its own (`Backend.Run` → `done`
+→ return). The 10 s watcher restores readiness when an observation proves no
+gap, guarded only by `ctx.Err() == nil`; its context is cancelled by `Run`'s
+own deferred `qCancel()`, i.e. *after* `Run` starts unwinding. There is
+therefore a bounded window between the backend's `done <- err` and `Run`
+observing it, in which a watcher tick can still re-assert `ready = true` while
+the enforcement path is already down.
+
+- **Impact:** `/readyz` can answer 200 for that interval, so a supervisor whose
+  probe lands exactly in it restarts the daemon one poll later instead of
+  immediately. There is **no packet-path impact**: with no queue listener the
+  kernel drops (fail-closed), and the process exits and is restarted. Only
+  policies that let the watcher raise readiness are exposed — `readiness`, or
+  `enforce` without `allow_bypass`; `warn` and `refuse` never touch readiness.
+- **Reproduction conditions (no reproducer available):** the window is the
+  scheduling delay between the backend goroutine's `done <- err` send and
+  `Run`'s `select`, sub-millisecond and load-dependent, and has not been
+  reproduced in CI or in the lab. It needs all of: (1) `offload_policy:
+  readiness`, or `enforce` without `allow_bypass`; (2) offload state
+  `disabled` at the tick; (3) the NFQUEUE backend returning while `Run` is
+  unwinding; (4) the watcher tick landing inside that window.
+- Recorded per maintainer instruction (audit close-out); fixing it needs the
+  watcher to gate restoration on an "enforcement path is up" flag that `Run`
+  sets and clears in the same critical section as readiness, so the two can
+  never disagree. Left as a candidate follow-up, not done here.

@@ -138,3 +138,33 @@ hai chính sách hứa hành động lên khoảng trống mang kết quả vào
   kiểm tra; `enforce` chỉ fail closed với offload quan sát được qua nft. Đây là
   giới hạn được nêu (backlog #3 vẫn còn).
 - Kiểm kê ethtool được ghi lại như bằng chứng, không phải như một kiểm tra.
+
+## 8. Giới hạn đã biết
+
+### Race vòng đời sẵn sàng (đã biết, chưa tái hiện được)
+
+`Run` sở hữu sẵn sàng: nó đặt true sau khi hook được cài và queue được bind,
+và xóa trên mọi đường thoát (`defer d.ready.Store(false)`) — kể cả khi backend
+NFQUEUE tự trả về (`Backend.Run` → `done` → return). Watcher 10 s khôi phục sẵn
+sàng khi một quan sát chứng minh không còn khoảng trống, chỉ được bảo vệ bởi
+`ctx.Err() == nil`; context của nó bị hủy bởi `qCancel()` được defer trong
+`Run`, tức *sau* khi `Run` bắt đầu thoát. Vì vậy tồn tại một cửa sổ bị chặn
+giữa `done <- err` của backend và lúc `Run` nhận ra nó, trong đó một tick của
+watcher vẫn có thể đặt lại `ready = true` trong khi đường thực thi đã down.
+
+- **Ảnh hưởng:** `/readyz` có thể trả 200 trong khoảng đó, nên supervisor có
+  probe rơi đúng vào cửa sổ ấy sẽ restart daemon chậm một chu kỳ poll thay vì
+  ngay lập tức. **Không ảnh hưởng đường gói tin**: khi không còn listener queue,
+  kernel DROP (fail-closed), và tiến trình thoát rồi được restart. Chỉ các
+  chính sách cho watcher phép nâng sẵn sàng mới bị ảnh hưởng — `readiness`, hoặc
+  `enforce` không `allow_bypass`; `warn` và `refuse` không bao giờ đụng sẵn sàng.
+- **Điều kiện tái hiện (chưa có reproducer):** cửa sổ là độ trễ lập lịch giữa
+  lần gửi `done <- err` của goroutine backend và `select` của `Run`, dưới một
+  mili-giây và phụ thuộc tải, chưa tái hiện được trong CI hay lab. Cần đủ:
+  (1) `offload_policy: readiness`, hoặc `enforce` không `allow_bypass`;
+  (2) trạng thái offload `disabled` tại tick đó; (3) backend NFQUEUE trả về
+  trong lúc `Run` đang thoát; (4) tick của watcher rơi vào cửa sổ đó.
+- Ghi lại theo chỉ đạo của người bảo trì (kết thúc audit); cách sửa cần watcher
+  chỉ khôi phục khi có cờ "đường thực thi đang up" do `Run` đặt và xóa trong
+  cùng vùng tới hạn với sẵn sàng, để hai thứ không thể lệch nhau. Để lại như một
+  hạng mục follow-up tiềm năng, không làm ở đây.

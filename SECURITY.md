@@ -79,7 +79,11 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   (`disabled`). Readiness is a report, never a packet-path action: the
   queue keeps deciding packets while `/readyz` answers 503, so a
   readiness degradation is not a block — the 503 is the signal a
-  supervisor acts on. Only `enforce` (an explicit opt-in) modifies the
+  supervisor acts on. One known, unreproduced race is recorded in
+  `docs/design/offload-disable.md` §8: if the NFQUEUE backend dies, a
+  watcher tick can briefly re-assert `/readyz` 200 before the daemon
+  exits (no packet-path effect — fail-closed; `warn`/`refuse` never
+  touch readiness). Only `enforce` (an explicit opt-in) modifies the
   user's firewall, and only by deleting flowtables and `flow offload`/
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
