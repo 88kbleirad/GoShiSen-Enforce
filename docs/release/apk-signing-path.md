@@ -9,7 +9,7 @@
 | File | Purpose |
 | --- | --- |
 | `scripts/apk-sign.sh` | Sign v3 `.apk` files with `apk adbsign --sign-key` (PEM secret, injected via `--key`/`--key-file`/`--key-env`; never hardcoded/logged). Fail-closed: missing key → exit 1; missing apk → exit 2; sign failure → exit 3. |
-| `scripts/apk-verify.sh` | Verify `.apk` against a trust dir (`--keys-dir` or `--key`) with `apk verify`; optional `--sha256 file=hash` full-file integrity gate (closes `apk verify`'s blind spot to trailing tampering). Exit 4 on any UNTRUSTED or hash mismatch. |
+| `scripts/apk-verify.sh` | Verify `.apk` against a trust dir (`--keys-dir` or `--key`) with `apk verify`; optional `--sha256 file=hash` full-file integrity gate (an independent end-to-end check that the bytes are the ones published — `apk verify` itself rejects appended bytes with `file format is invalid or inconsistent`, exit 1; see issue #241). Exit 4 on any UNTRUSTED or hash mismatch. |
 | `tests/package/apk_signing_test.go` | Go tests: missing-key/missing-file/missing-anchor gates (no apk required) + sign→verify roundtrip with a real apk when `TEST_APK`/`APK_TOOL` are provided (skip otherwise). |
 
 ## 2. Verification evidence (ephemeral test key, real r5 APK)

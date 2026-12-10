@@ -134,7 +134,7 @@ gói được bỏ qua kiểm tra. Các kiểm tra này không thay thế việc
 5. Xác minh nhị phân đã cài:
 
    ```bash
-   goshisen --version     # phải in phiên bản trong $TAG, không có "v": vd. goshisen 0.2.10
+   goshisen --version     # phải in phiên bản trong $TAG, không có "v": vd. goshisen 0.3.1
    goshisen --help
    ```
 
@@ -318,6 +318,29 @@ tường minh với:
 ```bash
 sudo goshisen hook cleanup
 ```
+
+## Tái tạo apk phát hành
+
+Một thẻ phát hành không thể chứa hash của chính nó, nên `openwrt/Makefile`
+**tại thẻ** vẫn ghim commit nguồn của bản phát hành *trước*; chỉ commit ghim
+hậu-thẻ (post-tag pin commit) mới chuyển `PKG_SOURCE_VERSION` sang commit của
+thẻ. Vì vậy build tại commit của thẻ sẽ âm thầm nhúng daemon của bản trước —
+build phải chạy tại commit ghim:
+
+```bash
+# v0.3.1: commit của thẻ là 13f930c2c035ef07528d22b753b52a52cf4c8302;
+# commit ghim hậu-thẻ là b17ce4b97226c957094f4bbf3473dfb731da96d0.
+scripts/check-apk-build-pin.sh --tag v0.3.1 \
+  --commit b17ce4b97226c957094f4bbf3473dfb731da96d0
+scripts/build-apk-release.sh --tag v0.3.1 \
+  --commit b17ce4b97226c957094f4bbf3473dfb731da96d0 ...
+```
+
+`check-apk-build-pin.sh` từ chối commit mà `openwrt/Makefile` không ghim
+`PKG_SOURCE_VERSION` vào commit của thẻ, và `build-apk-release.sh --tag` chạy
+gate đó trước khi build. Ghi chú của mỗi bản phát hành nêu commit ghim của nó
+(vd. `docs/release/v0.3.1-notes.md`); đó là commit mà `openwrt/Makefile` mang
+`PKG_VERSION` bằng phiên bản thẻ và `PKG_SOURCE_VERSION` bằng chính commit của thẻ.
 
 ## Xác minh thẻ phát hành
 

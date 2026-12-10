@@ -27,6 +27,14 @@ Chạy theo thứ tự. Mọi mục phải PASS trước khi gắn thẻ.
 - [x] `sudo scripts/lab.sh down` sạch; `ip netns list` không còn `gsh_*` sót lại.
 - [x] Teardown cũng chạy sau khi một test bị kill/hủy bỏ (trap dọn dẹp).
 
+**Giới hạn kernel máy chủ (đúng như dự kiến trên máy lab, không phải lỗi):** bộ
+suite này cần kernel được build với `CONFIG_NETFILTER_NETLINK_QUEUE` (và
+`CONFIG_NF_TABLES`). Trên máy chủ không có chúng — kernel máy lab của dự án là
+một ví dụ (`# CONFIG_NETFILTER_NETLINK_QUEUE is not set`, không có module dự
+phòng) — cả lab netns cục bộ lẫn `sudo make integration` đều **KHÔNG CHẠY ĐƯỢC**.
+Ghi job CI `integration (real netns lab, privileged)` làm bằng chứng và nêu giới
+hạn máy chủ này ở đây thay vì để mục đó UNVERIFIED (#243).
+
 **Ghi chú trạng thái (xác thực CI):** CI trên GitHub (ubuntu-24.04, kernel 7.0.0-1017-azure, Go 1.25.14) xanh: job build PASS, job tích hợp 21/21 PASS với không có skip bắt buộc. Ba kịch bản trước đây bị ràng buộc timeout TCG đã xác minh: NAT-reload (18.47s), queue overflow (23.70s), state timeout/hold (2.82s/1.81s) — cộng reload-while-established (18.48s). Bằng chứng: `docs/release/ci-validation.md`. Draft PR [#1](https://github.com/88kbleirad/GoShiSen-Enforce/pull/1) nhắm main; gate phát hành SẴN SÀNG chờ uỷ quyền merge/tag.
 
 ## 3. Kiểm tra bảo mật & củng cố

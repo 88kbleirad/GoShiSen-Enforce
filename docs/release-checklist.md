@@ -27,6 +27,14 @@ Run in order. Every item must pass before tagging.
 - [x] `sudo scripts/lab.sh down` clean; `ip netns list` shows no `gsh_*` leftovers.
 - [x] Teardown also runs after a killed/aborted test (cleanup traps).
 
+**Host-kernel limit (expected on the lab host, not a failure):** this suite needs
+a kernel built with `CONFIG_NETFILTER_NETLINK_QUEUE` (and `CONFIG_NF_TABLES`). On
+a host without them — the project's lab host kernel is one
+(`# CONFIG_NETFILTER_NETLINK_QUEUE is not set`, no module fallback) — both the
+local netns lab and `sudo make integration` are **UNRUNNABLE**. Record the CI
+`integration (real netns lab, privileged)` job as the evidence and state this
+host limit here instead of leaving the item UNVERIFIED (#243).
+
 **Status note (CI validation):** GitHub-hosted CI (ubuntu-24.04, kernel 7.0.0-1017-azure, Go 1.25.14) is green: build job PASS, integration job 21/21 PASS with zero mandatory skips. The three previously-TCG-timeout-bound scenarios are verified: NAT-reload (18.47s), queue overflow (23.70s), state timeout/hold (2.82s/1.81s) — plus reload-while-established (18.48s). Evidence: `docs/release/ci-validation.md`. Draft PR [#1](https://github.com/88kbleirad/GoShiSen-Enforce/pull/1) targets main; release gate is READY pending merge/tag authorization.
 
 ## 3. Security & hardening checks
