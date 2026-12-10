@@ -91,9 +91,11 @@ func TestWatchFlowOffloadEnforceReadinessTracksTransitions(t *testing.T) {
 	d.disableFlowOffload = func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
-	// Start not-ready: the first (disabled) tick must restore readiness on
-	// its own, so the assertion cannot pass on the initial value.
-	d.ready.Store(false)
+	// Start with the offload component down: the first (disabled) tick must
+	// restore it on its own, so the assertion cannot pass on the initial
+	// value.
+	readyUp(d)
+	d.readyOffload.Store(false)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -132,7 +134,7 @@ func TestWatchFlowOffloadReadinessOnFailedState(t *testing.T) {
 			d.detectFlowOffload = func() hook.FlowOffloadReport {
 				return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "disable did not take effect"}
 			}
-			d.ready.Store(true)
+			readyUp(d)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -164,7 +166,7 @@ func TestWatchFlowOffloadNeverTouchesReadinessForWarnPolicies(t *testing.T) {
 				}
 				return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
 			}
-			d.ready.Store(true)
+			readyUp(d)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -174,8 +176,10 @@ func TestWatchFlowOffloadNeverTouchesReadinessForWarnPolicies(t *testing.T) {
 			if !d.Ready() {
 				t.Fatalf("%s degraded readiness for an offload gap; it only reports", policy)
 			}
-			// A cleared state must not resurrect readiness either.
-			d.ready.Store(false)
+			// A cleared state must not resurrect readiness either: with the
+			// backend component down (an unrelated failure), the watcher must
+			// not touch it.
+			d.readyBackend.Store(false)
 			gap.Store(false)
 			time.Sleep(50 * time.Millisecond)
 			if d.Ready() {
@@ -201,7 +205,8 @@ func TestWatchFlowOffloadStopsOnCancelAndLeavesReadinessAlone(t *testing.T) {
 		calls.Add(1)
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
 	}
-	d.ready.Store(false)
+	readyUp(d)
+	d.readyOffload.Store(false)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	// An interval far larger than the test: no tick fires before the cancel,
@@ -215,8 +220,8 @@ func TestWatchFlowOffloadStopsOnCancelAndLeavesReadinessAlone(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("watcher did not return after cancellation")
 	}
-	if d.Ready() {
-		t.Fatal("watcher raised readiness after cancellation")
+	if d.Ready() || d.readyOffload.Load() {
+		t.Fatal("watcher raised the offload readiness component after cancellation")
 	}
 	if got := calls.Load(); got != 0 {
 		t.Fatalf("detection ran %d time(s) before cancellation; want 0 (no work without a tick)", got)

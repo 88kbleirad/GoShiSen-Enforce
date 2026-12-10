@@ -46,6 +46,21 @@ func listenTCP(port int) {
 // traffic exercise). It serves any number of connections until killed:
 // tests exercise multiple exchanges (hold+reconnect, reload-while-
 // established) against a single listener.
+// listenTCP6 accepts one IPv6 connection and exits 0 (the v6 sibling of
+// listenTCP).
+func listenTCP6(port int) {
+	l, err := net.Listen("tcp", fmt.Sprintf("[::]:%d", port))
+	if err != nil {
+		die("listen tcp6 %d: %v", port, err)
+	}
+	defer l.Close()
+	conn, err := l.Accept()
+	if err != nil {
+		die("accept6: %v", err)
+	}
+	conn.Close() // #nosec G104 -- probe cleanup on the success path
+}
+
 func listenTCPEcho(port int) {
 	l, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
 	if err != nil {
@@ -275,6 +290,10 @@ func main() {
 		} else {
 			listenUDP(p)
 		}
+	case "listen6":
+		// IPv6-only listener (the recovery tests need a v6 endpoint; the
+		// plain `listen` binds 0.0.0.0, i.e. IPv4 only).
+		listenTCP6(port(os.Args[3]))
 	case "listen-echo":
 		listenTCPEcho(port(os.Args[3]))
 	case "listen-echo-report":

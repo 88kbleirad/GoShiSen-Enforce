@@ -59,10 +59,14 @@ func TestReadAuthOptInsWiredFromConfigFile(t *testing.T) {
 	if err := d.store.WritePolicy("1", []byte(polDoc)); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.store.SetActive("1"); err != nil {
+	if _, err := d.store.SetActive("1"); err != nil {
 		t.Fatal(err)
 	}
 	d.king.Replace(policy.NewSnapshot(policy.ActionDrop, nil))
+	// GET /v1/policy reports the *live* version, so mark version 1 as
+	// adopted (what a successful publish does); a stored pointer alone is
+	// not evidence that a policy is enforcing.
+	d.PolicyPublished("1")
 
 	srv, err := api.New(d.apiOptions())
 	if err != nil {

@@ -204,7 +204,7 @@ func TestAPIAuthThrottleAppliesToReads(t *testing.T) {
 	if err := st.WritePolicy("1", []byte("version: 1\ndefault_action: DROP\nrules: []\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SetActive("1"); err != nil {
+	if _, err := st.SetActive("1"); err != nil {
 		t.Fatal(err)
 	}
 	l := &testLogger{}

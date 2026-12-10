@@ -142,10 +142,10 @@ Daemon lộ API quản lý (mặc định `127.0.0.1:8080`). Xem `api/openapi.ya
 
 | Endpoint | Auth | Mục đích |
 | --- | --- | --- |
-| `GET /v1/policy` | — | xem chính sách đang hoạt động |
+| `GET /v1/policy` | — | xem chính sách **đang thực thi**; khi đang phục hồi trả `version/policy: null` + `recovery: {failed, kind, detail, unusable_version}` |
 | `GET /v1/policy/versions` | — | liệt kê phiên bản đã lưu + đang hoạt động |
 | `POST /v1/policy/validate` | bearer | kiểm tra biên dịch một chính sách mà không áp dụng |
-| `POST /v1/policy` | bearer | lưu + kích hoạt phiên bản mới |
+| `POST /v1/policy` | bearer | lưu + kích hoạt phiên bản mới (`base_version: ""` là lần công bố phục hồi tường minh khi store không dùng được) |
 | `POST /v1/policy/versions/{v}/activate` | bearer | kích hoạt phiên bản đã lưu (hồi lùi) |
 | `GET /healthz` | — | liveness |
 | `GET /readyz` | — | sẵn sàng (tường lửa hoàn toàn up) |

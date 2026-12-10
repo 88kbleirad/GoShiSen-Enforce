@@ -224,15 +224,15 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 			d.log.Warn("flow-offload state could not be determined: cannot prove established flows reach the queue",
 				"detail", rep.Detail)
 		}
+		// The watcher owns exactly one readiness component. It must never
+		// touch the backend or recovery components: an unrelated failure
+		// (a dead queue, a deny-first recovery) is not its to clear, and a
+		// gap closing is not its to restore.
 		switch offloadReadinessEffectFor(d.opts.OffloadPolicy, d.opts.AllowBypass, rep) {
 		case offloadReadinessDegraded:
-			d.ready.Store(false)
+			d.readyOffload.Store(false)
 		case offloadReadinessRestored:
-			// Never raise readiness during shutdown: Run clears it on
-			// every exit path, and a late tick must not undo that.
-			if ctx.Err() == nil {
-				d.ready.Store(true)
-			}
+			d.readyOffload.Store(true)
 		}
 	}
 }
@@ -263,10 +263,29 @@ type Daemon struct {
 	metrics *metrics.Registry
 	store   *store.Store
 
-	// ready reflects the enforcement path: false until the nftables hook
-	// is installed AND the NFQUEUE is bound, and false again once
-	// shutdown begins. Read by the API's /readyz handler.
-	ready atomic.Bool
+	// Readiness is composed, never a single flag a watcher can stomp on:
+	//
+	//   readyBackend  the nftables hook is installed AND the NFQUEUE is
+	//                 bound; Run owns it and clears it on every exit path;
+	//   readyOffload  the flow-offload contract holds (the offload watcher
+	//                 owns it; `warn`/`refuse`/allow_bypass leave it true);
+	//   readyRecovery a usable, authoritative policy is in force; false
+	//                 while deny-first recovery is active.
+	//
+	// /readyz is their conjunction, so a recovery failure cannot be undone
+	// by an unrelated watcher tick, and a RESTART cannot fix a store the
+	// operator has not repaired (hence 503, not an exit).
+	readyBackend  atomic.Bool
+	readyOffload  atomic.Bool
+	readyRecovery atomic.Bool
+
+	// recov is the active deny-first recovery state (nil when healthy).
+	recov atomic.Pointer[recoveryInfo]
+	// live is the stored version the daemon is enforcing ("" when the live
+	// policy is not a stored version: the recovery policy, or the
+	// configured file on first boot). The API reports this, not the store's
+	// pointer, so it can never present stale bytes as the active policy.
+	live atomic.Value // string
 
 	// reloadMu serializes every policy mutation in the process: REST API
 	// apply/activate and SIGHUP file reload. Without it, two writers
@@ -293,6 +312,12 @@ type Daemon struct {
 	// offloadInterval is the flow-offload re-check period (10 s in
 	// production; shortened in tests).
 	offloadInterval time.Duration
+	// writePolicy/setActive are the durable-publish operations, as seams so
+	// the recovery and durability paths (a failed write, an unpublished
+	// pointer, a fsync-after-rename warning) are testable without a
+	// fault-injecting filesystem.
+	writePolicy func(version string, data []byte) error
+	setActive   func(version string) (durabilityWarning string, err error)
 }
 
 // New returns a Daemon ready to run, with logging configured from the
@@ -319,6 +344,8 @@ func New(opts *config.Options) (*Daemon, error) {
 		detectFlowOffload:  hook.DetectFlowOffload,
 		disableFlowOffload: hook.DisableFlowOffload,
 		offloadInterval:    10 * time.Second,
+		writePolicy:        st.WritePolicy,
+		setActive:          st.SetActive,
 	}, nil
 }
 
@@ -331,9 +358,104 @@ func (d *Daemon) Store() *store.Store { return d.store }
 // Logger exposes the daemon's logger.
 func (d *Daemon) Logger() *slog.Logger { return d.log }
 
-// Ready reports whether the enforcement path is fully up (hook installed
-// and NFQUEUE bound). The API's /readyz handler reads this.
-func (d *Daemon) Ready() bool { return d.ready.Load() }
+// Ready reports whether the enforcement path is fully up AND its policy is
+// authoritative. It is the conjunction of three independent facts (see the
+// Daemon fields), so no single watcher can clear or restore readiness it
+// does not own:
+//
+//	backend up  (hook installed + NFQUEUE bound; truthful while running)
+//	offload     (the offload admission contract holds)
+//	recovery    (no deny-first recovery: a usable policy is in force)
+//
+// The API's /readyz handler reads this. Deny-first recovery deliberately
+// answers 503: enforcement continues (packets keep being decided by the
+// deny-all policy) but a restart would not fix the store, so the signal is
+// a report for an operator, not a restart trigger.
+func (d *Daemon) Ready() bool {
+	return d.readyBackend.Load() && d.readyOffload.Load() && d.readyRecovery.Load()
+}
+
+// recoveryPolicyYAML is the in-memory policy enforced after a durable-policy
+// recovery failure. It grants nothing and has no rules, so a recovery
+// failure can never widen what the firewall permits.
+const recoveryPolicyYAML = "version: 1\ndefault_action: DROP\nrules: []\n"
+
+// recoveryInfo describes an active deny-first recovery.
+type recoveryInfo struct {
+	// Kind is "pointer", "read", or "invalid" — the classification the
+	// counter uses.
+	Kind string
+	// Detail explains the failure; it never contains policy contents.
+	Detail string
+	// Version is the version that could not be used ("" when unknown).
+	Version string
+}
+
+// enterRecovery records a durable-policy recovery failure: the daemon keeps
+// enforcing (with the deny-all recovery policy) but is not ready until an
+// explicit publish replaces it. State is observable through the existing
+// counter, one ERROR log, and the management API.
+func (d *Daemon) enterRecovery(kind, version, detail string) {
+	d.metrics.ObservePolicyRecoveryFailure(recoveryMetricKind(kind))
+	d.log.Error("durable active policy unusable; enforcing an in-memory deny-all policy until an explicit publish",
+		"kind", kind, "version", version, "error", detail)
+	d.recov.Store(&recoveryInfo{Kind: kind, Version: version, Detail: detail})
+	d.live.Store("")
+	d.readyRecovery.Store(false)
+}
+
+// LiveVersion reports the stored version the daemon is enforcing ("" when
+// the live policy is the in-memory recovery policy or the configured file).
+func (d *Daemon) LiveVersion() string {
+	if v, ok := d.live.Load().(string); ok {
+		return v
+	}
+	return ""
+}
+
+// PolicyPublished records that a new active policy is durable AND applied;
+// it ends deny-first recovery. Called by the daemon's own publish path and
+// by the API after a successful apply/activate.
+func (d *Daemon) PolicyPublished(version string) {
+	if d.recov.Load() != nil {
+		d.log.Info("policy recovery ended: a new active policy was published", "version", version)
+	}
+	d.recov.Store(nil)
+	d.live.Store(version)
+	d.readyRecovery.Store(true)
+}
+
+// RecoveryView reports the deny-first recovery state for the API.
+func (d *Daemon) RecoveryView() api.RecoveryState {
+	r := d.recov.Load()
+	if r == nil {
+		return api.RecoveryState{}
+	}
+	return api.RecoveryState{Failed: true, Kind: r.Kind, Detail: r.Detail, UnusableVersion: r.Version}
+}
+
+// PreserveRecoveryEvidence moves the unusable active pointer aside before an
+// API publish replaces it. It is a no-op without an active recovery, and it
+// never deletes evidence: any failure is returned so the caller keeps the
+// deny-all policy instead of publishing over the only copy.
+func (d *Daemon) PreserveRecoveryEvidence() (string, error) {
+	if d.recov.Load() == nil {
+		return "", nil
+	}
+	return d.store.ArchiveActivePointer("corrupt-" + time.Now().UTC().Format("20060102t150405z"))
+}
+
+// recoveryMetricKind maps the classification onto the counter's kinds.
+func recoveryMetricKind(kind string) metrics.PolicyRecoveryFailureKind {
+	switch kind {
+	case "read":
+		return metrics.PolicyRecoveryRead
+	case "invalid":
+		return metrics.PolicyRecoveryInvalid
+	default:
+		return metrics.PolicyRecoveryPointer
+	}
+}
 
 // apiOptions maps the resolved configuration onto the REST API options.
 // It is a method, not an inline literal, so the config -> server wiring
@@ -353,6 +475,10 @@ func (d *Daemon) apiOptions() api.Options {
 		Mu:                   &d.reloadMu,
 		RequireTokenForReads: d.opts.RequireTokenForReads,
 		MetricsTokenRequired: d.opts.MetricsTokenRequired,
+		RecoveryState:        d.RecoveryView,
+		PreserveRecovery:     d.PreserveRecoveryEvidence,
+		PolicyPublished:      d.PolicyPublished,
+		LiveVersion:          d.LiveVersion,
 	}
 }
 
@@ -370,47 +496,62 @@ func (d *Daemon) Run(ctx context.Context) error {
 		"config_sources", d.opts.SourceSummary(),
 	)
 
-	// Load the policy first; invalid policy means we will not touch
-	// the system firewall at all. If the durable store has an active
-	// policy (restart recovery), it wins; otherwise the configured file
-	// is the initial policy.
-	snap, err := d.loadPolicy()
-	if err != nil {
-		return fmt.Errorf("policy: %w", err)
-	}
-	// Recovery failures are logged, never silent: the daemon keeps
-	// running on the configured policy file (fail-closed — an unusable
-	// durable policy must not stop enforcement), but an operator has to
-	// be able to see that the policy applied over the API was not
-	// restored.
-	active, aerr := d.store.Active()
-	switch {
-	case aerr != nil:
-		d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryPointer)
-		d.log.Warn("durable active policy pointer unusable; using the configured policy file", "error", aerr)
-	case active != "":
-		if data, rerr := d.store.ReadPolicy(active); rerr != nil {
-			d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryRead)
-			d.log.Warn("durable active policy unreadable; using the configured policy file",
-				"version", active, "error", rerr)
-		} else if snap2, cerr := policy.Compile(data); cerr != nil {
-			d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryInvalid)
-			d.log.Warn("durable active policy invalid; using the configured policy file",
-				"version", active, "error", cerr)
+	// Resolve the authoritative policy BEFORE the configured file. The
+	// durable active policy wins; the configured file is consulted only when
+	// the store is genuinely empty (first initialization), so a bad file
+	// can never block recovering a valid stored policy. Every other
+	// unusable state is corruption: the daemon then enforces an in-memory
+	// deny-all policy and never substitutes a policy nobody asked for
+	// (docs/design/policy-recovery.md).
+	//
+	// Ambiguity is never read as initialization: a missing pointer while
+	// version files exist, an unreadable directory, a malformed pointer,
+	// an empty version, or a pointer whose version file is missing is a
+	// recovery failure (store.Status).
+	st := d.store.Status()
+	var snap *policy.Snapshot
+	switch st.Kind {
+	case store.StatusOK:
+		if data, rerr := d.store.ReadPolicy(st.Version); rerr != nil {
+			d.enterRecovery("read", st.Version, rerr.Error())
+		} else if s2, cerr := policy.Compile(data); cerr != nil {
+			d.enterRecovery("invalid", st.Version, cerr.Error())
 		} else {
-			snap = snap2
-			d.log.Info("recovered active policy from store", "version", active)
-			if v, perr := strconv.ParseInt(active, 10, 64); perr == nil {
+			snap = s2
+			d.live.Store(st.Version)
+			d.log.Info("recovered active policy from store", "version", st.Version)
+			if v, perr := strconv.ParseInt(st.Version, 10, 64); perr == nil {
 				d.metrics.SetActivePolicyVersion(v)
 			}
 		}
-	}
-	d.king.Replace(snap)
-	d.log.Info("policy loaded", "rules", snap.Len(), "default_action", snap.DefaultAction())
-	if active == "" {
+	case store.StatusEmpty:
+		// First initialization: the configured file is the intended policy.
+		f, ferr := d.loadPolicy()
+		if ferr != nil {
+			// Nothing to enforce and nothing to recover: refuse to touch
+			// the system firewall at all (fail-closed by absence).
+			return fmt.Errorf("policy: %w", ferr)
+		}
+		snap = f
 		if v, perr := strconv.ParseInt(strings.TrimSuffix(filepath.Base(d.opts.PolicyFile), ".yaml"), 10, 64); perr == nil {
 			d.metrics.SetActivePolicyVersion(v)
 		}
+	default:
+		d.enterRecovery(st.Kind.String(), st.Version, st.Detail)
+	}
+	if snap == nil {
+		// Deny-first recovery: a valid policy that grants nothing. The
+		// queue keeps deciding packets with it (enforcement continues).
+		rs, rerr := policy.Compile([]byte(recoveryPolicyYAML))
+		if rerr != nil {
+			return fmt.Errorf("recovery policy: %w", rerr) // unreachable
+		}
+		snap = rs
+	}
+	d.king.Replace(snap)
+	d.log.Info("policy loaded", "rules", snap.Len(), "default_action", snap.DefaultAction())
+	if d.recov.Load() == nil {
+		d.readyRecovery.Store(true)
 	}
 
 	// Start the REST API (localhost bind) and metrics endpoint before the
@@ -531,11 +672,15 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// the observed offload state still allows it: a degraded state keeps
 	// /readyz at 503 while the queue keeps deciding packets (readiness is
 	// a report, not a packet-path action).
-	if offloadReadinessEffectFor(d.opts.OffloadPolicy, d.opts.AllowBypass, offload) == offloadReadinessDegraded {
+	degradedOffload := offloadReadinessEffectFor(d.opts.OffloadPolicy, d.opts.AllowBypass, offload) == offloadReadinessDegraded
+	d.readyOffload.Store(!degradedOffload)
+	d.readyBackend.Store(true)
+	switch {
+	case degradedOffload:
 		d.log.Error("flow offloading active: staying not-ready (/readyz 503) until the enforcement path is provably intact; the queue keeps deciding packets",
 			"policy", d.opts.OffloadPolicy, "state", offload.State.String(), "detail", offload.Detail)
-	} else {
-		d.ready.Store(true)
+	case d.recov.Load() != nil:
+		d.log.Error("policy recovery active: /readyz stays 503 until an explicit publish replaces the deny-all policy; the queue keeps deciding packets")
 	}
 
 	qCtx, qCancel := context.WithCancel(ctx)
@@ -613,11 +758,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	done := make(chan error, 1)
 	go func() { done <- be.Run(ctx) }()
 
-	// Readiness must be cleared on every exit path (including when the
-	// backend completes first and the select below takes the done branch
-	// instead of ctx.Done()). Otherwise a fast shutdown can leave ready
-	// true after Run returns.
-	defer d.ready.Store(false)
+	// The backend component must be cleared on every exit path (including
+	// when the backend completes first and the select below takes the done
+	// branch instead of ctx.Done()); the composed Ready() is then false.
+	defer d.readyBackend.Store(false)
 
 	for {
 		select {
@@ -628,7 +772,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			return nil
 		case <-ctx.Done():
 			d.log.Info("shutdown signal received, stopping queue")
-			d.ready.Store(false)
+			d.readyBackend.Store(false)
 			<-done
 			c := be.Counters()
 			d.log.Info("queue stopped; hook left in place (fail-closed)",
@@ -725,24 +869,41 @@ func (d *Daemon) publish(snap *policy.Snapshot, data []byte, source string) (str
 	d.reloadMu.Lock()
 	defer d.reloadMu.Unlock()
 
+	// Preserve the unusable pointer BEFORE anything replaces it: recovery
+	// evidence is never destroyed, and a failure here keeps deny-all
+	// instead of publishing over the only copy.
+	if archived, err := d.PreserveRecoveryEvidence(); err != nil {
+		d.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
+		return "", fmt.Errorf("policy publish: preserve recovery evidence: %w", err)
+	} else if archived != "" {
+		d.log.Warn("preserved the unusable active pointer before replacing it", "archive", archived)
+	}
+
 	next, err := d.store.NextVersion()
 	if err != nil {
 		d.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		return "", fmt.Errorf("policy publish: %w", err)
 	}
-	if err := d.store.WritePolicy(next, data); err != nil {
+	if err := d.writePolicy(next, data); err != nil {
 		d.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		return "", fmt.Errorf("policy publish: %w", err)
 	}
-	if err := d.store.SetActive(next); err != nil {
+	warning, err := d.setActive(next)
+	if err != nil {
 		d.metrics.ObservePolicyUpdate(metrics.PolicyUpdateFailure)
 		return "", fmt.Errorf("policy publish: %w", err)
+	}
+	if warning != "" {
+		// The commit point (rename) landed; only crash-durability is
+		// uncertain. Applying the policy keeps live and durable agreed.
+		d.log.Warn("active pointer updated without a directory fsync", "version", next, "detail", warning)
 	}
 	d.king.Replace(snap)
 	if n, perr := strconv.ParseInt(next, 10, 64); perr == nil {
 		d.metrics.SetActivePolicyVersion(n)
 	}
 	d.metrics.ObservePolicyUpdate(metrics.PolicyUpdateSuccess)
+	d.PolicyPublished(next)
 	d.log.Info("policy published", "version", next, "source", source,
 		"rules", snap.Len(), "default_action", snap.DefaultAction().String())
 	return next, nil

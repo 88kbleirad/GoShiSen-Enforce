@@ -49,7 +49,9 @@ func TestActiveRefusesSymlink(t *testing.T) {
 }
 
 // TestActiveRegularPointerStillWorks guards the refusal against
-// over-reach: the daemon's own atomically-written pointer must read back.
+// over-reach: the daemon's own atomically-written pointer must read back —
+// and, since the recovery contract, so must the version file it names (a
+// pointer whose version is missing is corruption, not an active policy).
 func TestActiveRegularPointerStillWorks(t *testing.T) {
 	s, err := Open(t.TempDir())
 	if err != nil {
@@ -58,7 +60,10 @@ func TestActiveRegularPointerStillWorks(t *testing.T) {
 	if got, err := s.Active(); err != nil || got != "" {
 		t.Fatalf("Active() on an empty store = %q, %v; want \"\", nil", got, err)
 	}
-	if err := s.SetActive("7"); err != nil {
+	if err := os.WriteFile(s.VersionPath("7"), []byte("version: 1\ndefault_action: DROP\nrules: []\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetActive("7"); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Active()
@@ -68,23 +73,31 @@ func TestActiveRegularPointerStillWorks(t *testing.T) {
 	if got != "7" {
 		t.Errorf("Active() = %q, want 7", got)
 	}
+	// The same pointer without its version file is corruption.
+	if err := os.Remove(s.VersionPath("7")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.Active(); err == nil {
+		t.Fatalf("Active() = %q, nil; want an error once the named version is gone", got)
+	}
 }
 
 // TestActiveRejectsCorruptPointer pins the fail-closed read: a pointer the
-// daemon did not write (bad JSON, unsafe version, mismatched file name) is
-// an error, so the caller falls back to the configured policy file instead
-// of trusting it.
+// daemon did not write (bad JSON, unsafe version, an empty version, a
+// mismatched file name) is an error, so the caller never mistakes it for an
+// empty store — it enters deny-first recovery instead of trusting the
+// pointer or falling back to the configured policy file.
 func TestActiveRejectsCorruptPointer(t *testing.T) {
 	cases := []struct {
 		name string
 		body string
-		want string // substring of the error; "" = no error and empty version
+		want string // substring of the error
 	}{
-		{"malformed json", `{`, "parse active"},
+		{"malformed json", `{`, "active pointer malformed"},
 		{"version with slash", `{"version":"../escape","filename":"x"}`, "active pointer"},
 		{"version with nul", `{"version":"1\u0000","filename":"1.yaml"}`, "active pointer"},
 		{"filename mismatch", `{"version":"1","filename":"2.yaml"}`, "names"},
-		{"empty version", `{"version":""}`, ""},
+		{"empty version", `{"version":""}`, "names no version"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -97,12 +110,6 @@ func TestActiveRejectsCorruptPointer(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := s.Active()
-			if c.want == "" {
-				if err != nil || got != "" {
-					t.Fatalf("Active() = %q, %v; want \"\", nil", got, err)
-				}
-				return
-			}
 			if err == nil {
 				t.Fatalf("Active() = %q, nil; want an error containing %q", got, c.want)
 			}

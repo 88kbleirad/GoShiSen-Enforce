@@ -257,8 +257,9 @@ const (
 func (o PolicyUpdateOutcome) String() string { return outcomeNames[o] }
 
 // PolicyRecoveryFailureKind is a bounded enum of durable active-policy
-// recovery failures at startup (the daemon fell back to the configured
-// policy file). Three values keep the label cardinality fixed.
+// recovery failures (the daemon enforced an in-memory deny-all policy
+// instead of substituting the configured file). Three values keep the
+// label cardinality fixed.
 type PolicyRecoveryFailureKind uint8
 
 const (
@@ -275,8 +276,9 @@ var policyRecoveryNames = [3]string{"pointer", "read", "invalid"}
 // String renders the kind as its metric label spelling.
 func (k PolicyRecoveryFailureKind) String() string { return policyRecoveryNames[k] }
 
-// ObservePolicyRecoveryFailure counts one failure to restore the durable
-// active policy at startup, by bounded kind.
+// ObservePolicyRecoveryFailure counts one failure to use the durable
+// active policy, by bounded kind. The daemon keeps enforcing (deny-all)
+// and stays not-ready until an explicit publish replaces it.
 func (r *Registry) ObservePolicyRecoveryFailure(kind PolicyRecoveryFailureKind) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

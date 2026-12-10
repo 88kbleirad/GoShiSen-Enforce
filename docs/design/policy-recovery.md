@@ -1,7 +1,9 @@
 # Durable-policy recovery contract (proposal)
 
-Status: **proposal — awaiting maintainer approval. Not implemented.**
-Baseline: `main` `6c15399`, release v0.3.1. Phase 2 recovery review.
+Status: **implemented (Phase 2), awaiting review/merge.** The maintainer
+approved Strategy B with the decisions listed in §5; the code, tests and the
+operator procedure below are on the implementation branch.
+Baseline: `main` `6c15399` (proposal PR #260), release v0.3.1.
 
 This document is the *verified* statement of what the daemon does today (with
 file:line evidence and reproduction), the safety analysis, and the proposed
@@ -154,7 +156,7 @@ Evidence-based conclusion: **prefer B.** A is not fail-closed (F-R4) and C is
 not implementable from existing evidence (F-R6). B reuses the existing store
 and publish path and cannot widen by construction (empty rule list).
 
-## 5. Proposed security contract (needs approval)
+## 5. Approved contract (implemented)
 
 1. **Store-first resolution.** The durable active policy is authoritative. An
    invalid/unreadable configured file must not prevent recovering it: read the
@@ -175,27 +177,52 @@ and publish path and cannot widen by construction (empty rule list).
    version (never policy contents) + `GET /v1/policy` reporting the **live**
    policy with a `recovery` block (`failed`, `kind`, `unusable_version`), and
    never presenting unreadable/invalid stored bytes as active.
-5. **Readiness stays 200 during a deny-first recovery** — the distinction the
-   task asks to keep explicit: readiness = *the enforcement path is up*
-   (hook + queue + a valid policy), not *the operator's policy is active*.
-   Deny-all enforcement is intact and fail-closed; the actionable signals are
-   the counter, the log and the API field. **Open decision for the
-   maintainer:** the alternative is 503 while recovery is degraded, which would
-   make a supervisor restart a daemon whose restart cannot fix the store.
+5. **Readiness is 503 during a deny-first recovery** (maintainer decision),
+   and `/healthz` stays 200: liveness (the process is healthy and enforcing)
+   is separate from readiness (its policy is the operator's). Readiness is the
+   conjunction of backend-up, the offload contract, and no-recovery-failure,
+   each owned by exactly one component, so no watcher can clear or restore an
+   unrelated failure. A restart cannot repair a broken store, so the 503 is a
+   supervisor/alert signal, not a restart trigger — the `Restart=always` unit
+   keeps running the same deny-all policy.
 6. **Recovery mode ends only on an explicit publish**: `POST /v1/policy`
    (accepted with `base_version: ""` while the store is unusable) or SIGHUP.
    That publish writes a new immutable version and becomes the new active
    pointer — the *only* automatic-overwrite prevention rule: the daemon never
    repairs or replaces store bytes by itself, and on the first successful
-   publish after a failure it preserves the unusable pointer
-   (`active.json` → `active.json.corrupt-<RFC3339>`).
+   publish after a failure it preserves the unusable pointer as
+   `active.json.corrupt-<UTC>` (sanitized: lowercase, digits, `-`). If that
+   archive fails, the publish fails and deny-all stays in force, so the only
+   copy of the evidence is never overwritten.
 7. **Unchanged guarantees:** nftables ownership (`inet goshisen` only),
    best-effort API/metrics listeners, IPv4+IPv6 queueing, the four
    `offload_policy` semantics and the readiness/blocking distinction from
    `docs/design/offload-disable.md`, and the fail-closed default for
    everything the recovery policy does not explicitly allow (nothing).
 
-**Operator recovery procedure (to be added to `docs/user-guide.md`):**
+**API surface (implemented):**
+
+| Endpoint | During deny-first recovery |
+| --- | --- |
+| `GET /v1/policy` | `200` with `version: null`, `policy: null`, the live `rules`/`default_action` (`0`/`DROP`), and `recovery: {failed:true, kind, detail, unusable_version}`. The unusable stored bytes are never echoed as active. |
+| `POST /v1/policy` | accepted only with `base_version: ""`; archives the unusable pointer, writes a new version, activates it, ends recovery (`201`). A non-empty `base_version` is a `409 version_conflict`. |
+| `POST /v1/policy/versions/{v}/activate` | same: `base_version: ""` during recovery; archives, activates, ends recovery. |
+| `GET /v1/policy/versions` | unchanged (the archive lives beside, not inside, the version list). |
+| `GET /readyz` | `503` until the publish lands; `GET /healthz` stays `200`. |
+
+**Commit point and durability (investigated, §5 of the brief):** the commit
+point for "which policy is active" is `rename(2)` in `store.atomicWrite`.
+The directory fsync that follows only extends durability across a crash: a
+failure there returns a *warning* (not an error) with the pointer already
+updated, and the caller applies the policy, so the durable pointer and the
+live policy cannot diverge. A crash before the next sync may leave the old
+or the new pointer — both are policies the operator asked for, and both are
+classified before use (a pointer naming a missing version is corruption, not
+a policy). This is deliberately not described as a transactional guarantee:
+`fsync` on a directory is best-effort on some filesystems, and the daemon
+does not claim more than the filesystem provides.
+
+**Operator recovery procedure (also in `docs/user-guide.md`):**
 
 ```bash
 # 1. Detect
@@ -212,7 +239,7 @@ curl -sX POST localhost:8080/v1/policy -H "Authorization: Bearer $T" \
 #    semantics (that re-enables the configured file policy).
 ```
 
-## 6. Implementation plan (after approval)
+## 6. Implementation (as landed)
 
 | Step | Change | Tests |
 |---|---|---|

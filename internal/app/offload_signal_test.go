@@ -97,7 +97,7 @@ func TestWatchFlowOffloadEnforceHoldsReadinessOnUnknownState(t *testing.T) {
 		t.Error("disable attempted for an unknown state; it must not be")
 		return hook.FlowOffloadReport{}
 	}
-	d.ready.Store(true)
+	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -125,7 +125,7 @@ func TestWatchFlowOffloadAllowBypassKeepsReadiness(t *testing.T) {
 	d.disableFlowOffload = func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
-	d.ready.Store(true)
+	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -152,7 +152,7 @@ func TestWatchFlowOffloadReadinessPolicyIgnoresUnknownState(t *testing.T) {
 	d.detectFlowOffload = func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadUnknown, Detail: "nft -a list ruleset failed"}
 	}
-	d.ready.Store(true)
+	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -256,7 +256,7 @@ func TestWatchFlowOffloadEnforceHoldsReadinessWhenGapUnclosed(t *testing.T) {
 	d.disableFlowOffload = func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
-	d.ready.Store(true)
+	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

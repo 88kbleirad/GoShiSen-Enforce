@@ -30,7 +30,7 @@ func TestStoreThroughSymlinkedParent(t *testing.T) {
 	if err := s.WritePolicy("1", []byte("version: 1\ndefault_action: DROP\nrules: []\n")); err != nil {
 		t.Fatalf("WritePolicy through a symlinked parent: %v", err)
 	}
-	if err := s.SetActive("1"); err != nil {
+	if _, err := s.SetActive("1"); err != nil {
 		t.Fatalf("SetActive through a symlinked parent: %v", err)
 	}
 	if got, err := s.Active(); err != nil || got != "1" {

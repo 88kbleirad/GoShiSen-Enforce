@@ -132,7 +132,7 @@ func (s *Store) WritePolicy(version string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("store: rename: %w", err)
 	}
-	if err := syncDir(s.dir); err != nil {
+	if err := syncDirFunc(s.dir); err != nil {
 		return fmt.Errorf("store: fsync dir: %w", err)
 	}
 	return nil
@@ -140,49 +140,69 @@ func (s *Store) WritePolicy(version string, data []byte) error {
 
 // SetActive atomically updates the active pointer. It does not require
 // the policy file to exist — the caller ensures durability ordering.
-func (s *Store) SetActive(version string) error {
+//
+// The commit point is rename(2) inside atomicWrite: once the rename lands,
+// every reader (and a restart) sees the new pointer. The directory fsync
+// that follows only extends durability across a crash, which is the
+// filesystem's call and not a guarantee this package can make. So when the
+// fsync fails *after* the rename landed, SetActive returns the pointer as
+// updated with a non-empty durabilityWarning and a nil error, instead of
+// reporting a failure that is not true. A caller that treats the warning as
+// fatal would make the live policy diverge from the durable pointer.
+func (s *Store) SetActive(version string) (durabilityWarning string, err error) {
 	if err := ValidateVersion(version); err != nil {
-		return err
+		return "", err
 	}
 	ptr := ActivePointer{Version: version, Filename: filepath.Base(s.VersionPath(version))}
 	data, err := json.MarshalIndent(ptr, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	data = append(data, '\n')
-	return atomicWrite(filepath.Join(s.dir, "active.json"), data)
+	warning, err := atomicWrite(filepath.Join(s.dir, "active.json"), data)
+	if err == nil {
+		return warning, nil
+	}
+	// Reconcile: if the rename landed anyway, the update is real.
+	if s.pointerVersion() == version {
+		return fmt.Sprintf("active pointer updated to %s but the directory fsync failed (%v): "+
+			"the update is visible now and survives unless the machine crashes before the next sync", version, err), nil
+	}
+	return "", err
 }
 
-// Active returns the active version ("", empty if none).
-//
-// active.json is a file the daemon owns inside its private store
-// directory, so the read refuses to follow a symlink (O_NOFOLLOW) and the
-// pointer's contents are validated: a link or a pointer naming an unsafe
-// version/file is an error, never a policy the daemon trusts. Callers
-// treat the error as "no active policy" and fall back to the configured
-// policy file (fail-closed).
-func (s *Store) Active() (string, error) {
+// pointerVersion returns the version named by active.json, or "" when the
+// pointer is absent, unreadable, or malformed. It is the reconciliation
+// check for SetActive; Status() is the caller-facing classification.
+func (s *Store) pointerVersion() string {
 	data, err := safefile.ReadBoundedNoFollow(filepath.Join(s.dir, "active.json"))
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", nil
-		}
-		return "", fmt.Errorf("store: read active: %w", err)
+		return ""
 	}
 	var ptr ActivePointer
 	if err := json.Unmarshal(data, &ptr); err != nil {
-		return "", fmt.Errorf("store: parse active: %w", err)
+		return ""
 	}
-	if ptr.Version == "" {
+	return ptr.Version
+}
+
+// Active returns the usable active version ("", empty if none).
+//
+// It is a convenience view of Status: "" with no error means the store is
+// genuinely empty (initialization); every unusable state is an error, so a
+// caller can never mistake a corrupt store for an empty one. Callers that
+// act on the classification (the daemon's recovery path) use Status
+// directly.
+func (s *Store) Active() (string, error) {
+	st := s.Status()
+	switch st.Kind {
+	case StatusEmpty:
 		return "", nil
+	case StatusOK:
+		return st.Version, nil
+	default:
+		return "", fmt.Errorf("store: active policy %s: %s", st.Kind, st.Detail)
 	}
-	if err := ValidateVersion(ptr.Version); err != nil {
-		return "", fmt.Errorf("store: active pointer: %w", err)
-	}
-	if want := filepath.Base(s.VersionPath(ptr.Version)); ptr.Filename != "" && ptr.Filename != want {
-		return "", fmt.Errorf("store: active pointer names %q but version %q maps to %q", ptr.Filename, ptr.Version, want)
-	}
-	return ptr.Version, nil
 }
 
 // ReadPolicy returns a stored policy's raw bytes. Like Active, it refuses
@@ -246,33 +266,50 @@ func (s *Store) NextVersion() (string, error) {
 	return strconv.Itoa(max + 1), nil
 }
 
-func atomicWrite(path string, data []byte) error {
+// syncDirFunc is the directory fsync used by the atomic writers. It is a
+// package variable so fault-injection tests can make the fsync fail after a
+// rename has already landed — the exact window that decides whether a
+// failed publication can leave the durable pointer newer than the live
+// policy (docs/design/policy-recovery.md §5).
+var syncDirFunc = syncDir
+
+// atomicWrite writes path atomically (temp in the same directory, fsync,
+// rename, fsync the directory). It returns a non-empty durabilityWarning
+// when the rename landed but the directory fsync failed: the new content is
+// what every reader sees now; only the crash-survival is uncertain. The
+// caller must not report that as "not written" — that is the difference
+// between a durability caveat and a lie.
+func atomicWrite(path string, data []byte) (durabilityWarning string, err error) {
 	// Unique temp name: see WritePolicy.
 	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("store: create temp: %w", err)
+		return "", fmt.Errorf("store: create temp: %w", err)
 	}
 	tmp := f.Name()
 	cleanup := func() { _ = os.Remove(tmp) }
 	if _, err := f.Write(data); err != nil {
 		f.Close() // #nosec G104 -- close error is secondary to the returned write error
 		cleanup()
-		return fmt.Errorf("store: write temp: %w", err)
+		return "", fmt.Errorf("store: write temp: %w", err)
 	}
 	if err := f.Sync(); err != nil {
 		f.Close() // #nosec G104 -- close error is secondary to the returned fsync error
 		cleanup()
-		return fmt.Errorf("store: fsync temp: %w", err)
+		return "", fmt.Errorf("store: fsync temp: %w", err)
 	}
 	if err := f.Close(); err != nil {
 		cleanup()
-		return fmt.Errorf("store: close temp: %w", err)
+		return "", fmt.Errorf("store: close temp: %w", err)
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		cleanup()
-		return fmt.Errorf("store: rename: %w", err)
+		return "", fmt.Errorf("store: rename: %w", err)
 	}
-	return syncDir(filepath.Dir(path))
+	if err := syncDirFunc(filepath.Dir(path)); err != nil {
+		return fmt.Sprintf("directory fsync failed after renaming %s into place (%v): the update is visible now, "+
+			"but its survival across a crash is not guaranteed", filepath.Base(path), err), nil
+	}
+	return "", nil
 }
 
 func syncDir(dir string) error {
