@@ -77,7 +77,10 @@ QEMU TCG only; hardware-capable environment records its own metadata if used
   `iptables`; runner exited 3 naming the tool. `need` now searches the full
   system PATH.
 - **image-prep udev/partx race** (`rootfs partition /dev/loopNp2 not found`) is
-  transient; the runner retries once after `losetup -D`.
+  transient; the runner retries once after releasing the loop device. It
+  detaches only the devices backing its own image (`losetup -j "$IMAGE"` →
+  `losetup -d`, `release_image_loops`), never the host-wide `losetup -D`, which
+  would tear down unrelated labs, mounted images and snap mounts (#240).
 - **Host NFQUEUE absent is NOT a blocker** for the QEMU lab (the VM image
   provides kmods; verified by image-prep checksums). Manifest records it; the
   native integration suite is the one that requires host NFQUEUE.

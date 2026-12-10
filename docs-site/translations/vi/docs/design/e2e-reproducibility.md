@@ -77,7 +77,10 @@ Chỉ QEMU TCG; môi trường có khả năng phần cứng ghi lại siêu d�
   `iptables`; runner thoát 3 và nêu tên công cụ. `need` giờ tìm kiếm toàn bộ
   PATH hệ thống.
 - **Cuộc đua udev/partx của image-prep** (`rootfs partition /dev/loopNp2 not found`) là
-  nhất thời; runner thử lại một lần sau `losetup -D`.
+  nhất thời; runner thử lại một lần sau khi giải phóng loop device. Nó chỉ gỡ
+  các device đang trỏ tới image của chính nó (`losetup -j "$IMAGE"` →
+  `losetup -d`, `release_image_loops`), không bao giờ dùng `losetup -D` toàn
+  host — lệnh đó sẽ gỡ cả lab, image đang mount và snap mount không liên quan (#240).
 - **Việc host thiếu NFQUEUE KHÔNG phải vật cản** cho lab QEMU (image VM
   cung cấp kmods; được xác minh bởi checksum image-prep). Manifest ghi lại điều đó; bộ
   suite tích hợp native mới là bộ yêu cầu NFQUEUE host.

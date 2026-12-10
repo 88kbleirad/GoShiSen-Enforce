@@ -454,11 +454,25 @@ provision_image() {
   (cd "$ROOT" && sudo -E bash scripts/openwrt-image-prep.sh \
     --download --daemon "$DAEMON" --output "$IMAGE" $PROVISION_ARGS)
 }
+# release_image_loops detaches only the loop devices still backing $IMAGE.
+# image-prep's own EXIT trap already releases the device it allocated; this is
+# the retry's safety net for a provisioner killed before its trap ran. It
+# deliberately never runs `losetup -D`: that detaches EVERY loop device on the
+# host (unrelated labs, mounted images, snap mounts), a host-wide side effect
+# on the path that runs precisely when the run is already in trouble (#240).
+release_image_loops() {
+  local dev
+  while IFS=: read -r dev _; do
+    [ -n "$dev" ] || continue
+    say "releasing loop device $dev (backing $IMAGE)"
+    sudo losetup -d "$dev" 2>/dev/null || true
+  done < <(sudo losetup -j "$IMAGE" 2>/dev/null || true)
+}
 if ! provision_image; then
   # The udev/partx race (rootfs partition not found) is transient: a
   # single retry after releasing the loop device is the documented fix.
   say "image-prep failed; retrying once after loop cleanup"
-  sudo losetup -D 2>/dev/null || true
+  release_image_loops
   sleep 2
   provision_image || die "image-prep failed after retry (PROVISION)" 4
 fi
