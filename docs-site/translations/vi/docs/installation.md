@@ -58,11 +58,11 @@ gói được bỏ qua kiểm tra. Các kiểm tra này không thay thế việc
 ## Cài đặt từ nhị phân phát hành
 
 1. Tải kho lưu trữ cho kiến trúc của bạn và tệp checksums. Đặt `TAG` là bản
-   phát hành bạn đang cài (`v0.2.10` là bản hiện tại):
+   phát hành bạn đang cài (`v0.3.1` là bản hiện tại):
 
    ```bash
    cd /tmp
-   TAG=v0.2.10
+   TAG=v0.3.1
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz"
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/checksums.txt"
    ```

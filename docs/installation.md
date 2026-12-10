@@ -60,11 +60,11 @@ These checks do not replace independent verification of the trusted public key.
 ## Install from release binaries
 
 1. Download the archive for your architecture and the checksums file. Set `TAG`
-   to the release you are installing (`v0.2.10` is the current one):
+   to the release you are installing (`v0.3.1` is the current one):
 
    ```bash
    cd /tmp
-   TAG=v0.2.10
+   TAG=v0.3.1
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz"
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/checksums.txt"
    ```
