@@ -11,11 +11,14 @@
 #   2  an apk file missing, or the apk tool is not found
 #   4  an apk is UNTRUSTED or fails the optional recorded-sha256 check
 #
-# `apk verify` validates the embedded v3 package signature and the
-# package's internal hashes. It does NOT compare the full file bytes
-# against a recorded build hash, so appends after the data stream can go
-# unnoticed. When --sha256 is passed (release/provenance flow), a full
-# file hash comparison is enforced too (fail-closed on tampering).
+# `apk verify` validates the whole v3 package file: the embedded signature,
+# the package's internal hashes, and the file format itself. Appended bytes
+# fail its format check ("file format is invalid or inconsistent", exit 1)
+# even without --sha256 (apk-tools 3.0.5; issue #241). It still does NOT
+# compare the bytes against a recorded build hash, so a tamper that still
+# parses passes it. When --sha256 is passed (release/provenance flow), the
+# full-file hash comparison is enforced too: an independent end-to-end check
+# that the bytes are the ones we published (fail-closed on any mismatch).
 #
 # Usage:
 #   apk-verify.sh --keys-dir /etc/apk/keys goshisen-0.2.0-r5.apk [...]

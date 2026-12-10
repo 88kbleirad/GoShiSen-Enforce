@@ -138,7 +138,7 @@ These checks do not replace independent verification of the trusted public key.
 5. Verify the installed binary:
 
    ```bash
-   goshisen --version     # must print the version in $TAG, without the "v": e.g. goshisen 0.2.10
+   goshisen --version     # must print the version in $TAG, without the "v": e.g. goshisen 0.3.1
    goshisen --help
    ```
 
@@ -326,6 +326,30 @@ Remove it explicitly with:
 ```bash
 sudo goshisen hook cleanup
 ```
+
+## Reproducing a release apk
+
+A release tag cannot contain its own hash, so `openwrt/Makefile` **at the tag**
+still pins the *previous* release's source commit; only the post-tag pin commit
+moves `PKG_SOURCE_VERSION` to the tag's commit. Building at the tag commit
+therefore silently embeds the previous daemon, so a build must run at the pin
+commit:
+
+```bash
+# v0.3.1: the tag commit is 13f930c2c035ef07528d22b753b52a52cf4c8302;
+# the post-tag pin commit is b17ce4b97226c957094f4bbf3473dfb731da96d0.
+scripts/check-apk-build-pin.sh --tag v0.3.1 \
+  --commit b17ce4b97226c957094f4bbf3473dfb731da96d0
+scripts/build-apk-release.sh --tag v0.3.1 \
+  --commit b17ce4b97226c957094f4bbf3473dfb731da96d0 ...
+```
+
+`check-apk-build-pin.sh` refuses a commit whose `openwrt/Makefile` does not pin
+`PKG_SOURCE_VERSION` to the tag's commit, and `build-apk-release.sh --tag` runs
+that gate before building. Each release's notes name its pin commit (e.g.
+`docs/release/v0.3.1-notes.md`); it is the commit whose `openwrt/Makefile`
+carries `PKG_VERSION` equal to the tag version and `PKG_SOURCE_VERSION` equal to
+the tag's own commit.
 
 ## Verifying release tags
 

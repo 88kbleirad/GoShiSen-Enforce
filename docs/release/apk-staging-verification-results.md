@@ -49,7 +49,7 @@ OpenWrt 25.12.6 x86_64 clean VM; production anchor installed at
 | Uninstall | PASS — `Purging goshisen`; binary removed |
 | Unsigned APK (no flag) | **REJECTED** — `ERROR: … UNTRUSTED signature` |
 | Wrong key (anchor removed) | **REJECTED** — `ERROR: … UNTRUSTED signature` |
-| Tampered (append/byte) — package manager | apk-tools v3 verifies the embedded signature/control block; local-install does NOT catch trailing/compressed-data tampering. **The release gate’s full-file `--sha256` check catches it** (below) |
+| Tampered (append/byte) — package manager | `apk verify` validates the whole v3 package file, so **appended bytes are rejected** by its format check (`file format is invalid or inconsistent`, exit 1) even without `--sha256` (apk-tools 3.0.5; issue #241). A tamper that still parses is not caught by `apk verify`; the release gate's full-file `--sha256` check catches both (below) |
 
 ## 4. Release-gate tamper/checksum/provenance negatives (production artifact)
 
