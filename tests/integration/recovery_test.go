@@ -55,6 +55,57 @@ func assertNoRecovery(t *testing.T, logPath, what string) {
 	}
 }
 
+// watchDiagnostics dumps the daemon log and its packet counters when the test
+// fails. A blocked flow and a queue whose packets were never verdicted look
+// identical from the probe's side; the counters separate them
+// (goshisen_packets_total says what was decided, goshisen_packets_by_state_total
+// whether the kernel delivered conntrack attributes). Registered after
+// startFirewallFull, so it runs before the daemon is stopped.
+func watchDiagnostics(t *testing.T, fp *firewallProc) {
+	t.Helper()
+	t.Cleanup(func() {
+		if !t.Failed() {
+			return
+		}
+		if data, err := os.ReadFile(fp.logPath); err == nil {
+			t.Logf("daemon log:\n%s", data)
+		}
+		out, err := commandInNs("gsh_fw", probeBin, "httpget", "127.0.0.1", "9090", "/metrics").CombinedOutput()
+		if err != nil {
+			t.Logf("metrics unavailable: %v: %s", err, out)
+			return
+		}
+		var keep []string
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "goshisen_packets") {
+				keep = append(keep, line)
+			}
+		}
+		t.Logf("daemon counters:\n%s", strings.Join(keep, "\n"))
+	})
+}
+
+// allowProbePolicy6 is the v6 counterpart of allowProbePolicy, stateless on
+// purpose: on kernels whose nfnetlink_queue does not deliver conntrack
+// attributes for IPv6, v6 packets arrive INVALID and only rules without a
+// state matcher match them (SECURITY.md "Stateful IPv6"; the canonical
+// stateful v6 pattern is proven end to end by the OpenWrt v6 E2E). Both
+// directions are matched explicitly, so the handshake needs no conntrack.
+func allowProbePolicy6(port int) string {
+	return fmt.Sprintf(`version: 1
+default_action: DROP
+rules:
+  - id: allow-probe-out
+    action: ACCEPT
+    protocol: tcp
+    dst_port: %d
+  - id: allow-probe-back
+    action: ACCEPT
+    protocol: tcp
+    src_port: %d
+`, port, port)
+}
+
 const denyAllPolicyDoc = "version: 1\ndefault_action: DROP\nrules: []\n"
 
 // writeStore seeds a durable store with one policy version and, when
@@ -115,6 +166,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	okStore := filepath.Join(t.TempDir(), "store-ok")
 	writeStore(t, okStore, "1", allow, activePointer("1"))
 	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
+	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "control")
 	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
@@ -127,6 +179,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	denyStore := filepath.Join(t.TempDir(), "store-deny")
 	writeStore(t, denyStore, "1", denyAllPolicyDoc, activePointer("1"))
 	fp = startFirewallFull(t, allow, "--policy-dir", denyStore)
+	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "stored deny-all")
 	if rc, _ := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
@@ -139,6 +192,7 @@ func TestRecoveryDenyFirstV4(t *testing.T) {
 	badStore := filepath.Join(t.TempDir(), "store-bad")
 	writeStore(t, badStore, "1", allow, "{not json\n")
 	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
+	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
 	if rc, out := probe(t, "tcp", "10.99.1.2", port); rc == 0 {
@@ -188,7 +242,8 @@ func startProbe6(t *testing.T, ns string, port int) {
 
 // TestRecoveryDenyFirstV6 proves the IPv6 behaviour end to end (the lab's
 // own nftables table is IPv4-only, so the v6 verdict comes from the daemon's
-// inet table and its queue_num+1 binding).
+// inet table and its queue_num+1 binding). The policy is stateless for the
+// portability reason in allowProbePolicy6.
 func TestRecoveryDenyFirstV6(t *testing.T) {
 	if reason := checkPrereqs(t); reason != "" {
 		t.Skip(reason)
@@ -200,7 +255,7 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 
 	const port = 8444
 	startProbe6(t, "gsh_server", port)
-	allow := allowProbePolicy(port)
+	allow := allowProbePolicy6(port)
 	file := filepath.Join(t.TempDir(), "policy.yaml")
 	if err := os.WriteFile(file, []byte(allow), 0o644); err != nil {
 		t.Fatal(err)
@@ -210,6 +265,7 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	okStore := filepath.Join(t.TempDir(), "store-ok6")
 	writeStore(t, okStore, "1", allow, activePointer("1"))
 	fp := startFirewallFull(t, allow, "--policy-dir", okStore)
+	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	assertNoRecovery(t, fp.logPath, "v6 control")
 	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc != 0 || !strings.Contains(out, "CONNECTED") {
@@ -221,6 +277,7 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	badStore := filepath.Join(t.TempDir(), "store-bad6")
 	writeStore(t, badStore, "1", allow, "{not json\n")
 	fp = startFirewallFull(t, allow, "--policy-dir", badStore)
+	watchDiagnostics(t, fp)
 	waitForDaemonReady(t, fp.logPath)
 	waitForLog(t, fp.logPath, "deny-first recovery in the log", recoveryLogNeedle)
 	if rc, out := probe(t, "tcp", "fd00:99:1::2", port); rc == 0 {
