@@ -74,7 +74,7 @@ func main() {
 }
 
 // runHook implements the `hook status` and `hook cleanup` subcommands.
-// They manage only the application-owned nftables table (ip goshisen);
+// They manage only the application-owned nftables table (inet goshisen);
 // no other nftables state is ever listed, flushed, or modified.
 func runHook(opts *cli.Options) error {
 	switch opts.Subcommand {

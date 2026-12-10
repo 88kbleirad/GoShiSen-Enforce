@@ -75,12 +75,14 @@ func New() *Registry {
 		"Packets dropped by the kernel before reaching the daemon, by cause. fail-closed by design.", "cause")
 	r.counters["goshisen_policy_updates_total"] = newCounter("goshisen_policy_updates_total",
 		"Policy publish attempts, by bounded outcome.", "outcome")
+	r.counters["goshisen_policy_recovery_failures_total"] = newCounter("goshisen_policy_recovery_failures_total",
+		"Startup recovery failures for the durable active policy, by bounded kind (the configured policy file was used instead).", "kind")
 	r.gauges["goshisen_active_policy_version"] = newGauge("goshisen_active_policy_version",
 		"Active policy version (0 when none).")
 	r.gauges["goshisen_flow_offload_active"] = newGauge("goshisen_flow_offload_active",
 		"1 when flow offloading is configured in nftables (established flows bypass the queue; enforcement is not applied to them), 0 otherwise.")
 	r.gauges["goshisen_flow_offload_state"] = newGauge("goshisen_flow_offload_state",
-		"Flow-offload state: 0 disabled, 1 enabled (enforcement gap), 2 unknown (cannot prove safe).")
+		"Flow-offload state: 0 disabled, 1 enabled (enforcement gap), 2 unknown (cannot prove safe), 3 failed (disable did not close the gap).")
 	r.gauges["goshisen_flowtable_hits_packets"] = newGauge("goshisen_flowtable_hits_packets",
 		"Cumulative packets offloaded by the nftables flowtable (bypass evidence; monotonic). -1 when counters are unavailable.")
 	r.gauges["goshisen_flowtable_hits_available"] = newGauge("goshisen_flowtable_hits_available",
@@ -253,6 +255,33 @@ const (
 
 // String renders the outcome as its metric label spelling.
 func (o PolicyUpdateOutcome) String() string { return outcomeNames[o] }
+
+// PolicyRecoveryFailureKind is a bounded enum of durable active-policy
+// recovery failures at startup (the daemon fell back to the configured
+// policy file). Three values keep the label cardinality fixed.
+type PolicyRecoveryFailureKind uint8
+
+const (
+	// PolicyRecoveryPointer: active.json could not be read or validated.
+	PolicyRecoveryPointer PolicyRecoveryFailureKind = iota
+	// PolicyRecoveryRead: the active version's file could not be read.
+	PolicyRecoveryRead
+	// PolicyRecoveryInvalid: the active version's file did not compile.
+	PolicyRecoveryInvalid
+)
+
+var policyRecoveryNames = [3]string{"pointer", "read", "invalid"}
+
+// String renders the kind as its metric label spelling.
+func (k PolicyRecoveryFailureKind) String() string { return policyRecoveryNames[k] }
+
+// ObservePolicyRecoveryFailure counts one failure to restore the durable
+// active policy at startup, by bounded kind.
+func (r *Registry) ObservePolicyRecoveryFailure(kind PolicyRecoveryFailureKind) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counters["goshisen_policy_recovery_failures_total"].values[policyRecoveryNames[kind]]++
+}
 
 // OverflowCause is a bounded enum of kernel queue-drop causes.
 type OverflowCause uint8

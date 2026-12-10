@@ -150,28 +150,37 @@ var verdictBufPool = sync.Pool{
 }
 
 // Stats exposes backend counters.
+//
+// VerdictsAttempted counts one verdict per received packet; VerdictsSent
+// counts only the attempts the kernel accepted, SendErrors the rest
+// (VerdictsAttempted == VerdictsSent + SendErrors). A verdict that could
+// not be sent is not retried: its packet stays in the kernel queue until
+// the kernel drops it (fail-closed — it is never ACCEPTed).
 type Stats struct {
-	PacketsSeen   atomic.Uint64
-	VerdictsSent  atomic.Uint64
-	Accepted      atomic.Uint64
-	Dropped       atomic.Uint64
-	ParseErrors   atomic.Uint64
-	SendErrors    atomic.Uint64
-	ReceiveErrors atomic.Uint64
-	Panics        atomic.Uint64
+	PacketsSeen       atomic.Uint64
+	VerdictsAttempted atomic.Uint64
+	VerdictsSent      atomic.Uint64
+	Accepted          atomic.Uint64
+	Dropped           atomic.Uint64
+	ParseErrors       atomic.Uint64
+	SendErrors        atomic.Uint64
+	ReceiveErrors     atomic.Uint64
+	Panics            atomic.Uint64
 }
 
 // Counters is a plain, race-safe snapshot of Stats for logging and
-// interface boundaries.
+// interface boundaries. VerdictsSent is delivered verdicts only (see
+// Stats); VerdictsAttempted - VerdictsSent equals SendErrors.
 type Counters struct {
-	PacketsSeen   uint64
-	VerdictsSent  uint64
-	Accepted      uint64
-	Dropped       uint64
-	ParseErrors   uint64
-	SendErrors    uint64
-	ReceiveErrors uint64
-	Panics        uint64
+	PacketsSeen       uint64
+	VerdictsAttempted uint64
+	VerdictsSent      uint64
+	Accepted          uint64
+	Dropped           uint64
+	ParseErrors       uint64
+	SendErrors        uint64
+	ReceiveErrors     uint64
+	Panics            uint64
 }
 
 func (b *Backend) noteError(kind string) {
@@ -189,23 +198,33 @@ func (b *Backend) SetErrorObserver(observe func(kind string)) {
 // Counters returns a snapshot of the backend counters.
 func (b *Backend) Counters() Counters {
 	return Counters{
-		PacketsSeen:   b.Stats.PacketsSeen.Load(),
-		VerdictsSent:  b.Stats.VerdictsSent.Load(),
-		Accepted:      b.Stats.Accepted.Load(),
-		Dropped:       b.Stats.Dropped.Load(),
-		ParseErrors:   b.Stats.ParseErrors.Load(),
-		SendErrors:    b.Stats.SendErrors.Load(),
-		ReceiveErrors: b.Stats.ReceiveErrors.Load(),
-		Panics:        b.Stats.Panics.Load(),
+		PacketsSeen:       b.Stats.PacketsSeen.Load(),
+		VerdictsAttempted: b.Stats.VerdictsAttempted.Load(),
+		VerdictsSent:      b.Stats.VerdictsSent.Load(),
+		Accepted:          b.Stats.Accepted.Load(),
+		Dropped:           b.Stats.Dropped.Load(),
+		ParseErrors:       b.Stats.ParseErrors.Load(),
+		SendErrors:        b.Stats.SendErrors.Load(),
+		ReceiveErrors:     b.Stats.ReceiveErrors.Load(),
+		Panics:            b.Stats.Panics.Load(),
 	}
+}
+
+// queueSocket is the netlink socket surface one queue instance needs:
+// configure/receive (configSocket) plus Close. *netlink.Conn is the
+// production implementation; tests inject fakes to drive the failure paths
+// (dead socket, rejected verdict) without a kernel.
+type queueSocket interface {
+	configSocket
+	Close() error
 }
 
 // Backend is an NFQUEUE listener. It binds a queue, copies packets to
 // userspace, parses them, asks the engine for a verdict, and always sends
 // a verdict back — for every packet, even when parsing fails.
 type Backend struct {
-	conn   *netlink.Conn
-	conn6  *netlink.Conn
+	conn   queueSocket
+	conn6  queueSocket
 	queue  uint16
 	maxlen uint32
 
@@ -296,7 +315,7 @@ func (b *Backend) configure() error {
 	return b.configureFamily(afInet6, b.queue+1, b.conn6)
 }
 
-func (b *Backend) configureFamily(family uint8, queue uint16, c *netlink.Conn) error {
+func (b *Backend) configureFamily(family uint8, queue uint16, c configSocket) error {
 	msgs := b.configMessages(family, queue)
 	// Split off the final conntrack-flags message.
 	ctFlags := msgs[len(msgs)-1]
@@ -452,7 +471,15 @@ func (b *Backend) SetDecider(decide func(policy.Packet) policy.Verdict) {
 // queue instances until ctx is cancelled. Every received packet
 // receives exactly one verdict. On any anomaly (parse failure, engine
 // panic) the packet is DROPped — always fail closed.
+//
+// A socket that gives up (see maxConsecutiveRecvErrors) cancels the
+// sibling loop, so Run returns with that error instead of blocking on
+// the still-healthy family: the daemon's supervisor then restarts the
+// process, and readiness stops claiming the enforcement path is intact
+// while one family's queued packets are never verdicted.
 func (b *Backend) Run(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	errCh := make(chan error, 2)
 	b.wg.Add(2)
 	go func() { defer b.wg.Done(); errCh <- b.runSocket(ctx, b.conn, afInet) }()
@@ -461,6 +488,7 @@ func (b *Backend) Run(ctx context.Context) error {
 	for range 2 {
 		if err := <-errCh; err != nil && firstErr == nil {
 			firstErr = err
+			cancel()
 		}
 	}
 	return firstErr
@@ -596,10 +624,18 @@ func (b *Backend) runSocket(ctx context.Context, c configSocket, family uint8) e
 func (b *Backend) handlePacket(family uint8, m netlink.Message) {
 	b.Stats.PacketsSeen.Add(1)
 	pktID, verdict := b.evaluate(packetAttrs(m.Data))
+	// One attempt per received packet; only an acknowledged send counts as
+	// delivered. A failure is reported (counter + error observer) and not
+	// retried — the kernel holds the packet and drops it when the queue
+	// overflows or the socket closes (fail-closed: never an implicit
+	// ACCEPT).
+	b.Stats.VerdictsAttempted.Add(1)
 	if err := b.sendVerdict(family, pktID, verdict); err != nil {
 		b.Stats.SendErrors.Add(1)
+		b.noteError("send")
+	} else {
+		b.Stats.VerdictsSent.Add(1)
 	}
-	b.Stats.VerdictsSent.Add(1)
 	if verdict == nfAccept {
 		b.Stats.Accepted.Add(1)
 	} else {

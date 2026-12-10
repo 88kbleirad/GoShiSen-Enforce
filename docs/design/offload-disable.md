@@ -70,31 +70,50 @@ Two cooperating actions:
 Ordering: detection runs at daemon start **after** hook install decision but
 **before** readiness; the 10 s watchdog re-runs detection, so an offload
 enabled by a later firewall reload is caught and (in `enforce` mode)
-re-attempted / failed-closed.
+re-attempted. While such a gap stays open the `/readyz` probe reports 503
+(the same signal `readiness` mode gives), so a supervisor or alert acts on
+it instead of the daemon claiming an intact enforcement path.
 
 ## 4. Behavior matrix (config `offload_policy`)
 
 | Policy | offload `disabled` | offload `enabled` | offload `unknown` |
 | --- | --- | --- | --- |
-| `warn` (default) | run, ready | run, warn + gauge, ready | run, warn |
+| `warn` (default) | run, ready | run, warn + gauge, ready | run, warn, ready |
 | `refuse` | run, ready | **startup fails before hook install** | run (warn) — unknown is not a proven gap |
 | `readiness` | run, ready | run, enforce, gauge, **never ready** until disabled | run, ready (warn) |
-| `enforce` (new) | run, ready | **attempt disable; if verified → run+ready, log; if disable fails (`failed`) → startup fails (fail-closed)** | **fails closed** (cannot prove safety) |
+| `enforce` | run, ready | **attempt disable; if verified → run+ready, log; if disable fails (`failed`) → startup fails (fail-closed)** | **startup fails** (cannot prove safety), unless `allow_bypass` |
 
-- `enforce` is the new fail-closed mode: it actively closes the gap and refuses
+The matrix is the *startup* decision. The 10 s watchdog re-evaluates at
+runtime, and the two policies that promise to act on a gap carry the result
+into readiness:
+
+| Runtime state | `readiness` | `enforce` (no `allow_bypass`) |
+| --- | --- | --- |
+| offload `disabled` | ready | ready |
+| offload `enabled` (disable verified) | ready | ready (gap closed) |
+| offload `enabled`/`failed` (gap open) | **503** | **503**, disable re-attempted every tick |
+| offload `unknown` (detection cannot run) | ready — unknown is not a *proven* gap | **503** — enforce refuses to start in this state, so it must not claim safety at runtime either |
+
+- **Readiness is a report, not a packet-path action.** While `/readyz`
+  answers 503 the queue keeps deciding packets with the active policy; only
+  established flows in an *open* gap bypass it (see §2 of this document and
+  `SECURITY.md` → residual gaps).
+- `enforce` is the fail-closed mode: it actively closes the gap and refuses
   to run when it cannot.
 - **Diagnostic/development escape hatch:** explicit config `allow_bypass: true`
   (or env `GOSHISEN_ALLOW_BYPASS=1`) downgrades `enforce` to `warn` semantics
   with a loud one-time warning. It is opt-in, never default, and is for
   debugging only. No silent fallback: without it, enforce never continues past a
-  gap.
+  gap. Because it *is* warn semantics, it never changes readiness.
 
 ## 5. Metrics & logging
 
-- Gauge `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown;
-  replaces the boolean `..._active` for richer state, counter derived).
-- Counter `goshisen_flow_offload_disables_total` + `..._failed_total` (disable
-  outcome, no labels — bounded cardinality).
+- Gauges `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown,
+  3 failed) and `goshisen_flow_offload_active` (1 while a gap is present or
+  was not closed); `goshisen_flowtable_hits_packets` / `..._available` carry
+  the measured flowtable hit counters.
+- Counter `goshisen_flow_offload_disables_total{result="success"|"failed"}`
+  (disable outcome, no extra label dimensions — bounded cardinality).
 - Log lines: state transitions (`offload state=enabled detail=...`), every
   disable action (`offload disable: removed flowtable ...`), disable failure
   (`offload disable FAILED: ...`), enforce fail-closed startup error.

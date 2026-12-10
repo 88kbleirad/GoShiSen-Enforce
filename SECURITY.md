@@ -2,7 +2,7 @@
 
 ## Project status
 
-GoShiSen-Enforce is a lab firewall under active development (hardening/release). It implements policy enforcement over NFQUEUE with kernel-side conntrack state and nftables hooks, a localhost REST management API, and bounded-cardinality Prometheus metrics. It is **released**: the latest release is **v0.2.10** (2026-12-02; earlier releases go back to v0.1.0 — see [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases)). It remains a lab/edge firewall under active development: validate it in your own environment before relying on it for production networks. Tests requiring root (privileged integration suite) are gated and never falsely reported as passing.
+GoShiSen-Enforce is a lab firewall under active development (hardening/release). It implements policy enforcement over NFQUEUE with kernel-side conntrack state and nftables hooks, a localhost REST management API, and bounded-cardinality Prometheus metrics. It is **released**: the latest release is **v0.3.1** (2026-12-09; earlier releases go back to v0.1.0 — see [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases)). It remains a lab/edge firewall under active development: validate it in your own environment before relying on it for production networks. Tests requiring root (privileged integration suite) are gated and never falsely reported as passing.
 
 ## Reporting a vulnerability
 
@@ -64,12 +64,22 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - **Flow offloading**: software/hardware flow offloading (fw4
   `flow_offloading` or `flow_offloading_hw`) makes established flows
   skip nftables entirely. The daemon detects offloading and emits a
-  high-severity WARN plus `goshisen_flow_offload_active 1`, re-checked
-  every 10 s, but never disables it. `offload_policy` lets the operator
-  make the gap non-silent: `refuse` aborts startup before the hook is
-  installed (fail-closed by absence, system untouched), `readiness`
-  keeps enforcing but keeps `/readyz` at 503 while offloading is
-  active. `warn` (default) only reports. Disable offloading on routers
+  high-severity WARN plus `goshisen_flow_offload_active 1` (and the
+  richer `goshisen_flow_offload_state`), re-checked every 10 s.
+  `offload_policy` decides what happens to that gap: `warn` (default)
+  only reports; `refuse` aborts startup before the hook is installed
+  (fail-closed by absence, system untouched); `readiness` keeps
+  enforcing but keeps `/readyz` at 503 while offloading is active; and
+  `enforce` actively deletes the detected flow-offload objects at
+  startup — and refuses to start when the delete does not take effect,
+  or when detection is unknown — and drops `/readyz` to 503 if a gap
+  appears later and cannot be closed, or if a later detection cannot run
+  at all (`unknown`). Readiness is only a report: the queue keeps
+  deciding packets while `/readyz` answers 503, and the 503 is the signal
+  a supervisor acts on. Only `enforce` (an explicit opt-in) modifies the
+  user's firewall, and only by deleting flowtables and `flow offload`/
+  `flow add @` rules; `allow_bypass` restores warn semantics for
+  diagnosis and never touches readiness. Disable offloading on routers
   that rely on GoShiSen enforcement.
 - **Stateful IPv6**: on kernels whose `nfnetlink_queue` does not
   deliver conntrack attributes for IPv6, IPv6 packets arrive as INVALID
@@ -95,6 +105,6 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 
 ## Supported versions
 
-Only the **latest release** is supported — currently `v0.2.10` (published 2026-12-02); see
+Only the **latest release** is supported — currently `v0.3.1` (published 2026-12-09); see
 [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases). Security fixes ship in the next
 release; **older releases are not back-ported**. No response-time (SLA) commitment is made.

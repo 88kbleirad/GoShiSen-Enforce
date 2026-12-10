@@ -2,7 +2,7 @@
 
 Trạng thái: **hardening/release (triển khai hiện tại).** Tài liệu này là thiết kế quy phạm cho MVP và được giữ đồng bộ với triển khai; khi thiết kế và mã khác nhau, mã là chuẩn và tài liệu này được cập nhật.
 
-Mục tiêu: một **tường lửa phòng lab Linux** lọc **lưu lượng forwarding IPv4 TCP/UDP**. **Engine chính sách Go** đánh giá gói tin được chuyển qua **NFQUEUE**; hệ thống con **conntrack hạt nhân** sở hữu việc theo dõi kết nối; **nftables** sở hữu các hook gói tin (và NAT trong tương lai). Mọi lưu lượng IPv4 được forward không phải TCP/UDP đều bị DROP bởi chính sách mặc định của hook kernel.
+Mục tiêu: một **tường lửa phòng lab Linux** lọc **lưu lượng forwarding IPv4 và IPv6 TCP/UDP**. **Engine chính sách Go** đánh giá gói tin được chuyển qua **NFQUEUE**; hệ thống con **conntrack hạt nhân** sở hữu việc theo dõi kết nối; **nftables** sở hữu các hook gói tin (và NAT trong tương lai). Mọi lưu lượng được forward không phải TCP/UDP đều bị DROP bởi chính sách mặc định của hook kernel (scope `forward-all` mặc định; scope OpenWrt chỉ xếp hàng lưu lượng firewall4 đã forward).
 
 ---
 
@@ -11,7 +11,7 @@ Mục tiêu: một **tường lửa phòng lab Linux** lọc **lưu lượng for
 ```mermaid
 flowchart LR
     subgraph fw["Firewall netns (GoShiSen)"]
-        A["eth0 (client-facing)"] --> F["nftables table ip goshisen<br/>chain forward (priority filter, policy drop)"]
+        A["eth0 (client-facing)"] --> F["nftables table inet goshisen<br/>chain forward (priority filter, policy drop)"]
         B["eth1 (server-facing)"] --> F
         F -->|"meta l4proto {tcp,udp}"| Q["NFQUEUE queue 0"]
         Q -->|"netlink (NETLINK_NETFILTER) + NFQA_CT / NFQA_CT_INFO"| D["Go daemon (goshisen)"]
@@ -28,7 +28,7 @@ Trình tự mỗi gói tin:
 
 1. Một gói tin đến trong netns tường lửa trên một veth `eth` và được định tuyến sang phía kia (đường forwarding).
 2. conntrack nhìn thấy nó trước (nạp `nf_defrag_ipv4`, rồi gán/cập nhật entry kết nối, giải quyết `ct state`).
-3. Chain `forward` nftables (bảng `ip goshisen`, họ IPv4) khớp TCP/UDP và gửi gói tin vào NFQUEUE queue 0 (`counter queue num 0`). Chính sách chain là `drop`, nên bất cứ gì không được xếp hàng đều bị kernel DROP.
+3. Chain `forward` nftables (bảng `inet goshisen`) khớp TCP/UDP và gửi gói tin vào NFQUEUE: IPv4 vào queue `N` (mặc định 0), IPv6 vào queue `N+1` (`meta nfproto ipv4|ipv6 meta l4proto { tcp, udp } counter queue to N`; `queue to N` là cú pháp nft ≥ 1.1, xem §2.1). Ở scope `forward-all` mặc định chain policy là `drop`, nên bất cứ gì không được xếp hàng đều bị kernel DROP; ở scope OpenWrt chain chạy ở priority 1 với `policy accept`, sau chain forward của firewall4.
 4. Daemon đọc gói tin được xếp hàng (netlink `nfnetlink_queue`), parse các header IPv4 + TCP/UDP, và đọc siêu dữ liệu conntrack của kernel gắn kèm gói tin (`NFQA_CT_INFO` bit trạng thái/hướng, `NFQA_CT` tuple/TCP-protoinfo).
 5. Backend ánh xạ siêu dữ liệu đó sang trạng thái/hướng engine (`applyCTInfo`): NEW/ESTABLISHED/RELATED/INVALID và original/reply. Engine cũng theo dõi những kết nối nào chính sách đã chấp nhận (tập accepted-set `King`).
 6. Engine chính sách đánh giá các quy tắc theo thứ tự (khớp đầu tiên thắng) dùng các trường thật của gói tin cộng tín hiệu trạng thái/hướng.
@@ -41,7 +41,7 @@ Trình tự mỗi gói tin:
 
 | Thành phần | Trách nhiệm | Vị trí |
 | --- | --- | --- |
-| hook nftables | FORWARD hook, bảng chỉ-IPv4, xếp hàng TCP/UDP, policy drop; chain NAT | `internal/hook` (cấp qua nhị phân `nft`; một giao dịch `nft -f` nguyên tử) |
+| hook nftables | một bảng `inet goshisen`: FORWARD hook, xếp hàng TCP/UDP (IPv4 → queue `N`, IPv6 → `N+1`), chain NAT; `policy drop` ở scope mặc định, `policy accept` ở priority 1 (sau firewall4) ở scope OpenWrt | `internal/hook` (cấp qua nhị phân `nft`; một giao dịch `nft -f` nguyên tử) |
 | Vận chuyển NFQUEUE | bind queue 0, đọc gói tin, ghi verdict, gắn siêu dữ liệu CT | `internal/packet/capture.go` trên `github.com/mdlayher/netlink` (netlink Go thuần) |
 | Parser gói tin | header IPv4, header TCP/UDP, options, cắt ngắn, xử lý fragment | `internal/packet/parser.go` (viết tay; không dùng gopacket) |
 | Siêu dữ liệu conntrack kernel | trạng thái/hướng mỗi gói (NFQA_CT_INFO) + tuple/trạng thái TCP (NFQA_CT) | kernel; ánh xạ trong `internal/packet/capture.go` (`applyCTInfo`) — không có mirror/đăng ký sự kiện conntrack userspace |
@@ -51,19 +51,22 @@ Trình tự mỗi gói tin:
 ### 2.1 Ruleset nftables (dạng chuẩn)
 
 ```console
-table ip goshisen {
+table inet goshisen {
     chain forward {
         type filter hook forward priority filter; policy drop;
-        meta l4proto { tcp, udp } counter queue num 0
+        ct state { new, established, related, invalid, untracked } counter
+        meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0
+        meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1
     }
 }
 ```
 
 Ghi chú thiết kế:
 
-- **Họ `ip`** (chỉ IPv4): lưu lượng IPv6 không bao giờ tới queue; nó chạm chain policy và bị DROP. Điều này khiến việc xử lý "giao thức không hỗ trợ" trở nên tất định ở mức kernel.
-- **Chain policy `drop`**: mọi thứ không phải TCP/UDP (ICMP, IGMP, GRE, ...) bị DROP mà không hỏi userspace. Điều này hiện thực DROP-mặc định cho phía *kernel*; engine hiện thực DROP-mặc định cho phía *chính sách* (xem §5.4).
-- Quy tắc queue là hook duy nhất người dùng nhìn thấy. NAT tương lai sẽ thêm chain `postrouting` (masquerade) và chain `prerouting` (DNAT) trong cùng bảng — xem §8.2.
+- **Họ `inet`**: một bảng mang cả hai họ địa chỉ, mỗi họ có queue riêng: IPv4 vào `queue_num` (mặc định 0), IPv6 vào `queue_num+1`. Daemon bind một instance queue cho mỗi họ (AF_INET trên `queue_num`, AF_INET6 trên `queue_num+1`) vì nfnetlink_queue từ chối bind lần hai cùng số queue; `meta nfproto` tách hai họ.
+- **`queue to N`**: dạng cũ `queue num N` không cài được trên nft ≥ 1.1 ("Could not process rule"), để lại bảng không có quy tắc queue (Debian 12+/OpenWrt 25.12 dùng nft 1.1.x), nên ruleset sinh ra dùng `queue to N`.
+- **Chain policy `drop`**: mọi thứ không phải TCP/UDP (ICMP, IGMP, GRE, ...) bị DROP mà không hỏi userspace. Điều này hiện thực DROP-mặc định cho phía *kernel*; engine hiện thực DROP-mặc định cho phía *chính sách* (xem §5.4). Ở scope OpenWrt policy là `accept`, vì chain của firewall4 (priority 0) đã DROP những gì nó không forward.
+- Các quy tắc queue là hook duy nhất người dùng nhìn thấy. NAT thêm chain `dstnat`/`srcnat` trong cùng bảng — xem §8.2.
 - Chẩn đoán lab (ping giữa client/server) yêu cầu quy tắc `ip protocol icmp accept` tường minh chỉ trong fixture lab; nó không thuộc chính sách sản phẩm và không phải matcher được hỗ trợ trong MVP.
 
 ---
@@ -73,7 +76,7 @@ Ghi chú thiết kế:
 ### 3.1 Hook → NFQUEUE
 
 - Chỉ dùng hook **FORWARD**. Lọc input/output (lưu lượng host-local trong ns tường lửa) nằm ngoài phạm vi.
-- Một queue (0) là đủ cho MVP lab. Multiqueue/`queue-balance` là tối ưu hoá sau (ngoài phạm vi).
+- Hai instance queue được bind, mỗi họ một instance: `queue_num` (mặc định 0) cho IPv4 và `queue_num+1` cho IPv6 — nfnetlink_queue từ chối bind lần hai cùng số queue từ một tiến trình, và mỗi họ cần socket riêng cho thuộc tính conntrack của nó. Multiqueue/`queue-balance` là tối ưu hoá sau (ngoài phạm vi).
 - Độ dài queue mặc định 1024 gói (min 0, max 65536). Daemon đặt nó lúc bind.
 
 ### 3.2 Nội dung thông điệp NFQUEUE được dùng
@@ -232,18 +235,19 @@ Xem §4.1. Lỗi nạp chính sách hủy bỏ khởi động hoặc giữ chín
 - Nếu một fragment bao giờ tới engine (vd defrag không khả dụng), fragment không-đầu tiên bị DROP (không có header L4 để khớp); fragment đầu tiên với header L4 hoàn chỉnh được đánh giá bình thường.
 
 ### 6.3 Giao thức không hỗ trợ
-- IPv6: không bao giờ được xếp hàng (bảng chỉ-IPv4) → kernel policy drop.
+- IPv6 TCP/UDP: được xếp hàng trên `queue_num+1` và do chính sách quyết định như IPv4 (hai quy tắc queue nằm trong bảng `inet`). IPv6 không phải TCP/UDP không được xếp hàng và bị chain policy DROP.
+  - Khoảng trống còn lại: trên kernel mà nfnetlink_queue không gửi thuộc tính conntrack cho IPv6, gói IPv6 đến dưới dạng INVALID và bị DROP (fail-closed).
 - IPv4 không-TCP/UDP (ICMP, IGMP, GRE, ESP, ...): không bao giờ được xếp hàng → kernel policy drop.
 - TCP/UDP với header không parse được: DROP mặc định (§6.2).
 
 ### 6.4 Tràn hàng đợi
-- Kernel DROP các gói khi queue 0 đầy (maxlen, mặc định 1024) và chưa có verdict; các gói này **không** được xếp hàng lại. Vì chain policy là `drop`, tràn nhất quán với DROP mặc định (không bypass). Backend không bao giờ đặt `NFQA_CFG_F_FAIL_OPEN` — tràn không bao giờ có thể ACCEPT một gói.
+- Kernel DROP các gói khi queue (`queue_num`, và `queue_num+1` cho IPv6) đầy (maxlen, mặc định 1024) và chưa có verdict; các gói này **không** được xếp hàng lại. Vì chain policy là `drop`, tràn nhất quán với DROP mặc định (không bypass). Backend không bao giờ đặt `NFQA_CFG_F_FAIL_OPEN` — tràn không bao giờ có thể ACCEPT một gói.
 - Daemon lấy mẫu thống kê per-queue của kernel (`/proc/net/netfilter/nfnetlink_queue`; `queue_dropped` = DROP do queue đầy, `queue_user_dropped` = lỗi unicast) mỗi giây một lần, ghi nhận `goshisen_queue_overflow_total{cause="kernel_drop"|"user_drop"}`, và ghi cảnh báo giới hạn tần suất. Tràn là tín hiệu để tăng `queue_maxlen` hoặc tăng tốc verdict, không phải vấn đề đúng đắn.
 
 ### 6.5 Crash tiến trình và fail-closed
 - Nếu daemon chết, queue bị unbind; quy tắc nftables khiến kernel DROP lưu lượng (không có nguồn verdict). Đây là **fail-closed**: tường lửa crash dừng lưu lượng thay vì cho qua.
 - Daemon khởi động lại dưới supervisor (unit systemd — `deployments/systemd/goshisen.service` — hoặc vòng lặp khởi động lại `scripts/supervisor.sh` của lab). Khi khởi động lại nó cài lại hook (nguyên tử) và bind lại queue 0; chính sách được khôi phục từ kho bền vững / tệp chính sách. Không có trạng thái kết nối userspace nào sống sót qua khởi động lại; các entry conntrack của kernel vẫn có thẩm quyền (chúng KHÔNG bị xoá bởi khởi động lại daemon) và các kết nối `NEW` được chính sách chấp nhận lại.
-- Sẵn sàng: `GET /readyz` chỉ trả 200 sau khi hook được cài VÀ queue được bind; nó là 503 trong lúc khởi động, trên mọi lỗi khởi động, và từ lúc bắt đầu tắt máy. Hook được đặt trước khi queue bind, nên tường lửa fail closed suốt quá trình khởi động.
+- Sẵn sàng: `GET /readyz` chỉ trả 200 sau khi hook được cài VÀ queue được bind; nó là 503 trong lúc khởi động, trên mọi lỗi khởi động, và từ lúc bắt đầu tắt máy. Nó cũng giữ 503 khi còn khoảng trống flow-offload dưới `offload_policy: readiness` hoặc `enforce`, và — với `enforce` — khi không chạy được phép dò (`unknown`); `allow_bypass` trả về ngữ nghĩa warn và không đổi sẵn sàng. Sẵn sàng chỉ là báo cáo: hàng đợi vẫn quyết định gói tin. Hook được đặt trước khi queue bind, nên tường lửa fail closed suốt quá trình khởi động.
 
 ### 6.6 Nạp lại chính sách
 - Kích hoạt nạp lại: `SIGHUP` (daemon nạp lại tệp chính sách) và các endpoint apply/activate có phiên bản của REST API (nguyên tử, CAS-guarded).
@@ -290,7 +294,7 @@ flowchart LR
 ### 7.2 Thiết lập/dọn dẹp đáng tin
 
 - `scripts/lab.sh` (đã triển khai) với `set -euo pipefail` và **tiền tố tài nguyên duy nhất** (namespace `gsh_`, veth `gsh-fw*`): `up` tạo, `down` dọn, `status` kiểm tra. Chỉ chạy với root; từ chối kèm thông điệp rõ ràng nếu không.
-- Chỉ namespace router `gsh_fw` bao giờ nhận quy tắc nftables (bảng hook `ip goshisen`); tường lửa máy chủ không bao giờ được liệt kê, flush, hoặc sửa.
+- Chỉ namespace router `gsh_fw` bao giờ nhận quy tắc nftables (bảng hook `inet goshisen`); tường lửa máy chủ không bao giờ được liệt kê, flush, hoặc sửa.
 - Daemon được khởi động bên trong `gsh_fw` (`ip netns exec gsh_fw goshisen --config ...`), nên hook được tạo trong namespace đó lúc khởi động; teardown namespace gỡ mọi trạng thái tường lửa cùng với nó.
 - Hỗ trợ xác minh: bộ tích hợp dùng `tests/integration/probe` (một Go binary nhỏ: listener TCP/UDP và probe connect), nên không cần `nc`/`socat`.
 
@@ -315,7 +319,7 @@ Sàn kernel/Go: Linux ≥ 5.6 (ngữ nghĩa queue per-netns nf_tables), Go ≥ 1
 
 ### 8.2 NAT (đã triển khai)
 
-NAT được triển khai **hoàn toàn trong kernel** qua các chain nftables trong bảng do ứng dụng sở hữu `ip goshisen` — địa chỉ/checksum không bao giờ được viết lại trong Go:
+NAT được triển khai **hoàn toàn trong kernel** qua các chain nftables trong bảng do ứng dụng sở hữu `inet goshisen` — địa chỉ/checksum không bao giờ được viết lại trong Go:
 
 | Chain | Hook | Mục đích |
 | --- | --- | --- |
@@ -327,7 +331,7 @@ NAT được triển khai **hoàn toàn trong kernel** qua các chain nftables t
 - **DNAT (prerouting) chạy trước FORWARD.** Engine thấy **đích post-DNAT** (nội bộ `target_ip:target_port`). Chính sách phải biểu diễn `dst`/`dst_port` theo thuật ngữ nội bộ; quy tắc khớp IP công khai sẽ không bao giờ khớp. Test tích hợp `TestNATWithFiltering` chứng minh đúng điều này.
 - **MASQUERADE (postrouting) chạy sau FORWARD.** Engine thấy **nguồn pre-MASQUERADE** (địa chỉ thật của client), không bao giờ là địa chỉ egress đã viết lại. Test tích hợp `TestNATMasquerade` chứng minh server thấy nguồn đã masquerade.
 - Lưu lượng trả về: conntrack bỏ NAT các reply; chính sách `ESTABLISHED`/`RELATED` xử lý chúng bình thường.
-- **Không bao giờ flush ngoài phạm vi ứng dụng:** ruleset là một giao dịch `nft -f` trên bảng do ứng dụng sở hữu chỉ vậy (`add table` + `delete table` + định nghĩa lại đầy đủ — nguyên tử; một lần áp dụng lỗi không thay đổi gì). `hook.Cleanup` chỉ xoá `table ip goshisen`; nó được phơi cho operator như `goshisen hook cleanup` (cần root). Bản thân daemon không bao giờ flush bảng nào.
+- **Không bao giờ flush ngoài phạm vi ứng dụng:** ruleset là một giao dịch `nft -f` trên bảng do ứng dụng sở hữu chỉ vậy (`add table` + `delete table` + định nghĩa lại đầy đủ — nguyên tử; một lần áp dụng lỗi không thay đổi gì). `hook.Cleanup` chỉ xoá `table inet goshisen`; nó được phơi cho operator như `goshisen hook cleanup` (cần root). Bản thân daemon không bao giờ flush bảng nào.
 
 ---
 

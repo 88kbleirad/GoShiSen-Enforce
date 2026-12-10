@@ -2,7 +2,7 @@
 
 GoShiSen-Enforce is a fail-closed, stateful nftables/NFQUEUE firewall
 daemon. This guide covers installing from official release binaries.
-The daemon manages only its own nftables table (`ip goshisen`); it
+The daemon manages only its own nftables table (`inet goshisen`); it
 never touches other firewall rules.
 
 ## Supported platforms
@@ -305,7 +305,7 @@ current active policy is reapplied on restart.
   when kernel queue drops occur; see `docs/user-guide.md` for settings.
 - **Firewall appears to block everything** — verify the daemon is
   running (`systemctl status goshisen`), the hook is installed
-  (`nft list table ip goshisen`), and the policy default action is
+  (`nft list table inet goshisen`), and the policy default action is
   ACCEPT if that is intended.
 
 ## Safe removal

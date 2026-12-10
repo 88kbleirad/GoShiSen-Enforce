@@ -9,7 +9,7 @@
 - **Fail-closed by design**: the NFQUEUE backend never sets `NFQA_CFG_F_FAIL_OPEN`, so queue overflow or a missing listener never bypasses the firewall.
 - **Flow-offload aware**: software/hardware flow offloading makes established flows skip the queue entirely; the daemon detects it, warns, exposes `goshisen_flow_offload_active`, and `offload_policy` can refuse to start or hold readiness while the gap exists. See [Residual gaps](SECURITY.md#residual-gaps) and [`docs/design/offload-observability.md`](docs/design/offload-observability.md).
 - **Policy engine + stateful filtering** over NFQUEUE and kernel conntrack. Atomic, durable policy publishes (SIGHUP and REST API) and `policy dry-run` / `policy simulate` previews.
-- **NAT** via nftables (DNAT and MASQUERADE under `nat:` in the config), applied as a single `nft -f` transaction that touches only `table ip goshisen`. The policy engine sees the post-DNAT destination and pre-MASQUERADE source (`docs/design/architecture.md` §8.2).
+- **NAT** via nftables (DNAT and MASQUERADE under `nat:` in the config), applied as a single `nft -f` transaction that touches only `table inet goshisen`. The policy engine sees the post-DNAT destination and pre-MASQUERADE source (`docs/design/architecture.md` §8.2).
 - **Queue overflow monitoring**: `goshisen_queue_overflow_total{cause}` metric plus rate-limited warnings. Tune depth with `queue_maxlen` (default 1024).
 - **Allocation-free hot path** (0 allocs/packet). Benchmarks: `docs/design/performance.md`.
 - **Reproducible packaging**: static `linux/amd64` and `linux/arm64` archives with `checksums.txt` and an SPDX SBOM (`make package`). The release workflow only creates draft releases. See `docs/installation.md`.

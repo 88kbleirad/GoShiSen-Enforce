@@ -33,7 +33,7 @@ Run in order. Every item must pass before tagging.
 
 - [ ] No token in argv/logs/metrics; `config show` redacts; sample config has no credential.
 - [ ] API binds 127.0.0.1 by default; body limit 16 KiB; server timeouts set.
-- [ ] Hook touches only `table ip goshisen`; NAT+filter applied atomically (one `nft -f` transaction).
+- [ ] Hook touches only `table inet goshisen`; NAT+filter applied atomically (one `nft -f` transaction).
 - [ ] No fail-open path: overflow/queue/hook/parser/engine errors all DROP; `NFQA_CFG_F_FAIL_OPEN` never set.
 - [ ] Metric labels bounded (no IP/port/flow-ID); `go mod verify` clean.
 

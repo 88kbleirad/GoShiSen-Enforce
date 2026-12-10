@@ -33,5 +33,7 @@ IPv6 only when the daemon's `AF_INET6` bind succeeds; otherwise the kernel drops
 ## Note on older text
 
 `docs/design/architecture.md` §2.1 (*nftables ruleset (canonical form)*) and §6.3 (*Unsupported
-protocols*) still describe the earlier IPv4-only `ip` table ("IPv6 traffic never reaches the
-queue"); those paragraphs predate the `inet` hook described above.
+protocols*) described the earlier IPv4-only `ip` table ("IPv6 traffic never reaches the queue")
+until 2026-12-10; both sections now describe the `inet` hook and the per-family queues above.
+Release notes and evidence documents written before the change (`docs/release-notes-v0.1.0.md`,
+`docs/release/*`) keep the wording of the release they record.

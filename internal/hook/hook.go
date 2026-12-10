@@ -2,7 +2,7 @@
 // forward filter chain (default drop, queue TCP/UDP) plus optional NAT
 // chains (dstnat: DNAT; srcnat: MASQUERADE). The entire ruleset is
 // applied as one transaction via a single `nft -f` program, so a failed
-// apply changes nothing (automatic rollback). Only the table `ip
+// apply changes nothing (automatic rollback). Only the table `inet
 // goshisen` is ever touched; no other table is listed, flushed, or
 // modified.
 package hook

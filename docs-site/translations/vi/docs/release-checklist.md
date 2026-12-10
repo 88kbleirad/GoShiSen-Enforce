@@ -33,7 +33,7 @@ Chạy theo thứ tự. Mọi mục phải PASS trước khi gắn thẻ.
 
 - [ ] Không token trong argv/log/metrics; `config show` làm mờ; cấu hình mẫu không có thông tin xác thực.
 - [ ] API bind 127.0.0.1 theo mặc định; giới hạn body 16 KiB; thiết lập timeout máy chủ.
-- [ ] Hook chỉ chạm vào `table ip goshisen`; NAT+lọc áp dụng nguyên tử (một giao dịch `nft -f`).
+- [ ] Hook chỉ chạm vào `table inet goshisen`; NAT+lọc áp dụng nguyên tử (một giao dịch `nft -f`).
 - [ ] Không đường fail-open: lỗi tràn/queue/hook/parser/engine đều DROP; `NFQA_CFG_F_FAIL_OPEN` không bao giờ đặt.
 - [ ] Label metric giới hạn (không IP/cổng/flow-ID); `go mod verify` sạch.
 
