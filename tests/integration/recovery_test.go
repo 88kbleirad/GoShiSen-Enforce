@@ -2,6 +2,7 @@ package integration
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -264,19 +265,38 @@ func enableLabIPv6(t *testing.T) {
 
 // waitForIPv6Usable waits until addr is no longer tentative: while duplicate
 // address detection runs, the kernel silently drops traffic to it, which would
-// otherwise be indistinguishable from a policy drop.
+// otherwise be indistinguishable from a policy drop. `ip` prints the
+// compressed form (fd00:99:0::2 as fd00:99::2), so both sides are canonicalized
+// before comparing.
 func waitForIPv6Usable(t *testing.T, ns, dev, addr string) {
 	t.Helper()
+	want := netip.MustParseAddr(addr).String() + "/"
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {
 		out, err := runNs(t, ns, "ip", "-6", "-o", "addr", "show", "dev", dev)
-		if err == nil && strings.Contains(out, addr) && !strings.Contains(out, "tentative") {
+		if err == nil && strings.Contains(out, want) && !strings.Contains(out, "tentative") {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
 	out, _ := runNs(t, ns, "ip", "-6", "-o", "addr", "show", "dev", dev)
-	t.Fatalf("%s on %s/%s never became usable: %s", addr, ns, dev, out)
+	t.Fatalf("%s on %s/%s never became usable (looking for %q): %s", addr, ns, dev, want, out)
+}
+
+// dumpIPv6Env logs the v6 plumbing of every lab namespace — addresses, routes
+// and the switches that gate forwarding — so a raw-path failure names its
+// cause instead of just timing out.
+func dumpIPv6Env(t *testing.T) {
+	t.Helper()
+	for _, ns := range []string{"gsh_client", "gsh_fw", "gsh_server"} {
+		for _, show := range [][]string{{"ip", "-6", "addr", "show"}, {"ip", "-6", "route", "show"}} {
+			out, err := runNs(t, ns, show...)
+			t.Logf("%s %v (err=%v):\n%s", ns, show, err, out)
+		}
+	}
+	out, _ := runNs(t, "gsh_fw", "sysctl",
+		"net.ipv6.conf.all.disable_ipv6", "net.ipv6.conf.all.forwarding")
+	t.Logf("gsh_fw sysctls:\n%s", out)
 }
 
 // commandInNs builds an `ip netns exec <ns> <cmd...>` command.
@@ -315,7 +335,10 @@ func TestRecoveryDenyFirstV6(t *testing.T) {
 	// here (the lab's own table queues IPv4 only), so this separates "the lab
 	// cannot forward v6" from "the enforced policy dropped it".
 	startProbe6(t, "gsh_server", v6ProbePorts.raw)
-	assertForwarded(t, "fd00:99:1::2", v6ProbePorts.raw, "raw v6 path (no firewall)")
+	if rc, out := probe(t, "tcp", "fd00:99:1::2", v6ProbePorts.raw); rc != 0 || !strings.Contains(out, "CONNECTED") {
+		dumpIPv6Env(t)
+		t.Fatalf("raw v6 path (no firewall): the lab does not forward v6 (rc=%d): %s", rc, out)
+	}
 
 	// Control (v6): a usable store that allows the flow.
 	control := allowProbePolicy6(v6ProbePorts.control)
