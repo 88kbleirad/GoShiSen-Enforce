@@ -2,7 +2,7 @@
 
 Status: **hardening/release (implementation current).** This document is the normative design for the MVP and is kept in sync with the implementation; where the design and code differ, the code wins and this document is updated.
 
-Target: a **Linux lab firewall** filtering **IPv4 TCP/UDP forwarding** traffic. A **Go policy engine** evaluates packets delivered via **NFQUEUE**; the **kernel conntrack** subsystem owns connection tracking; **nftables** owns packet hooks (and future NAT). All non-TCP/UDP IPv4 forwarded traffic is dropped by the kernel hook's default policy.
+Target: a **Linux lab firewall** filtering **IPv4 and IPv6 TCP/UDP forwarding** traffic. A **Go policy engine** evaluates packets delivered via **NFQUEUE**; the **kernel conntrack** subsystem owns connection tracking; **nftables** owns packet hooks (and future NAT). All non-TCP/UDP forwarded traffic is dropped by the kernel hook's default policy (default `forward-all` scope; the OpenWrt scope only queues traffic firewall4 already forwards).
 
 ---
 
@@ -11,7 +11,7 @@ Target: a **Linux lab firewall** filtering **IPv4 TCP/UDP forwarding** traffic. 
 ```mermaid
 flowchart LR
     subgraph fw["Firewall netns (GoShiSen)"]
-        A["eth0 (client-facing)"] --> F["nftables table ip goshisen<br/>chain forward (priority filter, policy drop)"]
+        A["eth0 (client-facing)"] --> F["nftables table inet goshisen<br/>chain forward (priority filter, policy drop)"]
         B["eth1 (server-facing)"] --> F
         F -->|"meta l4proto {tcp,udp}"| Q["NFQUEUE queue 0"]
         Q -->|"netlink (NETLINK_NETFILTER) + NFQA_CT / NFQA_CT_INFO"| D["Go daemon (goshisen)"]
@@ -28,7 +28,7 @@ Sequence per packet:
 
 1. A packet arrives in the firewall netns on an `eth` veth and is destined for the other side (forwarding path).
 2. conntrack sees it first (loads `nf_defrag_ipv4`, then assigns/updates the connection entry, resolving `ct state`).
-3. The nftables `forward` chain (table `ip goshisen`, family IPv4) matches TCP/UDP and sends the packet to NFQUEUE queue 0 (`counter queue num 0`). The chain policy is `drop`, so anything not queued is dropped by the kernel.
+3. The nftables `forward` chain (table `inet goshisen`) matches TCP/UDP and sends the packet to NFQUEUE: IPv4 to queue `N` (default 0), IPv6 to queue `N+1` (`meta nfproto ipv4|ipv6 meta l4proto { tcp, udp } counter queue to N`; `queue to N` is the nft ≥ 1.1 syntax, see §2.1). In the default `forward-all` scope the chain policy is `drop`, so anything not queued is dropped by the kernel; in the OpenWrt scope the chain runs at priority 1 with `policy accept`, after firewall4's forward chain, so only traffic firewall4 already accepted is queued and nothing else is affected.
 4. The daemon reads the queued packet (netlink `nfnetlink_queue`), parses the IPv4 + TCP/UDP headers, and reads the kernel's conntrack metadata attached to the packet (`NFQA_CT_INFO` state/direction bits, `NFQA_CT` tuple/TCP-protoinfo).
 5. The backend maps that metadata to engine state/direction (`applyCTInfo`): NEW/ESTABLISHED/RELATED/INVALID and original/reply. The engine also tracks which connections the policy accepted (the `King` accepted-set).
 6. The policy engine evaluates rules in order (first match wins) using the packet's real fields plus state/direction signals.
@@ -41,8 +41,8 @@ Sequence per packet:
 
 | Component | Responsibility | Location |
 | --- | --- | --- |
-| nftables hook | FORWARD hook, IPv4-only table, queue TCP/UDP, policy drop; NAT chains | `internal/hook` (provisioned via the `nft` binary; one atomic `nft -f` transaction) |
-| NFQUEUE transport | bind queue 0, read packets, write verdicts, attach CT metadata | `internal/packet/capture.go` over `github.com/mdlayher/netlink` (pure Go netlink) |
+| nftables hook | one `inet goshisen` table: FORWARD hook, queue TCP/UDP (IPv4 → queue `N`, IPv6 → `N+1`), NAT chains; `policy drop` in the default scope, `policy accept` at priority 1 (after firewall4) in the OpenWrt scope | `internal/hook` (provisioned via the `nft` binary; one atomic `nft -f` transaction) |
+| NFQUEUE transport | bind queue `N` (AF_INET) and `N+1` (AF_INET6), read packets, write verdicts, attach CT metadata | `internal/packet/capture.go` over `github.com/mdlayher/netlink` (pure Go netlink) |
 | Packet parser | IPv4 header, TCP/UDP headers, options, truncation, fragment handling | `internal/packet/parser.go` (hand-rolled; no gopacket) |
 | Kernel conntrack metadata | per-packet state/direction (NFQA_CT_INFO) + tuple/TCP state (NFQA_CT) | kernel; mapped in `internal/packet/capture.go` (`applyCTInfo`) — no userspace conntrack mirror/event subscription |
 | Policy engine | YAML validation, rule list, first-match evaluation, default DROP, accepted-set | `internal/policy/` |
@@ -51,19 +51,24 @@ Sequence per packet:
 ### 2.1 nftables ruleset (canonical form)
 
 ```console
-table ip goshisen {
+table inet goshisen {
     chain forward {
         type filter hook forward priority filter; policy drop;
-        meta l4proto { tcp, udp } counter queue num 0
+        ct state { new, established, related, invalid, untracked } counter
+        meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0
+        meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1
     }
 }
 ```
 
+(`queue to N` with the configured `queue_num`; the OpenWrt scope uses `priority 1; policy accept` and never creates NAT chains. `internal/hook.Build` renders the exact text.)
+
 Design notes:
 
-- **Family `ip`** (IPv4 only): IPv6 traffic never reaches the queue; it hits the chain policy and is dropped. This makes "unsupported protocol" handling deterministic at the kernel level.
-- **Chain policy `drop`**: everything that is not TCP/UDP (ICMP, IGMP, GRE, …) is dropped without consulting userspace. This realizes default-DROP for the *kernel* side; the engine implements default-DROP for the *policy* side (see §5.4).
-- The queue rule is the only user-visible hook. Future NAT will add a `postrouting` chain (masquerade) and a `prerouting` chain (DNAT) in the same table — see §8.2.
+- **Family `inet`**: one table carries both address families, and each family has its own queue: IPv4 to `queue_num` (default 0), IPv6 to `queue_num+1`. The daemon binds one queue instance per family (AF_INET on `queue_num`, AF_INET6 on `queue_num+1`) because nfnetlink_queue rejects a second bind of the same queue number; `meta nfproto` keeps the two families apart.
+- **`queue to N`**: the legacy `queue num N` form fails to install on nft ≥ 1.1 ("Could not process rule"), leaving the table without a queue rule (Debian 12+/OpenWrt 25.12 ship nft 1.1.x), so the generated ruleset uses `queue to N`.
+- **Chain policy `drop`**: everything that is not TCP/UDP (ICMP, IGMP, GRE, …) is dropped without consulting userspace. This realizes default-DROP for the *kernel* side; the engine implements default-DROP for the *policy* side (see §5.4). In the OpenWrt scope the policy is `accept`, because firewall4's own chain (priority 0) already drops what it does not forward.
+- The queue rules are the only user-visible hooks. NAT adds `dstnat`/`srcnat` chains in the same table — see §8.2.
 - Lab diagnostics (ping between client/server) require an explicit `ip protocol icmp accept` rule in the lab fixture only; it is not part of the product policy and is not a supported matcher in the MVP.
 
 ---
@@ -73,7 +78,7 @@ Design notes:
 ### 3.1 Hook → NFQUEUE
 
 - Only the **FORWARD** hook is used. Input/output filtering (host-local traffic in the firewall ns) is out of scope.
-- One queue (0) is sufficient for the lab MVP. Multiqueue/`queue-balance` is a later optimization (out of scope).
+- Two queue instances are bound, one per family: `queue_num` (default 0) for IPv4 and `queue_num+1` for IPv6 — nfnetlink_queue refuses a second bind of the same queue number from one process, and each family needs its own socket for its conntrack attributes. Multiqueue/`queue-balance` is a later optimization (out of scope).
 - Default queue maxlen 1024 packets (min 0, max 65536). The daemon sets it at bind time.
 
 ### 3.2 NFQUEUE message contents used
@@ -92,6 +97,13 @@ Design notes:
 | ACCEPT | `NF_ACCEPT` (1) | packet continues after the FORWARD hook |
 | DROP | `NF_DROP` (0) | packet discarded |
 | (future) REJECT | n/a | implemented later as an nftables `reject` rule, not through NFQUEUE |
+
+Every queued packet gets exactly one verdict *attempt*. A send the kernel
+rejects is counted separately (`goshisen_backend_errors_total{kind="send"}`,
+plus `packet.Counters.VerdictsSent` for delivered verdicts and
+`SendErrors` for failed ones) and is never retried: the kernel holds the
+packet and drops it on queue overflow or socket close — fail-closed, never
+an implicit ACCEPT.
 
 ---
 
@@ -232,18 +244,21 @@ See §4.1. Policy load failures abort startup or keep the previous policy on rel
 - If a fragment ever reaches the engine (e.g. defrag unavailable), non-initial fragments are DROPped (no L4 header to match); an initial fragment with a complete L4 header is evaluated normally.
 
 ### 6.3 Unsupported protocols
-- IPv6: never queued (IPv4-only table) → kernel policy drop.
+- IPv6 TCP/UDP: queued on `queue_num+1` and decided by policy like IPv4 (the two queue rules are in the `inet` table). IPv6 traffic that is not TCP/UDP is not queued and is dropped by the chain policy.
+  - Residual gap: on kernels whose nfnetlink_queue does not deliver conntrack attributes for IPv6, IPv6 packets arrive as INVALID and are dropped (fail-closed).
 - Non-TCP/UDP IPv4 (ICMP, IGMP, GRE, ESP, …): never queued → kernel policy drop.
 - TCP/UDP with unparseable headers: default DROP (§6.2).
 
 ### 6.4 Queue overflow
-- The kernel drops packets when queue 0 is full (maxlen, default 1024) and no verdict has been issued; these packets are **not** re-queued. Because the chain policy is `drop`, overflow is consistent with default DROP (no bypass). The backend never sets `NFQA_CFG_F_FAIL_OPEN` — overflow can never ACCEPT a packet.
+- The kernel drops packets when the queue (`queue_num`, and `queue_num+1` for IPv6) is full (maxlen, default 1024) and no verdict has been issued; these packets are **not** re-queued. Because the chain policy is `drop` (default scope), overflow is consistent with default DROP (no bypass). The backend never sets `NFQA_CFG_F_FAIL_OPEN` — overflow can never ACCEPT a packet.
 - The daemon samples the kernel's per-queue stats (`/proc/net/netfilter/nfnetlink_queue`; `queue_dropped` = queue-full drops, `queue_user_dropped` = unicast failures) once per second, records `goshisen_queue_overflow_total{cause="kernel_drop"|"user_drop"}`, and logs a rate-limited warning. Overflow is a signal to increase `queue_maxlen` or speed up verdicts, not a correctness issue.
 
 ### 6.5 Process crashes and fail-closed
 - If the daemon dies, the queue is unbound; the nftables rule makes the kernel drop the traffic (no verdict source). This is **fail-closed**: a crashed firewall stops traffic rather than passing it.
-- The daemon restarts under a supervisor (systemd unit — `deployments/systemd/goshisen.service` — or the lab's `scripts/supervisor.sh` restart loop). On restart it reinstalls the hook (atomic) and rebinds queue 0; policy is restored from the durable store / policy file. No userspace connection state survives a restart; the kernel's conntrack entries remain authoritative (they are NOT cleared by a daemon restart) and `NEW` connections are re-accepted by policy.
-- Readiness: `GET /readyz` returns 200 only after the hook is installed AND the queue is bound; it is 503 during startup, on any startup failure, and from the moment shutdown begins. The hook is in place before the queue binds, so the firewall is failing closed throughout startup.
+- The daemon restarts under a supervisor (systemd unit — `deployments/systemd/goshisen.service` — or the lab's `scripts/supervisor.sh` restart loop). On restart it reinstalls the hook (atomic) and rebinds its queues (`queue_num` and `queue_num+1`); policy is restored from the durable store (the active pointer) and, when that is unusable, from the configured policy file — a recovery that falls back logs a warning naming the unusable pointer/version and increments `goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}`, so a policy applied over the API is never dropped silently (`docs/design/policy-recovery.md` proposes a deny-first contract for the fallback itself). No userspace connection state survives a restart; the kernel's conntrack entries remain authoritative (they are NOT cleared by a daemon restart) and `NEW` connections are re-accepted by policy.
+- A backend socket that gives up (a family's netlink socket failing repeatedly) makes the backend return an error, which stops the daemon and lets the supervisor restart it — readiness stops claiming an intact enforcement path instead of leaving one family's queued packets unverdicted.
+- Readiness: `GET /readyz` returns 200 only after the hook is installed AND the queue is bound; it is 503 during startup, on any startup failure, and from the moment shutdown begins. It also stays 503 while a flow-offload enforcement gap is open under `offload_policy: readiness` or `enforce`, and — under `enforce` — while detection cannot run at all (`unknown`); `allow_bypass` restores warn semantics and leaves readiness untouched (see `docs/design/offload-disable.md`). Readiness is a report only: the queue keeps deciding packets. The hook is in place before the queue binds, so the firewall is failing closed throughout startup.
+- The management API and the metrics listener are best-effort: enforcement never depends on them. A listener that cannot bind is reported as such (never logged as listening) and the daemon continues enforcing.
 
 ### 6.6 Policy reloads
 - Reload trigger: `SIGHUP` (the daemon reloads the policy file) and the REST API's versioned apply/activate endpoints (atomic, CAS-guarded).
@@ -251,13 +266,13 @@ See §4.1. Policy load failures abort startup or keep the previous policy on rel
 - A publish follows a strict order, so a policy is never applied half-way:
   1. serialize with the process-wide policy-mutation lock (one `sync.Mutex` shared by the daemon's SIGHUP path and the REST API),
   2. compile/validate the new policy, then compute the next version from the durable store,
-  3. write the policy file and then the active pointer (both fsync'd; either both land or neither does),
+  3. write the policy file (immutable version file, fsync'd) and then the active pointer (fsync'd) — the pointer is only moved after the bytes it names are durable, so a crash can never leave a pointer to a missing or torn file (it can leave a written-but-never-activated version file, which `NextVersion` skips past),
   4. only after the store is durable, swap the in-memory snapshot (`King.Replace`) and record the success metric.
   Any failure before step 4 leaves both the durable store and the live ruleset on the previous policy. If the daemon dies mid-publish (after the write, before activation), restart recovery reads the *active* pointer, so the torn version never becomes active.
 - Switch is atomic: the engine swaps an immutable pointer to the compiled rule list. Packets in flight are evaluated against the snapshot they started with; new packets see the new list.
 - The `King` accepted-set is **not** cleared by reload (accepted connections survive policy swaps).
 - A reload that changes ports/addresses affects only new decisions; already-accepted connections continue under ESTABLISHED/RELATED rules until they expire (kernel timeouts/events).
-- Outcome observability: `goshisen_policy_updates_total{outcome="success"|"failure"|"conflict"}` records every publish attempt; `goshisen_active_policy_version` tracks the active version. SIGHUP reloads are logged with their source (`sighup`) and version.
+- Outcome observability: `goshisen_policy_updates_total{outcome="success"|"failure"|"conflict"}` records every publish attempt; `goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}` records startup recovery failures; `goshisen_active_policy_version` tracks the active version. SIGHUP reloads are logged with their source (`sighup`) and version.
 
 ---
 
@@ -290,7 +305,7 @@ flowchart LR
 ### 7.2 Reliable setup/cleanup
 
 - `scripts/lab.sh` (implemented) with `set -euo pipefail` and **unique resource prefixes** (`gsh_` namespaces, `gsh-fw*` veths): `up` creates, `down` tears down, `status` inspects. Runs only as root; refuses otherwise with a clear message.
-- Only the router namespace `gsh_fw` ever receives nftables rules (the hook's table `ip goshisen`); the host firewall is never listed, flushed, or modified.
+- Only the router namespace `gsh_fw` ever receives nftables rules (the hook's table `inet goshisen`); the host firewall is never listed, flushed, or modified.
 - The daemon is started inside `gsh_fw` (`ip netns exec gsh_fw goshisen --config …`), so the hook is created in that namespace at startup; namespace teardown removes all firewall state with it.
 - Verification aids: the integration suite uses `tests/integration/probe` (a small Go binary: TCP/UDP listeners and connect probes), so `nc`/`socat` are not required.
 
@@ -315,7 +330,7 @@ Kernel/Go floor: Linux ≥ 5.6 (nf_tables per-netns queue semantics), Go ≥ 1.2
 
 ### 8.2 NAT (implemented)
 
-NAT is implemented **entirely in the kernel** via nftables chains in the app-owned table `ip goshisen` — addresses/checksums are never rewritten in Go:
+NAT is implemented **entirely in the kernel** via nftables chains in the app-owned table `inet goshisen` — addresses/checksums are never rewritten in Go:
 
 | Chain | Hook | Purpose |
 | --- | --- | --- |
@@ -327,7 +342,7 @@ NAT is implemented **entirely in the kernel** via nftables chains in the app-own
 - **DNAT (prerouting) runs before FORWARD.** The engine sees the **post-DNAT destination** (internal `target_ip:target_port`). Policy must express `dst`/`dst_port` in internal terms; rules matching the public IP would never match. The integration test `TestNATWithFiltering` proves exactly this.
 - **MASQUERADE (postrouting) runs after FORWARD.** The engine sees the **pre-MASQUERADE source** (the client's real address), never the rewritten egress address. Integration test `TestNATMasquerade` proves the server sees the masqueraded source.
 - Return traffic: conntrack un-NATs replies; `ESTABLISHED`/`RELATED` policy handles them normally.
-- **Never flush outside the application scope:** the ruleset is one `nft -f` transaction over the app-owned table only (`add table` + `delete table` + full redefinition — atomic; a failed apply changes nothing). `hook.Cleanup` deletes only `table ip goshisen`; it is exposed to operators as `goshisen hook cleanup` (root required). The daemon itself never flushes any table.
+- **Never flush outside the application scope:** the ruleset is one `nft -f` transaction over the app-owned table only (`add table` + `delete table` + full redefinition — atomic; a failed apply changes nothing). `hook.Cleanup` deletes only `table inet goshisen`; it is exposed to operators as `goshisen hook cleanup` (root required). The daemon itself never flushes any table.
 
 ---
 

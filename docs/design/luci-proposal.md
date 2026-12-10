@@ -27,7 +27,7 @@ config (`/etc/config/goshisen`).
 | --- | --- | --- |
 | `luci.controller.goshisen` | controller | read `/etc/config/goshisen` via `uci`, write policy via file write |
 | `luci.model.cbi.goshisen` | CBI map | UCI `goshisen.main` (queue_num, hook_scope, log_level, interface, ports) |
-| `luci.view.goshisen/status.htm` | view | daemon status: process alive, queue bound (`/proc/net/netfilter/nfnetlink_queue`), hook installed (`nft list chain ip goshisen forward`), policy version, current verdict counters via `http://127.0.0.1:9090/metrics` |
+| `luci.view.goshisen/status.htm` | view | daemon status: process alive, queue bound (`/proc/net/netfilter/nfnetlink_queue`), hook installed (`nft list chain inet goshisen forward`), policy version, current verdict counters via `http://127.0.0.1:9090/metrics` |
 | `luci.view.goshisen/policy.htm` | view | YAML textarea backed by `/etc/goshisen/policy.yaml` + "Reload" button (`/etc/init.d/goshisen reload`) |
 
 ## Flow

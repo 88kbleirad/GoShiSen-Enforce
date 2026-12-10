@@ -3,7 +3,7 @@
 GoShiSen-Enforce là tường lửa fail-closed, có trạng thái dựa trên
 nftables/NFQUEUE. Hướng dẫn này bao gồm việc cài đặt từ nhị phân
 phát hành chính thức. Daemon chỉ quản lý bảng nftables của riêng
-nó (`ip goshisen`); nó không bao giờ động vào quy tắc tường lửa khác.
+nó (`inet goshisen`); nó không bao giờ động vào quy tắc tường lửa khác.
 
 ## Nền tảng được hỗ trợ
 
@@ -58,11 +58,11 @@ gói được bỏ qua kiểm tra. Các kiểm tra này không thay thế việc
 ## Cài đặt từ nhị phân phát hành
 
 1. Tải kho lưu trữ cho kiến trúc của bạn và tệp checksums. Đặt `TAG` là bản
-   phát hành bạn đang cài (`v0.2.10` là bản hiện tại):
+   phát hành bạn đang cài (`v0.3.1` là bản hiện tại):
 
    ```bash
    cd /tmp
-   TAG=v0.2.10
+   TAG=v0.3.1
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/goshisen-linux-amd64.tar.gz"
    curl -LO "https://github.com/88kbleirad/GoShiSen-Enforce/releases/download/$TAG/checksums.txt"
    ```
@@ -297,7 +297,7 @@ chính sách đang hoạt động được áp dụng lại khi khởi động l
   khi kernel DROP gói; xem `docs/user-guide.md` để biết cài đặt.
 - **Tường lửa có vẻ chặn mọi thứ** — xác minh daemon đang chạy
   (`systemctl status goshisen`), hook đã cài
-  (`nft list table ip goshisen`), và hành động mặc định của chính sách
+  (`nft list table inet goshisen`), và hành động mặc định của chính sách
   là ACCEPT nếu đó là ý định.
 
 ## Gỡ bỏ an toàn

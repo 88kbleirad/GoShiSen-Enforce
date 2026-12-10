@@ -36,8 +36,8 @@ Lệnh:
 | `policy validate --policy-file <path>` | biên dịch tệp chính sách, từ chối quy tắc không hợp lệ, in tóm tắt các quy tắc đã biên dịch. Không thay đổi hệ thống |
 | `policy simulate --policy-file <path> --src <ip> --dst <ip> [--protocol tcp\|udp\|any] [--state new\|established\|related\|invalid] [--source-port <n>] [--dest-port <n>]` | đánh giá một gói tin tổng hợp dựa trên chính sách và in verdict cùng ID quy tắc khớp (hoặc `(default)`). Quy tắc có trạng thái yêu cầu `--state`; ngược lại gói được xem là không trạng thái và quy tắc có trạng thái không khớp. Không thay đổi hệ thống |
 | `policy dry-run --policy-file <path> --policy-dir <dir>` | kiểm tra chính sách và xem trước chính xác việc công bố mà daemon sẽ thực hiện lên kho chính sách bền vững: phiên bản kế tiếp, delta quy tắc so với chính sách đang hoạt động, và thay đổi hành động mặc định. Đọc kho, không ghi gì; thiếu kho là lỗi (không bao giờ tạo ra) |
-| `hook status` | báo cáo liệu bảng nftables do ứng dụng sở hữu (`ip goshisen`) có được cài đặt không. Chỉ đọc; không thay đổi gì |
-| `hook cleanup` | xoá chỉ bảng nftables do ứng dụng sở hữu (`ip goshisen`). Cần root (CAP_NET_ADMIN); không bao giờ động vào trạng thái nftables khác |
+| `hook status` | báo cáo liệu bảng nftables do ứng dụng sở hữu (`inet goshisen`) có được cài đặt không. Chỉ đọc; không thay đổi gì |
+| `hook cleanup` | xoá chỉ bảng nftables do ứng dụng sở hữu (`inet goshisen`). Cần root (CAP_NET_ADMIN); không bao giờ động vào trạng thái nftables khác |
 | *(không)* | chạy daemon |
 
 Cờ phải đứng trước lệnh: `goshisen -c f.yaml config check`. Cờ thuộc lệnh con nằm **sau** lệnh con: `goshisen policy simulate --src 1.2.3.4 --dst 5.6.7.8`.
@@ -52,7 +52,7 @@ policy_file: policies/default/deny-all.yaml   # bắt buộc
 log_level: info          # debug | info | warn | error
 log_json: false          # true = log JSON, false = văn bản
 queue_maxlen: 1024       # độ dài hàng đợi NFQUEUE kernel (1..65535)
-offload_policy: warn     # warn | refuse | readiness (xem bên dưới)
+offload_policy: warn     # warn | refuse | readiness | enforce (xem bên dưới)
 ```
 
 Khóa không biết bị từ chối khi nạp. `~` trong `policy_file` được mở rộng tới thư mục nhà của người dùng.
@@ -91,13 +91,13 @@ sudo ip netns exec gsh_fw ./bin/goshisen \
 sudo scripts/lab.sh down
 ```
 
-- Thứ tự khởi động: giải quyết cấu hình → biên dịch chính sách (chính sách không hợp lệ làm hủy bỏ trước mọi thay đổi) → kiểm tra trước flow-offload (`offload_policy: refuse` hủy bỏ tại đây, hook không bao giờ được cài) → cài hook nftables (chỉ trong namespace router) → bind NFQUEUE → thực thi.
+- Thứ tự khởi động: giải quyết cấu hình → biên dịch chính sách (chính sách không hợp lệ làm hủy bỏ trước mọi thay đổi) → kiểm tra trước flow-offload (`offload_policy: refuse` hủy bỏ tại đây, hook không bao giờ được cài; `enforce` cũng hủy bỏ tại đây khi không xác minh được việc tắt offload hoặc trạng thái là `unknown`) → cài hook nftables (chỉ trong namespace router) → bind NFQUEUE → thực thi.
 - Mọi gói được xếp hàng đều nhận verdict. Lỗi parse, lỗi engine, và panic đều fail closed (DROP).
 - `SIGINT`/`SIGTERM` dừng hàng đợi và thoát sạch (mã thoát 0). Hook vẫn ở nguyên vị trí — không có listener, kernel sẽ DROP (fail-closed) cho đến khi daemon quay lại.
 - **Hành vi crash:** nếu daemon chết đột ngột (`SIGKILL`), hook vẫn nằm trong kernel và hàng đợi không có listener, nên lưu lượng bị DROP (fail-closed). Khởi động lại daemon cài lại hook và bind lại hàng đợi; chính sách được khôi phục từ kho bền vững / tệp chính sách.
 - **Giám sát:** hai lựa chọn được cung cấp. `deployments/systemd/goshisen.service` chạy daemon trong namespace lab router dưới systemd với `Restart=always` (tự phục hồi khi crash). `scripts/supervisor.sh` là vòng lặp khởi động lại không phụ thuộc cho lab: `sudo scripts/lab.sh up && sudo scripts/supervisor.sh`. Giữ `--stop-timeout`/`TimeoutStopSec` ở ≥ cửa sổ drain sạch (daemon drain hàng đợi khi TERM).
-- **Sẵn sàng:** `GET /readyz` chỉ trả 200 khi đường thực thi đã hoàn toàn up (hook nftables đã cài *và* NFQUEUE đã bind); nó trả 503 trong lúc khởi động, khi hook/queue lỗi, và từ lúc bắt đầu tắt máy. Với `offload_policy: readiness`, API giữ 503 khi flow offloading đang hoạt động (xem "Nhận thức flow-offload").
-- **Tường lửa máy chủ không bao giờ bị động đến.** Hook chỉ chạm vào `table ip goshisen` trong namespace hiện tại; teardown xoá các namespace và mọi thứ bên trong.
+- **Sẵn sàng:** `GET /readyz` chỉ trả 200 khi đường thực thi đã hoàn toàn up (hook nftables đã cài *và* NFQUEUE đã bind); nó trả 503 trong lúc khởi động, khi hook/queue lỗi, và từ lúc bắt đầu tắt máy. Với `offload_policy: readiness` hoặc `enforce`, API giữ 503 khi flow offloading đang hoạt động và chưa đóng được khoảng trống — với `enforce` cả khi không chạy được phép dò (`unknown`). Sẵn sàng chỉ là báo cáo: hàng đợi vẫn quyết định gói tin khi `/readyz` trả 503.
+- **Tường lửa máy chủ không bao giờ bị động đến.** Hook chỉ chạm vào `table inet goshisen` trong namespace hiện tại; teardown xoá các namespace và mọi thứ bên trong.
 
 Kiểm thử tích hợp dùng lưu lượng thật trên cùng đường; chúng yêu cầu root:
 
@@ -132,7 +132,7 @@ nat:
       target_port: 8080
 ```
 
-- Toàn bộ ruleset (filter + NAT) được áp dụng như một giao dịch; một lần áp dụng lỗi không thay đổi gì, và chỉ bảng `table ip goshisen` do ứng dụng sở hữu bị động đến.
+- Toàn bộ ruleset (filter + NAT) được áp dụng như một giao dịch; một lần áp dụng lỗi không thay đổi gì, và chỉ bảng `table inet goshisen` do ứng dụng sở hữu bị động đến.
 - **Đánh giá chính sách nhìn thấy đích sau-DNAT** (prerouting chạy trước hook filter) và **nguồn trước-MASQUERADE** (postrouting chạy sau). Quy tắc phải khớp địa chỉ đích nội bộ.
 - Lưu lượng trả về được conntrack bỏ NAT và xử lý bởi quy tắc ESTABLISHED/RELATED.
 
@@ -157,7 +157,7 @@ Daemon lộ API quản lý (mặc định `127.0.0.1:8080`). Xem `api/openapi.ya
 - **Bind ngoài loopback (`allow_non_loopback_api_host`):** khi bật opt-in, listener trả lời trên interface đó và daemon ghi **một cảnh báo lúc khởi động** nêu rõ mức độ phơi lộ. Các endpoint GET ở trên vẫn không cần xác thực trừ khi bật các opt-in D1, và các lần thử bearer token sai hiện **không bị giới hạn tốc độ** — hãy dùng `api_token` dài và ngẫu nhiên, và chỉ bật opt-in khi đường mạng đáng tin cậy và được tường lửa.
 - **Đồng thời:** áp dụng chính sách yêu cầu `base_version` bằng phiên bản đang hoạt động; ngược lại `409 version_conflict`. Do đó các writer đồng thời không thể âm thầm ghi đè lẫn nhau.
 - **Chính sách không hợp lệ:** bị từ chối với `422 invalid_policy` trước mọi thay đổi trạng thái; chính sách đang hoạt động được giữ nguyên.
-- **Bền vững:** chính sách được lưu thành các tệp phiên bản bất biến với con trỏ active cập nhật nguyên tử; phục hồi khi khởi động lại lại nạp phiên bản đang hoạt động. `policy_dir` cấu hình kho. `SIGHUP` nạp lại tệp chính sách đã cấu hình qua cùng pipeline bền vững như API (mỗi lần nạp lại thành một phiên bản kho mới), nên chính sách của daemon và phiên bản active của kho không bao giờ lệch nhau.
+- **Bền vững:** chính sách được lưu thành các tệp phiên bản bất biến với con trỏ active cập nhật nguyên tử; phục hồi khi khởi động lại lại nạp phiên bản đang hoạt động. Nếu phục hồi thất bại (con trỏ hoặc tệp phiên bản không dùng được), daemon ghi cảnh báo và thực thi tệp `policy_file` đã cấu hình thay thế, đếm vào `goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}` — hãy đặt cảnh báo: chính sách đang được thực thi khi đó là của tệp, không phải bản đã công bố sau cùng. `policy_dir` cấu hình kho. `SIGHUP` nạp lại tệp chính sách đã cấu hình qua cùng pipeline bền vững như API (mỗi lần nạp lại thành một phiên bản kho mới), nên chính sách của daemon và phiên bản active của kho không bao giờ lệch nhau. Xem `docs/design/policy-recovery.md` cho hợp đồng deny-first đề xuất.
 - **Công bố nguyên tử:** chính sách chỉ được chuyển sau khi được xác thực đầy đủ và kho đã bền vững; khi có lỗi (YAML không hợp lệ, biên dịch lỗi, ghi kho lỗi), chính sách trước vẫn hoạt động trong cả kho lẫn ruleset sống. `goshisen_policy_updates_total{outcome="success"|"failure"|"conflict"}` ghi nhận từng lần thử.
 - **Kiểm toán:** mọi hành động quản trị được ghi log (hành động, kết quả, phiên bản); token không bao giờ được ghi log.
 
@@ -193,7 +193,7 @@ uci set goshisen.main.metrics_port='9090'   # OpenWrt
 
 ## Nhận thức flow-offload
 
-Flow offloading nftables (phần mềm hoặc phần cứng) khiến luồng established bỏ qua toàn bộ ruleset nftables, nên NFQUEUE không bao giờ thấy chúng — thực thi không áp dụng cho các luồng đó. Daemon phát hiện điều này chỉ-đọc (flowtables + câu lệnh `flow add @ft` / `flow offload`) mỗi 10 s, ghi log `WARN` mức nghiêm trọng cao, và lộ gauge `goshisen_flow_offload_active`. Nó không bao giờ sửa tường lửa của người dùng.
+Flow offloading nftables (phần mềm hoặc phần cứng) khiến luồng established bỏ qua toàn bộ ruleset nftables, nên NFQUEUE không bao giờ thấy chúng — thực thi không áp dụng cho các luồng đó. Daemon phát hiện điều này chỉ-đọc (flowtables + câu lệnh `flow add @ft` / `flow offload`) mỗi 10 s, ghi log `WARN` mức nghiêm trọng cao, và lộ gauge `goshisen_flow_offload_active`. Với mặc định `offload_policy: warn` nó không bao giờ sửa tường lửa của người dùng; chế độ `enforce` (tuỳ chọn bật) xoá các đối tượng flow-offload phát hiện được và không gì khác.
 
 `offload_policy` (file hoặc `GOSHISEN_OFFLOAD_POLICY`; mặc định `warn`) chọn cách daemon phản hồi:
 
@@ -202,6 +202,7 @@ Flow offloading nftables (phần mềm hoặc phần cứng) khiến luồng est
 | `warn` (mặc định) | ghi WARN và lộ gauge; sẵn sàng không đổi |
 | `refuse` | lỗi khởi động **trước** khi cài hook khi phát hiện offloading (fail-closed bằng vắng mặt: hệ thống không bị động đến). Thoát 1 với lỗi có thể hành động |
 | `readiness` | tiếp tục thực thi, nhưng không bao giờ sẵn sàng trong khi offloading hoạt động (`GET /readyz` trả 503); watcher 10 s hạ sẵn sàng nếu offloading xuất hiện sau đó và khôi phục khi ruleset sạch trở lại |
+| `enforce` | chủ động xoá trạng thái flow-offload phát hiện được (`delete flowtable`, `delete rule … handle …`; không đụng bảng/chain/quy tắc khác). Xoá được xác minh → chạy + ready; xoá không hiệu lực, hoặc trạng thái không chứng minh được an toàn (`unknown`) → **lỗi khởi động** (fail-closed). Nếu khoảng trống xuất hiện sau khởi động, watcher 10 s thử lại và trong khi nó còn mở — hoặc khi không chạy được phép dò (`unknown`) — `/readyz` trả 503 trong khi hàng đợi vẫn thực thi. `allow_bypass: true` hạ nó về ngữ nghĩa `warn` để chẩn đoán, nên không động đến sẵn sàng |
 
 ## Giám sát tràn hàng đợi
 

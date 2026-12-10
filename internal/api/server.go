@@ -66,7 +66,10 @@ type Server struct {
 	log                  Logger
 	ready                func() bool
 	srv                  *http.Server
-	actualAddr           atomic.Value // string
+	// ln is the bound listener: set by Listen, used by Serve. A
+	// successful Listen is what makes actualAddr mean "bound".
+	ln         net.Listener
+	actualAddr atomic.Value // string
 	// loopbackBound is set once in Serve. The Host guard applies only to a
 	// loopback listener, which is the DNS-rebinding surface.
 	loopbackBound atomic.Bool
@@ -157,15 +160,32 @@ func New(o Options) (*Server, error) {
 	return s, nil
 }
 
-// Serve listens and serves until ctx is cancelled.
-func (s *Server) Serve(ctx context.Context) error {
+// Listen binds the API listener without serving. Serve calls it when the
+// caller has not bound yet; the daemon calls it first so a bind failure is
+// reported as a startup fact (Address in use) instead of being discovered
+// asynchronously after it already logged the listener as up. It is
+// idempotent.
+func (s *Server) Listen() error {
+	if s.ln != nil {
+		return nil
+	}
 	ln, err := net.Listen("tcp", s.srv.Addr)
 	if err != nil {
 		return fmt.Errorf("api: listen: %w", err)
 	}
+	s.ln = ln
 	s.actualAddr.Store(ln.Addr().String())
 	s.loopbackBound.Store(config.IsLoopbackAPIHost(hostOf(s.srv.Addr)))
 	s.warnIfExposed()
+	return nil
+}
+
+// Serve binds (when Listen has not run) and serves until ctx is cancelled.
+func (s *Server) Serve(ctx context.Context) error {
+	if err := s.Listen(); err != nil {
+		return err
+	}
+	ln := s.ln
 	errCh := make(chan error, 1)
 	go func() {
 		err := s.srv.Serve(ln)

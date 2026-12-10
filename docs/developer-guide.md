@@ -54,8 +54,8 @@ NAT lives in `internal/hook` (kernel-side nftables chains in the app-owned table
 ## Conventions
 
 - **No fake progress.** A package exists only when it has real code and tests. The daemon never claims features it does not implement.
-- **No system modifications outside the owning phase.** The hook package only ever modifies `table ip goshisen` in the current namespace (`nft`); the host firewall is never listed, flushed, or edited. The labs' nftables state lives inside `gsh_fw` and disappears with its namespace.
-- **Every packet gets a verdict.** The NFQUEUE backend always sends ACCEPT or DROP; anomalies (parse failure, panic, missing decider) are DROP.
+- **No system modifications outside the owning phase.** The hook package only ever modifies `table inet goshisen` in the current namespace (`nft`); the host firewall is never listed, flushed, or edited. The labs' nftables state lives inside `gsh_fw` and disappears with its namespace.
+- **Every packet gets one verdict attempt.** The NFQUEUE backend always tries to send ACCEPT or DROP; anomalies (parse failure, panic, missing decider) are DROP. A send the kernel rejects is counted (`VerdictsSent` counts delivered verdicts, `SendErrors` the failures) and reported to the error observer as `kind="send"` — it is not retried, so the packet stays queued until the kernel drops it (fail-closed).
 - **stdlib-first.** External dependencies are deliberate; currently `gopkg.in/yaml.v3` and `github.com/mdlayher/netlink` (pinned) only.
 - **Precedence is explicit.** Config layers: defaults < file < environment < flags. Every field records its source.
 - **Strict parsing.** YAML decoding uses `KnownFields(true)`; typos are load errors.

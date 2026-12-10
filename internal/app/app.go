@@ -110,8 +110,15 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 //
 // Under offload_policy=enforce, an offload that appears after startup
 // is re-attempted; if the disable fails the daemon logs an error and
-// (without allow_bypass) records the state as failed — it does not
-// silently stop enforcing.
+// (without allow_bypass) records the state as failed. That is a gap it
+// refuses to start with, so readiness is dropped for as long as the gap
+// stays open (and restored once it is closed). A detection that cannot
+// run (`unknown`) counts as unverified under enforce too: the daemon
+// cannot prove the enforcement path is intact. `allow_bypass` restores
+// warn semantics, so it never changes readiness.
+//
+// Readiness is only a report: the queue keeps deciding packets while
+// /readyz answers 503.
 func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -122,8 +129,9 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 		}
 		rep := d.detectFlowOffload()
-		d.metrics.SetFlowOffloadState(int(rep.State))
-		d.metrics.SetFlowTableHits(rep.HitsAvailable, rep.HitsPackets)
+		// Hit counters come from the pre-disable detection (a successful
+		// disable leaves no flowtable to read).
+		hitsAvailable, hitsPackets := rep.HitsAvailable, rep.HitsPackets
 		if rep.State == hook.FlowOffloadEnabled && d.opts.OffloadPolicy == config.OffloadPolicyEnforce {
 			dis := d.disableFlowOffload()
 			d.metrics.RecordFlowOffloadDisable(dis.State == hook.FlowOffloadDisabled)
@@ -140,14 +148,39 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 				rep = dis
 			}
 		}
-		if rep.Active {
+		// The gauges describe the state after any enforce-mode disable, so
+		// they never keep reporting an already-closed gap for a tick.
+		d.metrics.SetFlowOffloadState(int(rep.State))
+		d.metrics.SetFlowOffloadActive(rep.Active)
+		d.metrics.SetFlowTableHits(hitsAvailable, hitsPackets)
+
+		// Readiness degradation is a report, never a packet-path action:
+		// the queue keeps deciding packets while /readyz answers 503. Only
+		// the two policies that promise to act on a gap track it here —
+		// `readiness` and `enforce` — and allow_bypass downgrades enforce
+		// to warn semantics (documented diagnostic hatch), so it never
+		// touches readiness. `warn` only reports.
+		enforceActive := d.opts.OffloadPolicy == config.OffloadPolicyEnforce && !d.opts.AllowBypass
+		gapPolicy := d.opts.OffloadPolicy == config.OffloadPolicyReadiness || enforceActive
+		// A gap that cannot be proven closed: an offload that is present
+		// or was not disabled, or — under enforce, which refuses to start
+		// when it cannot prove safety — a detection that could not run at
+		// all (`unknown`).
+		unverified := rep.Active || (enforceActive && rep.State == hook.FlowOffloadUnknown)
+		switch {
+		case rep.Active:
 			d.log.Warn("flow offloading detected: established flows bypass goshisen queue (enforcement gap)",
 				"state", rep.State.String(), "detail", rep.Detail)
-			if d.opts.OffloadPolicy == config.OffloadPolicyReadiness {
+		case rep.State == hook.FlowOffloadUnknown:
+			d.log.Warn("flow-offload state could not be determined: cannot prove established flows reach the queue",
+				"detail", rep.Detail)
+		}
+		if gapPolicy {
+			if unverified {
 				d.ready.Store(false)
+			} else if ctx.Err() == nil {
+				d.ready.Store(true)
 			}
-		} else if d.opts.OffloadPolicy == config.OffloadPolicyReadiness && ctx.Err() == nil {
-			d.ready.Store(true)
 		}
 	}
 }
@@ -293,20 +326,36 @@ func (d *Daemon) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	if active, aerr := d.store.Active(); aerr == nil && active != "" {
-		if data, rerr := d.store.ReadPolicy(active); rerr == nil {
-			if snap2, cerr := policy.Compile(data); cerr == nil {
-				snap = snap2
-				d.log.Info("recovered active policy from store", "version", active)
-				if v, perr := strconv.ParseInt(active, 10, 64); perr == nil {
-					d.metrics.SetActivePolicyVersion(v)
-				}
+	// Recovery failures are logged, never silent: the daemon keeps
+	// running on the configured policy file (fail-closed — an unusable
+	// durable policy must not stop enforcement), but an operator has to
+	// be able to see that the policy applied over the API was not
+	// restored.
+	active, aerr := d.store.Active()
+	switch {
+	case aerr != nil:
+		d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryPointer)
+		d.log.Warn("durable active policy pointer unusable; using the configured policy file", "error", aerr)
+	case active != "":
+		if data, rerr := d.store.ReadPolicy(active); rerr != nil {
+			d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryRead)
+			d.log.Warn("durable active policy unreadable; using the configured policy file",
+				"version", active, "error", rerr)
+		} else if snap2, cerr := policy.Compile(data); cerr != nil {
+			d.metrics.ObservePolicyRecoveryFailure(metrics.PolicyRecoveryInvalid)
+			d.log.Warn("durable active policy invalid; using the configured policy file",
+				"version", active, "error", cerr)
+		} else {
+			snap = snap2
+			d.log.Info("recovered active policy from store", "version", active)
+			if v, perr := strconv.ParseInt(active, 10, 64); perr == nil {
+				d.metrics.SetActivePolicyVersion(v)
 			}
 		}
 	}
 	d.king.Replace(snap)
 	d.log.Info("policy loaded", "rules", snap.Len(), "default_action", snap.DefaultAction())
-	if active, aerr := d.store.Active(); aerr != nil || active == "" {
+	if active == "" {
 		if v, perr := strconv.ParseInt(strings.TrimSuffix(filepath.Base(d.opts.PolicyFile), ".yaml"), 10, 64); perr == nil {
 			d.metrics.SetActivePolicyVersion(v)
 		}
@@ -316,6 +365,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// privileged hook work: they do not require CAP_NET_ADMIN and their
 	// readiness reflects enforcement state. If the hook fails, the API
 	// still reports not-ready and the daemon exits.
+	//
+	// The API listener is bound synchronously (Listen) so the log line
+	// below only ever names an address that really accepts connections:
+	// enforcement never depends on the API, but a management listener the
+	// operator configured and does not get must be reported as such, not
+	// advertised as listening.
 	apiCtx, apiCancel := context.WithCancel(ctx)
 	defer apiCancel()
 	if d.opts.APIPort != 0 {
@@ -323,12 +378,17 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("api: %w", err)
 		}
-		go func() {
-			if err := srv.Serve(apiCtx); err != nil {
-				d.log.Warn("api server stopped", "error", err)
-			}
-		}()
-		d.log.Info("REST API listening", "addr", srv.Addr())
+		if err := srv.Listen(); err != nil {
+			d.log.Error("REST API listener not available; the management API and /readyz are disabled for this process (enforcement continues)",
+				"addr", srv.Addr(), "error", err)
+		} else {
+			go func() {
+				if err := srv.Serve(apiCtx); err != nil {
+					d.log.Warn("api server stopped", "error", err)
+				}
+			}()
+			d.log.Info("REST API listening", "addr", srv.Addr())
+		}
 	}
 	if d.opts.MetricsPort != 0 && d.opts.MetricsPort != d.opts.APIPort {
 		go d.serveMetrics(apiCtx, d.opts.MetricsPort)
@@ -399,6 +459,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// user explicitly opted in); we flag it loudly and expose a health
 	// metric.
 	d.metrics.SetFlowOffloadState(int(offload.State))
+	d.metrics.SetFlowOffloadActive(offload.Active)
 	d.metrics.SetFlowTableHits(offload.HitsAvailable, offload.HitsPackets)
 	if offload.Active {
 		d.log.Warn("flow offloading detected: established flows bypass goshisen queue (enforcement gap)",
@@ -555,7 +616,8 @@ func (d *Daemon) serveMetrics(ctx context.Context, port int) {
 	}
 	ln, err := net.Listen("tcp", srv.Addr)
 	if err != nil {
-		d.log.Warn("metrics server listen failed", "error", err)
+		d.log.Error("metrics listener not available; /metrics is not exposed for this process (enforcement continues)",
+			"addr", srv.Addr, "error", err)
 		return
 	}
 	d.metricsAddr.Store(ln.Addr().String())

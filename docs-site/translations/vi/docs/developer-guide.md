@@ -54,8 +54,8 @@ NAT nằm trong `internal/hook` (chain nftables phía kernel trong bảng do ứ
 ## Quy ước
 
 - **Không tiến bộ giả.** Một package chỉ tồn tại khi nó có mã và test thật. Daemon không bao giờ tuyên bố tính năng nó không triển khai.
-- **Không sửa đổi hệ thống ngoài phase sở hữu.** Package hook chỉ sửa đổi `table ip goshisen` trong namespace hiện tại (`nft`); tường lửa máy chủ không bao giờ được liệt kê, flush, hoặc sửa. Trạng thái nftables của các lab nằm trong `gsh_fw` và biến mất cùng namespace của nó.
-- **Mọi gói đều nhận verdict.** Backend NFQUEUE luôn gửi ACCEPT hoặc DROP; bất thường (lỗi parse, panic, thiếu decider) đều là DROP.
+- **Không sửa đổi hệ thống ngoài phase sở hữu.** Package hook chỉ sửa đổi `table inet goshisen` trong namespace hiện tại (`nft`); tường lửa máy chủ không bao giờ được liệt kê, flush, hoặc sửa. Trạng thái nftables của các lab nằm trong `gsh_fw` và biến mất cùng namespace của nó.
+- **Mọi gói nhận đúng một lần thử verdict.** Backend NFQUEUE luôn thử gửi ACCEPT hoặc DROP; bất thường (lỗi parse, panic, thiếu decider) đều là DROP. Lần gửi bị kernel từ chối được đếm riêng (`VerdictsSent` là verdict đã gửi thành công, `SendErrors` là số thất bại) và báo cho error observer với `kind="send"`; không thử lại, nên gói nằm trong hàng đợi tới khi kernel DROP (fail-closed).
 - **stdlib-first.** Phụ thuộc ngoài có chủ đích; hiện chỉ `gopkg.in/yaml.v3` và `github.com/mdlayher/netlink` (đã ghim).
 - **Ưu tiên tường minh.** Lớp cấu hình: defaults < file < environment < flags. Mỗi trường ghi nguồn của nó.
 - **Parse nghiêm ngặt.** Giải mã YAML dùng `KnownFields(true)`; lỗi đánh máy là lỗi nạp.

@@ -36,8 +36,8 @@ Commands:
 | `policy validate --policy-file <path>` | compiles the policy file, rejects invalid rules, prints a summary of the compiled rules. Makes no system changes |
 | `policy simulate --policy-file <path> --src <ip> --dst <ip> [--protocol tcp\|udp\|any] [--state new\|established\|related\|invalid] [--source-port <n>] [--dest-port <n>]` | evaluates a synthetic packet against the policy and prints the verdict and matching rule ID (or `(default)`). Stateful rules require `--state`; otherwise the packet is stateless and stateful rules do not match. Makes no system changes |
 | `policy dry-run --policy-file <path> --policy-dir <dir>` | validates the policy and previews the exact publish the daemon would perform against the durable policy store: the next version, the rules delta vs the active policy, and the default-action change. Reads the store, writes nothing; a missing store is an error (never created) |
-| `hook status` | reports whether the application-owned nftables table (`ip goshisen`) is installed. Read-only; makes no changes |
-| `hook cleanup` | deletes only the application-owned nftables table (`ip goshisen`). Requires root (CAP_NET_ADMIN); never touches any other nftables state |
+| `hook status` | reports whether the application-owned nftables table (`inet goshisen`) is installed. Read-only; makes no changes |
+| `hook cleanup` | deletes only the application-owned nftables table (`inet goshisen`). Requires root (CAP_NET_ADMIN); never touches any other nftables state |
 | *(none)* | run the daemon |
 
 Flags must precede the command: `goshisen -c f.yaml config check`. Flags that belong to a subcommand go **after** the subcommand: `goshisen policy simulate --src 1.2.3.4 --dst 5.6.7.8`.
@@ -52,7 +52,7 @@ policy_file: policies/default/deny-all.yaml   # required
 log_level: info          # debug | info | warn | error
 log_json: false          # true = JSON logs, false = text
 queue_maxlen: 1024       # kernel NFQUEUE queue length (1..65535)
-offload_policy: warn     # warn | refuse | readiness (see below)
+offload_policy: warn     # warn | refuse | readiness | enforce (see below)
 ```
 
 Unknown keys are rejected at load time, at every level including nested sections, so a typo
@@ -93,13 +93,13 @@ sudo ip netns exec gsh_fw ./bin/goshisen \
 sudo scripts/lab.sh down
 ```
 
-- Startup order: resolve config → compile policy (invalid policy aborts before any change) → flow-offload pre-check (`offload_policy: refuse` aborts here, hook never installed) → install the nftables hook (router namespace only) → bind NFQUEUE → enforce.
+- Startup order: resolve config → compile policy (invalid policy aborts before any change) → flow-offload pre-check (`offload_policy: refuse` aborts here, hook never installed; `enforce` aborts here when the disable cannot be verified or the state is unknown, likewise before the hook) → install the nftables hook (router namespace only) → bind NFQUEUE → enforce.
 - Every queued packet receives a verdict. Parse failures, engine errors, and panics fail closed (DROP).
 - `SIGINT`/`SIGTERM` stop the queue and exit gracefully (exit code 0). The hook stays in place — with no listener, the kernel drops (fail-closed) until the daemon returns.
 - **Crash behavior:** if the daemon dies abruptly (`SIGKILL`), the hook remains in the kernel and the queue has no listener, so traffic is dropped (fail-closed). Restarting the daemon reinstalls the hook and re-binds the queue; policy is restored from the durable store / policy file.
 - **Supervisor:** two options are provided. `deployments/systemd/goshisen.service` runs the daemon in the lab router namespace under systemd with `Restart=always` (auto-recovery on crash). `scripts/supervisor.sh` is a dependency-free restart loop for the lab: `sudo scripts/lab.sh up && sudo scripts/supervisor.sh`. Keep `--stop-timeout`/`TimeoutStopSec` at ≥ the graceful drain window (the daemon drains the queue on TERM).
-- **Readiness:** `GET /readyz` returns 200 only when the enforcement path is fully up (nftables hook installed *and* NFQUEUE bound); it returns 503 during startup, on hook/queue failure, and from the moment shutdown begins. With `offload_policy: readiness`, the API stays 503 while flow offloading is active (see "Flow-offload awareness").
-- **The host firewall is never touched.** The hook touches only `table ip goshisen` in the current namespace; teardown deletes the namespaces and everything inside them.
+- **Readiness:** `GET /readyz` returns 200 only when the enforcement path is fully up (nftables hook installed *and* NFQUEUE bound); it returns 503 during startup, on hook/queue failure, and from the moment shutdown begins. With `offload_policy: readiness` or `enforce`, the API stays 503 while flow offloading is active and a gap is not closed (see "Flow-offload awareness").
+- **The host firewall is never touched.** The hook touches only `table inet goshisen` in the current namespace; teardown deletes the namespaces and everything inside them.
 
 Integration tests exercise the same path with real traffic; they require root:
 
@@ -134,7 +134,7 @@ nat:
       target_port: 8080
 ```
 
-- The whole ruleset (filter + NAT) is applied as one transaction; a failed apply changes nothing, and only the app-owned `table ip goshisen` is touched.
+- The whole ruleset (filter + NAT) is applied as one transaction; a failed apply changes nothing, and only the app-owned `table inet goshisen` is touched.
 - **Policy evaluation sees post-DNAT destination** (prerouting runs before the filter hook) and **pre-MASQUERADE source** (postrouting runs after). Rules must match the internal target addresses.
 - Return traffic is un-NATed by conntrack and handled by ESTABLISHED/RELATED rules.
 
@@ -160,7 +160,7 @@ The daemon exposes a management API (default `127.0.0.1:8080`). See `api/openapi
 - **Non-loopback bind (`allow_non_loopback_api_host`):** with the opt-in the listener answers on that interface, and the daemon logs **one warning at startup** naming the exposure. The GET endpoints above stay unauthenticated unless the D1 opt-ins are set. Failed bearer-token attempts are rate limited per source (see Auth), but use a long, random `api_token`, and keep the opt-in off unless the network path is trusted and firewalled.
 - **Concurrency:** applying a policy requires `base_version` equal to the current active version; otherwise `409 version_conflict`. Concurrent writers therefore cannot silently overwrite each other.
 - **Invalid policies:** rejected with `422 invalid_policy` before any state change; the active policy is preserved.
-- **Durability:** policies are stored as immutable versioned files with an atomically-updated active pointer; restart recovery reloads the active version. `policy_dir` configures the store. `SIGHUP` reloads the configured policy file through the same durable pipeline as the API (every reload becomes a new store version), so the daemon's policy and the store's active version never diverge.
+- **Durability:** policies are stored as immutable versioned files with an atomically-updated active pointer; restart recovery reloads the active version. If that recovery fails (pointer or version unusable), the daemon logs a warning and enforces the configured `policy_file` instead, counted as `goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}` — alert on it: the enforced policy is then the file's, not the one last published. `policy_dir` configures the store. See `docs/design/policy-recovery.md` for the proposed deny-first contract. `SIGHUP` reloads the configured policy file through the same durable pipeline as the API (every reload becomes a new store version), so the daemon's policy and the store's active version never diverge.
 - **Atomic publish:** a policy is only switched after it is fully validated and the store is durable; on any error (invalid YAML, compile failure, store write failure) the previous policy stays active in both the store and the live ruleset. `goshisen_policy_updates_total{outcome="success"|"failure"|"conflict"}` records each attempt.
 - **Audit:** every admin action is logged (action, outcome, version); a lockout is logged once as `throttled`, and tokens are never logged.
 
@@ -182,7 +182,7 @@ curl -s -X POST -H "Authorization: Bearer $GOSHISEN_API_TOKEN" \
 
 ## Metrics
 
-Prometheus text metrics at `GET /metrics` (API) and on `metrics_port` (default 9090): packet verdicts by action/protocol/state, backend errors, verdict-latency histogram, active policy version. Labels are bounded enums — no IPs, ports, or flow IDs.
+Prometheus text metrics at `GET /metrics` (API) and on `metrics_port` (default 9090): packet verdicts by action/protocol/state, backend errors, verdict-latency histogram, active policy version, policy publish outcomes and durable-recovery failures. A listener that cannot bind is logged as unavailable and never stops packet enforcement (the API and metrics ports are best-effort). Labels are bounded enums — no IPs, ports, or flow IDs.
 
 **Upgrade note (v0.2.7):** on releases ≤ v0.2.6 an explicit `metrics_port` value of `0` was ignored (the listener ran on 9090 loopback whenever the daemon ran). Starting with v0.2.7 a `metrics_port: 0` (the packaged OpenWrt default) **disables** the metrics listener, so a Prometheus scrape target on `127.0.0.1:9090/metrics` (and any Grafana dashboard fed by it — `goshisen_packets_total`, `goshisen_queue_overflow_total`, `goshisen_flow_offload_state`, …) stops receiving data after upgrading until the port is set explicitly:
 
@@ -196,7 +196,7 @@ Set it **before** upgrading to keep the scrape target alive. The API listener ha
 
 ## Flow-offload awareness
 
-nftables flow offloading (software or hardware) makes established flows skip the nftables ruleset entirely, so NFQUEUE never sees them — enforcement does not apply to those flows. The daemon detects this read-only (flowtables + `flow add @ft` / `flow offload` statements) every 10 s, logs a high-severity `WARN`, and exposes the `goshisen_flow_offload_active` gauge. It never modifies the user's firewall.
+nftables flow offloading (software or hardware) makes established flows skip the nftables ruleset entirely, so NFQUEUE never sees them — enforcement does not apply to those flows. The daemon detects this read-only (flowtables + `flow add @ft` / `flow offload` statements) every 10 s, logs a high-severity `WARN`, and exposes the `goshisen_flow_offload_active` gauge. Under the default `offload_policy: warn` it never modifies the user's firewall; the opt-in `enforce` mode deletes the detected flow-offload objects and nothing else.
 
 `offload_policy` (file or `GOSHISEN_OFFLOAD_POLICY`; default `warn`) chooses how the daemon responds:
 
@@ -205,6 +205,7 @@ nftables flow offloading (software or hardware) makes established flows skip the
 | `warn` (default) | log the WARN and expose the gauge; readiness unaffected |
 | `refuse` | fail startup **before** installing the hook when offloading is detected (fail-closed by absence: the system is left untouched). Exit 1 with an actionable error |
 | `readiness` | keep enforcing, but never become ready while offloading is active (`GET /readyz` returns 503); the 10 s watcher drops readiness if offloading appears later and restores it once the ruleset is clean again |
+| `enforce` | actively delete the detected flow-offload state (`delete flowtable`, `delete rule … handle …`; no table, chain, or unrelated rule is touched). A verified delete → run + ready; a delete that does not take effect, or an offload state that cannot be proven safe (`unknown`), → **startup fails** (fail-closed). If a gap appears after startup the 10 s watcher re-attempts the delete and, while it stays open — or while detection cannot run at all (`unknown`) — `/readyz` returns 503 while the queue keeps enforcing. `allow_bypass: true` downgrades this to `warn` for diagnosis only, so it leaves readiness untouched |
 
 ## Queue overflow monitoring
 

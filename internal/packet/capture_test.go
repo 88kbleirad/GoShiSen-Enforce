@@ -519,8 +519,13 @@ func TestSendVerdictsQueuedPacketsDuringConfigAck(t *testing.T) {
 	if got := b.Stats.PacketsSeen.Load(); got != 1 {
 		t.Errorf("PacketsSeen = %d, want 1: the packet read while waiting for the config ACK was discarded", got)
 	}
-	if got := b.Stats.VerdictsSent.Load(); got != 1 {
-		t.Errorf("VerdictsSent = %d, want 1 (every packet gets a verdict)", got)
+	if got := b.Stats.VerdictsAttempted.Load(); got != 1 {
+		t.Errorf("VerdictsAttempted = %d, want 1 (every packet gets a verdict attempt)", got)
+	}
+	// Attempted = delivered + failed, whatever the kernel did with the
+	// verdict for an unbound queue (this socket is not bound).
+	if a, s, e := b.Stats.VerdictsAttempted.Load(), b.Stats.VerdictsSent.Load(), b.Stats.SendErrors.Load(); a != s+e {
+		t.Errorf("VerdictsAttempted (%d) != VerdictsSent (%d) + SendErrors (%d)", a, s, e)
 	}
 }
 

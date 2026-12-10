@@ -8,7 +8,7 @@
 
 - **Fail-closed theo thiết kế**: backend NFQUEUE không bao giờ đặt `NFQA_CFG_F_FAIL_OPEN`, nên tràn hàng đợi hoặc thiếu listener không bao giờ vô hiệu hoá tường lửa.
 - **Engine chính sách + lọc có trạng thái** trên NFQUEUE và conntrack hạt nhân. Công bố chính sách nguyên tử, bền vững (SIGHUP và REST API) cùng các bản xem trước `policy dry-run` / `policy simulate`.
-- **NAT** qua nftables (DNAT và MASQUERADE dưới `nat:` trong cấu hình), áp dụng như một giao dịch `nft -f` duy nhất chỉ chạm vào `table ip goshisen`. Engine chính sách nhìn thấy đích sau-DNAT và nguồn trước-MASQUERADE (`docs/design/architecture.md` §8.2).
+- **NAT** qua nftables (DNAT và MASQUERADE dưới `nat:` trong cấu hình), áp dụng như một giao dịch `nft -f` duy nhất chỉ chạm vào `table inet goshisen`. Engine chính sách nhìn thấy đích sau-DNAT và nguồn trước-MASQUERADE (`docs/design/architecture.md` §8.2).
 - **Giám sát tràn hàng đợi**: metric `goshisen_queue_overflow_total{cause}` cùng cảnh báo giới hạn tần suất. Chỉnh độ sâu bằng `queue_maxlen` (mặc định 1024).
 - **Đường nóng không cấp phát** (0 allocs/gói). Benchmark: `docs/design/performance.md`.
 - **Đóng gói tái lập được**: các kho lưu trữ tĩnh `linux/amd64` và `linux/arm64` kèm `checksums.txt` và SBOM SPDX (`make package`). Workflow phát hành chỉ tạo bản phát hành dạng draft. Xem `docs/installation.md`.
