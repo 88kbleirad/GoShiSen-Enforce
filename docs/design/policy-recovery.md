@@ -1,15 +1,15 @@
-# Durable-policy recovery contract (proposal)
+# Durable-policy recovery contract
 
-Status: **implemented (Phase 2), awaiting review/merge.** The maintainer
+Status: **implemented (Phase 2, PR #261), awaiting merge.** The maintainer
 approved Strategy B with the decisions listed in §5; the code, tests and the
-operator procedure below are on the implementation branch.
+operator procedure below are on the implementation branch. This document began
+as the proposal in PR #260 and §5–§9 now describe what the daemon does.
 Baseline: `main` `6c15399` (proposal PR #260), release v0.3.1.
 
-This document is the *verified* statement of what the daemon does today (with
-file:line evidence and reproduction), the safety analysis, and the proposed
-contract. No production behavior changes until the maintainer approves
-§5; the earlier version of this document proposed the same deny-first
-direction on narrower evidence.
+This document is the *verified* statement of what the daemon did before the
+change (§1–§3, with file:line evidence and reproduction), the safety analysis,
+and the approved contract (§5) as implemented (§6). The earlier version of this
+document proposed the same deny-first direction on narrower evidence.
 
 ---
 
@@ -235,8 +235,9 @@ curl -sX POST localhost:8080/v1/policy/validate -H "Authorization: Bearer $T" -d
 curl -sX POST localhost:8080/v1/policy -H "Authorization: Bearer $T" \
      -d '{"policy":"…","base_version":""}'
 #    or: write the policy file and `kill -HUP $(pidof goshisen)`
-# 4. Do NOT delete active.json to "reset" unless you intend first-boot
-#    semantics (that re-enables the configured file policy).
+# 4. Do NOT delete active.json to "reset": with version files present that is
+#    corruption like any other (deny-first, unchanged), not first boot — only
+#    an empty store makes the configured file policy decide.
 ```
 
 ## 6. Implementation (as landed)
@@ -271,11 +272,25 @@ Deterministic (unit/`-race`):
   recovery mode; `active.json` is preserved.
 
 Privileged packet-level (CI `integration (real netns lab, privileged)`; NOT RUN
-locally — no NFQUEUE on this host):
-- corrupt the store, start the daemon in the lab netns, send a forwarded
-  HTTP flow, assert the packet is dropped by the recovery policy
-  (`nft` counter + no ACCEPT verdict) while `/readyz` reports 200;
-- with a valid store, the same flow is ACCEPTed (control).
+locally — no NFQUEUE on this host), `tests/integration/recovery_test.go`:
+- each phase starts its own listener on its own port (the probe serves exactly
+  one connection) and the configured file allows that port, so a completed
+  connection can only mean the enforced policy widened;
+- with a valid store the flow is forwarded (control); with a store that denies
+  while the file allows, and with a corrupted store, the flow is **drop**ped —
+  and the failure is attributed to the daemon by its
+  `goshisen_packets_total{action="drop"}` verdict counter, not by the dial
+  timeout alone;
+- after the corrupted-store phase, an explicit publish (SIGHUP) ends recovery,
+  the same waiting listener then completes, and the unusable pointer is found
+  archived byte-for-byte as `active.json.corrupt-*`;
+- IPv6 repeats the corrupted-store case; its policy is stateless because a
+  kernel whose `nfnetlink_queue` delivers no IPv6 conntrack attributes can only
+  match rules without a state matcher (`SECURITY.md`), and the test first
+  proves the lab carries v6 with no firewall installed.
+
+`/readyz` during deny-first recovery is 503 (§5, decision 5); the packet path is
+what continues enforcing.
 
 ## 8. Compatibility impact (of the proposal)
 
@@ -289,22 +304,33 @@ locally — no NFQUEUE on this host):
 
 ## 9. Remaining risks (after implementation)
 
-- **S9 divergence:** if `SetActive`'s rename lands but its directory fsync fails,
-  the durable pointer may name the new version while the live policy stays old;
-  the next restart applies the (operator-published) new version. Logged as an
-  error; not auto-repaired.
+- **Post-rename fsync window (S9):** `rename(2)` is the commit point. A
+  directory fsync failure *after* it returns a warning with the pointer already
+  updated, and the caller applies the policy, so the live policy and the
+  durable pointer cannot diverge — there is no state where the daemon enforces
+  one policy while the store names another. The limitation is crash durability
+  only: power loss before the next sync can bring back either the previous or
+  the new pointer, and both are policies an operator published; whichever
+  returns is classified by `store.Status` before use. Logged as a warning,
+  never auto-repaired.
 - **Deny-all blackout** on the OpenWrt target after a bad flash (forwarded
   TCP/UDP drop until an operator acts) — the reason the original document
   considered a per-scope default; still an open question, see below.
-- An operator who deletes `active.json` re-enters first-boot semantics and the
-  configured file policy (documented warning in the procedure).
+- An operator who deletes `active.json` **and** every version file returns to
+  first-boot semantics (the configured file decides); deleting only the pointer
+  is corruption like any other (§5.2) and stays deny-first, which the procedure
+  warns about.
 - Recovery safety is about the *policy*; it does not change the packet path,
   the hook/queue lifecycle, readiness semantics, or offload handling.
 
 ## 10. Open questions
 
 - Deny-first default on OpenWrt (`policy_recovery_fallback: deny | file`,
-  per-scope default like `hook_scope`) — needs a separate decision.
-- Should the recovery mode also hold `/readyz` at 503 (decision 5 above)?
-- Should the first post-recovery publish archive the unusable pointer (as
-  proposed) or leave it in place?
+  per-scope default like `hook_scope`): deny-first is implemented and is the
+  only behavior today, so a store damaged on a flash-only device means
+  forwarding stays blocked until an operator publishes (see §9). Whether
+  OpenWrt should instead fall back to the configured file is a separate
+  decision with a security cost.
+- Whether recovery state should also be visible as a readiness-style API field
+  on `/v1/policy/versions` (today: the `recovery` block on `GET /v1/policy`
+  plus the counter and one log line).
