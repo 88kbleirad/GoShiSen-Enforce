@@ -1,0 +1,5 @@
+phase	qlen	listener	kernel_dropped_delta	user_dropped_delta	occupancy	positive	negative_refused	detail
+userspace-saturation	1024	running	0	1341211	0	1	1	kernel_delta=0 user_delta=1341211 flood_sent=n/a
+kernel-queue-exhaustion	4	stopped	3996	0	4	0	1	kernel_delta=3996 user_delta=0 flood_sent=4000
+netlink-delivery-failure	1024	killed	n/a	0	0	0	1	kernel_delta=n/a user_delta=0 flood_sent=4000
+recovery	1024	running	0	0	0	1	1	after-pressure

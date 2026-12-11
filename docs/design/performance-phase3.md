@@ -528,9 +528,16 @@ Each names the measurement that would confirm it, on the same harness.
 
 ## 11. Remaining limitations
 
-- **Layer D not run** (§6) — no pps, RTT, queue occupancy/overflow, saturation,
-  recovery-after-overload, or memory-growth-under-load numbers. No negative
-  control for "failed connection = enforcement" either.
+- **Layer D only on a shared runner** (§6, design §7.1–7.2): that execution gives
+  relative pps, queue occupancy and both overflow counters, the four overload
+  causes — including the kernel-queue-exhaustion case (`queue_dropped > 0`) — and
+  the positive/negative controls
+  (`docs/design/performance-phase3-layer-d-results.md` §2, §8). It is
+  runner-grade: per design §6 none of it may be presented as production
+  throughput or latency. RTT exists only as the daemon's verdict-latency bucket
+  bounds (no `--trip-times`), RSS was flat at ≈15.5 MiB across the matrix rather
+  than a dedicated memory-growth test, and the dedicated-host sweep is still
+  open.
 - **Single-socket, single-CPU model** for the layer A–C tables: `GOMAXPROCS=1`
   by pinning. Contention between the two per-family socket goroutines is
   therefore **not** in those numbers; the audit gate was measured separately

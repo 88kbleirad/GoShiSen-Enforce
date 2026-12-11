@@ -1,0 +1,8 @@
+table inet goshisen {
+	chain forward {
+		type filter hook forward priority filter; policy drop;
+		ct state { invalid, established, related, new, untracked } counter packets 2084082 bytes 191736252
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 2084082 bytes 191736252 queue to 0
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 1
+	}
+}
