@@ -321,16 +321,16 @@ func TestWatchQueueOverflow(t *testing.T) {
 	var logBuf bytes.Buffer
 	d.log = newLoggerTo(&logBuf, opts)
 
-	stats := []packet.QueueStats{
-		{QueueNum: 0, Total: 5, Dropped: 0, UserDropped: 0, Sequence: 100},
-		{QueueNum: 0, Total: 5, Dropped: 10, UserDropped: 0, Sequence: 100},
-		{QueueNum: 0, Total: 5, Dropped: 10, UserDropped: 3, Sequence: 100},
-		{QueueNum: 0, Total: 5, Dropped: 12, UserDropped: 3, Sequence: 100},
+	stats := []map[int]packet.QueueStats{
+		{0: {QueueNum: 0, Total: 5, Dropped: 0, UserDropped: 0, Sequence: 100}},
+		{0: {QueueNum: 0, Total: 5, Dropped: 10, UserDropped: 0, Sequence: 100}},
+		{0: {QueueNum: 0, Total: 5, Dropped: 10, UserDropped: 3, Sequence: 100}},
+		{0: {QueueNum: 0, Total: 5, Dropped: 12, UserDropped: 3, Sequence: 100}},
 	}
 	idx := 0
-	read := func() (packet.QueueStats, error) {
+	read := func() (map[int]packet.QueueStats, error) {
 		if idx >= len(stats) {
-			return packet.QueueStats{}, nil
+			return map[int]packet.QueueStats{}, nil
 		}
 		s := stats[idx]
 		idx++
@@ -387,8 +387,8 @@ func TestWatchQueueOverflowUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func() (packet.QueueStats, error) {
-		return packet.QueueStats{}, errors.New("no such file")
+	read := func() (map[int]packet.QueueStats, error) {
+		return nil, errors.New("no such file")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

@@ -44,26 +44,54 @@ type Queue interface {
 	Counters() packet.Counters
 }
 
-// queueStatsReader reads kernel NFQUEUE stats for queue 0. It returns an
-// error when the kernel does not expose queue stats (no procfs entry).
-type queueStatsReader func() (packet.QueueStats, error)
+// queueStatsReader reads kernel NFQUEUE stats for every bound queue of the
+// namespace the daemon runs in. It returns an error when the kernel does not
+// expose queue stats (no procfs entry).
+type queueStatsReader func() (map[int]packet.QueueStats, error)
 
 // queueStatsPath is the kernel per-queue stats file. It is namespace-
 // scoped: when the daemon runs inside the lab router namespace, it
 // reports that namespace's queue stats.
 const queueStatsPath = "/proc/net/netfilter/nfnetlink_queue"
 
+// newQueueStatsReader returns the reader the overflow watcher polls. Every
+// bound queue is returned; the watcher accounts only the queues this daemon
+// owns (queueNum and queueNum+1, see internal/hook). It is a named seam so the
+// wiring (which queues are accounted) is testable without a kernel that exposes
+// /proc/net/netfilter/nfnetlink_queue.
+func newQueueStatsReader(path string) queueStatsReader {
+	return func() (map[int]packet.QueueStats, error) {
+		return packet.ReadAllQueueStats(path)
+	}
+}
+
 // watchQueueOverflow polls the kernel queue stats and records overflow
 // (packets the kernel dropped before they reached the daemon) as
 // bounded metrics and rate-limited warning logs. It stops when ctx is
 // cancelled. It is best-effort: if the kernel does not support the
 // proc file, it logs once at debug level and stops.
+//
+// Both NFQUEUE instances the daemon binds are accounted: queue N (IPv4) and
+// queue N+1 (IPv6). Counters are tracked per queue so that an independent
+// reset (the queue was re-bound) is treated as a new baseline instead of a
+// fabricated delta (`delta32`), a queue that disappears from the proc file is
+// simply dropped from the accounting, and each queue contributes to the
+// aggregate exactly once.
 func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) {
-	prev, err := read()
+	owned := []int{d.opts.QueueNum, d.opts.QueueNum + 1}
+	prev := map[int]packet.QueueStats{}
+
+	cur, err := read()
 	if err != nil {
 		d.log.Debug("queue stats unavailable; overflow monitoring disabled", "error", err)
 		return
 	}
+	for _, q := range owned {
+		if st, ok := cur[q]; ok {
+			prev[q] = st
+		}
+	}
+
 	var lastLog time.Time
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -73,14 +101,36 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 			return
 		case <-ticker.C:
 		}
+
 		cur, err := read()
 		if err != nil {
 			d.log.Debug("queue stats read failed; overflow monitoring suspended", "error", err)
 			return
 		}
-		kernelDrop := delta32(cur.Dropped, prev.Dropped)
-		userDrop := delta32(cur.UserDropped, prev.UserDropped)
-		prev = cur
+
+		var kernelDrop, userDrop uint32
+		seen := 0
+		for _, q := range owned {
+			st, ok := cur[q]
+			if !ok {
+				// The queue is not bound (or vanished): forget its baseline so a
+				// later reappearance starts from scratch instead of producing a
+				// bogus delta against a stale snapshot.
+				delete(prev, q)
+				continue
+			}
+			seen++
+			last, had := prev[q]
+			prev[q] = st
+			if !had {
+				continue // first observation of this queue is the baseline
+			}
+			kernelDrop += delta32(st.Dropped, last.Dropped)
+			userDrop += delta32(st.UserDropped, last.UserDropped)
+		}
+		if seen == 0 {
+			continue // neither configured queue is bound in this namespace
+		}
 		if kernelDrop > 0 {
 			d.metrics.ObserveQueueOverflow(metrics.OverflowKernelDrop, uint64(kernelDrop))
 		}
@@ -92,7 +142,7 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 			d.log.Warn("kernel queue dropped packets before userspace (fail-closed)",
 				"kernel_dropped", kernelDrop,
 				"user_dropped", userDrop,
-				"queue_total", cur.Total,
+				"queues", owned,
 				"queue_maxlen", d.opts.QueueMaxlen,
 			)
 		}
@@ -685,9 +735,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	qCtx, qCancel := context.WithCancel(ctx)
 	defer qCancel()
-	go d.watchQueueOverflow(qCtx, func() (packet.QueueStats, error) {
-		return packet.ReadQueueStats(queueStatsPath, queueNum)
-	})
+	go d.watchQueueOverflow(qCtx, newQueueStatsReader(queueStatsPath))
 	go d.watchFlowOffload(qCtx, d.offloadInterval)
 
 	// Surface backend errors (parse/panic/send) as metrics.
