@@ -1,0 +1,23 @@
+### golang:1.27.5 image — digest, base OS and GLIBC, verified 2026-12-11
+Name:      docker.io/library/golang:1.27.5
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd
+
+Resolved RepoDigest of the pulled image:
+golang@sha256:136941523eae697a27517a6ecc060bdb3638096779dc6159a0760eb4f784a0cd
+
+PRETTY_NAME="Debian GNU/Linux 13 (trixie)"
+NAME="Debian GNU/Linux"
+VERSION_ID="13"
+VERSION="13 (trixie)"
+
+ldd (Debian GLIBC 2.41-12+deb13u6) 2.41
+go version go1.27.5 linux/amd64
+
+previous pin (1.27.4) still resolves:
+Name:      docker.io/library/golang@sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
+MediaType: application/vnd.oci.image.index.v1+json
+Digest:    sha256:205c7636d74e0ffbe3d007162df7d74f859f5a8c8322dfb9f907977686c126cf
+
+the mutable 1.27.4 tag now points at:
+Digest:    sha256:6c84d962396dfb090cedb41e7ec9e9f979888641bb159a317a2bcb11c4f99bd5

@@ -110,7 +110,7 @@ jobs:
       # S-005: the release build must use the pinned toolchain and never
       # silently switch versions via the go.mod `toolchain` line
       # (GOTOOLCHAIN=auto would download/use whatever the line demands).
-      # setup-go installs exactly go-version 1.27.4; GOTOOLCHAIN=local
+      # setup-go installs exactly go-version 1.27.5; GOTOOLCHAIN=local
       # makes `go` refuse any other version with a hard error.
       GOTOOLCHAIN: local
     timeout-minutes: 45
@@ -124,7 +124,7 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ !inputs.dry_run }}
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
       - name: Install packaging tools
         if: ${{ !inputs.dry_run }}
@@ -204,7 +204,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: false   # used only to stamp the toolchain version in provenance
       - name: Verify production trust anchor fingerprint (fail-closed)
         run: |

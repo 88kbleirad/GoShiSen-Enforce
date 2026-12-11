@@ -1,0 +1,4 @@
+### source mode, fixed tree: branch security/s005-govuln-remediation (go1.27.5, x/net v0.64.0)
+### command: govulncheck ./...
+No vulnerabilities found.
+### exit=0

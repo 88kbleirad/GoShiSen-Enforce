@@ -1,0 +1,5 @@
+### CI run 48712824794, job 'apk-payload-govuln-gate (S-005)' (PR #262, commit c632ee2)
+### the same job passed on main @ aa392e3 at 2026-12-10T19:11Z
+2026-12-11T04:23:33.2043566Z GOVULN-VERDICT-TEST-PASS
+2026-12-11T04:23:44.4361463Z FAIL: current-toolchain payload was REJECTED
+2026-12-11T04:23:44.4395015Z ##[error]Process completed with exit code 1.

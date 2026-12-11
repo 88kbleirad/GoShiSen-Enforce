@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go ≥ 1.26 (matches `go.mod`; CI and Docker install the pinned toolchain go1.27.4)
+- Go ≥ 1.26 (matches `go.mod`; CI and Docker install the pinned toolchain go1.27.5)
 - Linux (for the eventual lab namespace work, root)
 - `make` for the standard targets
 

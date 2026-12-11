@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache: true
 
       - name: Install scanners (pinned, reviewed)
@@ -41,7 +41,8 @@ jobs:
           #   internal error: package "fmt" without types was imported from "command-line-arguments"
           # Same message class as https://github.com/securego/gosec/issues/797; the
           # Go 1.27 export-data break is https://github.com/securego/gosec/issues/1774.
-          # v2.30.0 (x/tools v0.52.0) loads Go 1.27.4: verified 2026-11-29, exits 1 on
+          # v2.30.0 (x/tools v0.52.0) loads Go 1.27.4 (verified 2026-11-29) and
+          # Go 1.27.5 (verified 2026-12-11), exits 1 on
           # 33 real findings. Still fail-closed - no -no-fail, no continue-on-error.
           go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"

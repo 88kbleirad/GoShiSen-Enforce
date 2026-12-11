@@ -1,0 +1,28 @@
+### source mode, pre-fix tree: main @ aa392e3 (go1.27.4, x/net v0.62.0)
+### command: (cd /tmp/before && govulncheck ./...)
+    Example traces found:
+      #1: tests/integration/probe/main.go:263:25: probe.httpGet calls http.Client.Get
+
+Vulnerability #4: GO-2026-7038
+    Excessive memory consumption from unused JSON errors in decoding in
+    encoding/json
+  More info: https://pkg.go.dev/vuln/GO-2026-7038
+  Standard library
+    Found in: encoding/json@go1.27.4
+    Fixed in: encoding/json@go1.27.5
+    Example traces found:
+      #1: internal/store/store.go:157:33: store.Store.SetActive calls json.MarshalIndent, which eventually calls json.Marshal
+      #2: internal/store/store.go:157:33: store.Store.SetActive calls json.MarshalIndent, which eventually calls json.Marshal
+      #3: internal/api/server.go:335:31: api.writeError calls json.Encoder.Encode, which calls json.MarshalEncode
+      #4: internal/api/server.go:335:31: api.writeError calls json.Encoder.Encode, which calls json.MarshalEncode
+      #5: internal/store/status.go:97:26: store.Store.Status calls json.Unmarshal, which calls json.Unmarshal
+      #6: internal/store/status.go:97:26: store.Store.Status calls json.Unmarshal
+      #7: internal/store/status.go:97:26: store.Store.Status calls json.Unmarshal, which calls json.Unmarshal
+      #8: internal/store/status.go:97:26: store.Store.Status calls json.Unmarshal
+
+Your code is affected by 4 vulnerabilities from the Go standard library.
+This scan also found 2 vulnerabilities in packages you import and 0
+vulnerabilities in modules you require, but your code doesn't appear to call
+these vulnerabilities.
+Use '-show verbose' for more details.
+### exit=0

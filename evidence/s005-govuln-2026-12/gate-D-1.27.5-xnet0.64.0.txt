@@ -1,0 +1,8 @@
+### D: go1.27.5 + x/net v0.64.0 (the fix)
+### tree: /data/home/GoShiSen-Enforce @ aa392e3
+/tmp/mx/out/root/usr/sbin/goshisen: go1.27.5
+	dep	golang.org/x/net	v0.64.0	h1:53ifrhEzp+ONK30skBCpjs0ucZyn/eIpWUhqQQjrFNM=
+### gate: scripts/check-apk-payload-govuln.sh (allowlist: packaging/govulncheck-allowlist.txt)
+OK: govulncheck binary-mode found no reachable vulnerabilities in payload.apk
+S-005-APK-PAYLOAD-GOVULN-GATE-PASS
+### exit=0

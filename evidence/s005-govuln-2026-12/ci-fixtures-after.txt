@@ -1,0 +1,23 @@
+### S-005 CI gate fixtures on the fixed tree, 2026-12-11T04:56:32+00:00
+--- tests/ci/govuln-verdict-test.sh
+GOVULN-VERDICT-TEST-PASS
+    exit=0
+--- tests/ci/check-apk-payload-govuln-test.sh
+  ok: unreadable payload -> FAIL
+  ok: non-Go payload -> FAIL
+  ok: real govulncheck on the current payload -> PASS
+S-005-APK-PAYLOAD-GOVULN-GATE-GUARD-PASS
+    exit=0
+--- tests/ci/check-cli-archive-govuln-test.sh
+  clean-scan stream (current-toolchain CLI archive): osv=239 findings=0
+S-005-CLI-ARCHIVE-GOVULN-GATE-GUARD-PASS
+    exit=0
+--- tests/ci/check-apk-payload-go-test.sh
+S-005-APK-PAYLOAD-GO-GATE-GUARD-PASS
+    exit=0
+--- tests/ci/apk-build-manifest-test.sh
+  ok: post-tag Makefile edit outside the pin fails closed
+== step 9 is opt-in ==
+  ok: gate passes without a manifest but says so
+APK-BUILD-MANIFEST-GATE-GUARD-PASS
+    exit=0

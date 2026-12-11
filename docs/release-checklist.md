@@ -48,7 +48,7 @@ host limit here instead of leaving the item UNVERIFIED (#243).
 ## 4. Docs consistency
 
 - [ ] README status, user guide, developer guide, architecture, mvp-scope, SECURITY.md, OpenAPI agree with the implementation.
-- [ ] Go version consistent: go.mod `go 1.26.0` + `toolchain go1.27.4`, CI/release `go-version: 1.27.4` (with `GOTOOLCHAIN=local`), Docker image floor, docs `≥ 1.26`.
+- [ ] Go version consistent: go.mod `go 1.26.0` + `toolchain go1.27.5`, CI/release `go-version: 1.27.5` (with `GOTOOLCHAIN=local`), Docker image floor, docs `≥ 1.26`.
 - [ ] Every documented command is executable from the repo root.
 
 ## 5. Release mechanics
@@ -60,7 +60,7 @@ host limit here instead of leaving the item UNVERIFIED (#243).
 - [ ] Packaging: `make package VERSION=$TAG` builds `goshisen-linux-amd64.tar.gz` + `goshisen-linux-arm64.tar.gz` + `checksums.txt` + `sbom.spdx.json`; `make verify-package VERSION=$TAG` validates arch, static linkage, version stamp, checksums, SBOM; archives byte-reproducible. Guarded by the CI `package` job and `tests/package`.
 - [ ] Release workflow (`.github/workflows/release.yml`) runs on `v*` tags, builds + verifies, and attaches artifacts to the tag's release as a **draft** (never auto-publishes). Since F-02 (issue #100) the workflow is split:
   - `validate` — S-003 tag guard (pre-checkout) + F-01 pre-tag gate; `contents: read`, no secrets.
-  - `build` — checkout, pinned Go 1.27.4 (`GOTOOLCHAIN=local`), tools, `make package`, `make verify-package`, S-005 CLI-archive govulncheck gate; uploads archives/checksums/SBOM as a workflow artifact; `contents: read`, no secrets, no environment.
+  - `build` — checkout, pinned Go 1.27.5 (`GOTOOLCHAIN=local`), tools, `make package`, `make verify-package`, S-005 CLI-archive govulncheck gate; uploads archives/checksums/SBOM as a workflow artifact; `contents: read`, no secrets, no environment.
   - `sign` — `environment: signing` (required reviewer `88kbleirad`; deploy policy: `main` branch + `v*` tag), so the run pauses for approval before the key is resolved; downloads the artifact, verifies every asset against the build's `checksums.txt` (fail-closed), verifies the trust anchor fingerprint `e9b4bf11...`, runs `scripts/release-sign.sh` with `GH_RELEASE_SIGNING_KEY` from the environment, then `gh release create --draft --verify-tag`; `contents: write` only here.
   - A `workflow_dispatch` **dry-run** path (`dry_run: true`, releases only) signs a fixed dummy file with the real key under the environment, prints only the verification result + public-key fingerprint, and creates no release/tag/artifact.
   - The F-02 guard (`tests/ci/release-workflow-guard-test.sh`, wired into ci.yml as `release-workflow-guard`) fails if the signing key escapes the `sign` job, the `sign` job loses `environment: signing` (rule `environment-scoped`), `build` gains write access or an environment, or any `run:` interpolates `${{ github.* }}` (S-003 class).
@@ -192,7 +192,7 @@ host limit here instead of leaving the item UNVERIFIED (#243).
 - [ ] **apk build from the committed recipe (v0.2.9+):** build the
   unsigned package with
   `scripts/build-apk-release.sh --commit <pin-commit> --go-root <verified
-  go1.27.4> --label A --out <dir> --work <scratch> --canonical-name`, then
+  go1.27.5> --label A --out <dir> --work <scratch> --canonical-name`, then
   repeat with `--label B` and require identical apk + payload hashes.
   The script `git archive`s the commit, applies the committed overlay
   `packaging/apk-build/no-golang-host.patch` to a scratch copy (never the

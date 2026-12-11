@@ -77,7 +77,7 @@ usage: scripts/release-run.sh --tag vX.Y.Z --dry-run [options]
   --from-step N         start at step N (default 1); use it to resume after a
                         gated step
   --repo DIR            tree the run is performed in (default: this checkout)
-  --go-root DIR         verified go1.27.4 tree for the apk build (step 5)
+  --go-root DIR         verified go1.27.5 tree for the apk build (step 5)
   --out DIR             build output dir (steps 5-6: manifests, apk, payload)
   --apk-tool PATH       executable apk-tools v3 binary for step 6's payload,
                         pin and S-005 gates and step 12's full-release
@@ -356,7 +356,7 @@ OWNER[5]=agent; MUTATES[5]=yes
 GATE[5]="pin commit from step 4 is on main; BUILD_COMMIT is that pin commit, and scripts/check-apk-build-pin.sh refuses the tag commit before any build; ~10-30 min per build; measured 2026-11-30 on /data with go1.27.4 (one build of d8c629d, --pkg-release 99, mirror hash derived): peak growth ~896 MiB, work scratch 822 MB (dl 585 + tmp 193 + bin 44), 758 s; A/B ~1.7 GB — the second build's scratch is inferred from the first, shared --out/clone counted once; the 12 GB free-space figure is separate policy, not this measurement"
 cmds_5() {
   cat <<EOF
-$(prologue GO_ROOT "set GO_ROOT to the verified go1.27.4 tree first")
+$(prologue GO_ROOT "set GO_ROOT to the verified go1.27.5 tree first")
 $(prologue OUT "set OUT to the build output dir first")
 $(prologue BUILD_COMMIT "set BUILD_COMMIT to the post-tag pin commit from step 4 (the openwrt/Makefile-only commit that pins PKG_SOURCE_VERSION to $TAG), NOT the $TAG tag commit")
 bash scripts/check-apk-build-pin.sh --tag $TAG --commit "\$BUILD_COMMIT" && \\

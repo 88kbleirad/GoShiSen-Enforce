@@ -367,7 +367,7 @@ func buildPayloadApk(t *testing.T, toolchain, outApk string) {
 			}
 		}()
 	} else {
-		// "" → GOTOOLCHAIN=auto: the repo go.mod's `toolchain go1.27.4`
+		// "" → GOTOOLCHAIN=auto: the repo go.mod's `toolchain go1.27.5`
 		// line selects the fixed toolchain (same as CI).
 		if err := os.Unsetenv("GOTOOLCHAIN"); err != nil {
 			t.Fatal(err)
@@ -444,7 +444,7 @@ func TestGateS005ChecksFailWithOldToolchain(t *testing.T) {
 		t.Skip("govulncheck required")
 	}
 	apk := filepath.Join(t.TempDir(), "goshisen-0.2.4-r1.apk")
-	// An older toolchain than the go.mod `toolchain go1.27.4` line:
+	// An older toolchain than the go.mod `toolchain go1.27.5` line:
 	// go1.27.1 carries the 11 reachable stdlib vulns of S-005.
 	buildPayloadApk(t, "go1.27.1", apk)
 	dir, _, _ := newGateRepo(t, "0.2.4", "1", pinTip, false, false)
@@ -461,7 +461,7 @@ func TestGateS005ChecksFailWithOldToolchain(t *testing.T) {
 	if err == nil {
 		t.Fatalf("expected S-005 gates to FAIL on go1.27.1 payload, got success:\n%s", out)
 	}
-	if !strings.Contains(string(out), "requires Go >= 1.27.4") {
+	if !strings.Contains(string(out), "requires Go >= 1.27.5") {
 		t.Fatalf("expected Go-version failure message, got:\n%s", out)
 	}
 }

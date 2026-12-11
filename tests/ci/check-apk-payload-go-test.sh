@@ -2,7 +2,7 @@
 # check-apk-payload-go-test.sh — S-005 regression test for the payload
 # Go-version gate (scripts/check-apk-payload-go.sh).
 #
-# Fixtures are built with the host Go toolchain (1.27.4 in CI). The
+# Fixtures are built with the host Go toolchain (1.27.5 in CI). The
 # positive case must pass; the negative cases (older toolchain version,
 # Go buildinfo, missing payload) must each exit non-zero fail-closed.
 set -euo pipefail
@@ -23,7 +23,7 @@ go build -trimpath -buildvcs=false \
 mkdir -p "$TMP/usr/sbin"
 cp "$TMP/payload" "$TMP/usr/sbin/goshisen"
 
-# --- positive: current toolchain (1.27.4 in CI) must pass ---
+# --- positive: current toolchain (1.27.5 in CI) must pass ---
 (cd "$TMP" && tar -czf good.apk usr/sbin/goshisen)
 if ! bash "$GATE" "$TMP/good.apk" >/dev/null 2>&1; then
   fail "current-toolchain payload was REJECTED"

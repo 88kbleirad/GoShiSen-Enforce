@@ -1,0 +1,32 @@
+### make check on the fixed tree, 2026-12-11T04:59:09+00:00
+        add table ip goshisen
+        delete table ip goshisen
+        table inet goshisen {
+            chain forward {
+                type filter hook forward priority filter; policy drop;
+                ct state { new, established, related, invalid, untracked } counter
+                meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0
+                meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1
+            }
+        }
+        
+        nft: exit status 1: /dev/stdin:7:61-70: Error: Could not process rule: No such file or directory
+                meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0
+                                                                    ^^^^^^^^^^
+        /dev/stdin:8:61-70: Error: Could not process rule: No such file or directory
+                meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1
+                                                                    ^^^^^^^^^^
+FAIL
+FAIL	github.com/88kbleirad/GoShiSen-Enforce/internal/hook	0.988s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/metrics	0.004s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	0.896s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	0.085s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/safefile	0.095s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/store	0.102s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/integration	0.003s
+?   	github.com/88kbleirad/GoShiSen-Enforce/tests/integration/probe	[no test files]
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/openwrt_integration	0.069s
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/package	11.133s
+FAIL
+make: *** [Makefile:64: test] Error 1
+exit=2
