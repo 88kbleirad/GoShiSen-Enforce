@@ -79,9 +79,11 @@ def parse_metrics(path):
 
 
 def counter_delta(before, after, key):
-    if key not in after:
+    """Delta of one labelled counter between two /metrics snapshots."""
+    a, b = after.get("counters", {}), before.get("counters", {})
+    if key not in a:
         return None
-    return after[key] - before.get(key, 0.0)
+    return a[key] - b.get(key, 0.0)
 
 
 def hist_quantiles(before, after):
@@ -100,10 +102,14 @@ def hist_quantiles(before, after):
         return out
 
     b, a = bounds_of(before), bounds_of(after)
+    # Bucket counts are cumulative: subtract the cumulative series of each
+    # snapshot first, then difference the two series. Differencing the
+    # cumulative values directly would report the whole histogram in every
+    # bucket (the counts are saturated in the first one).
     delta, prev_b, prev_a = [], 0.0, 0.0
     for bound in sorted(set(b) | set(a)):
         cum_b, cum_a = b.get(bound, prev_b), a.get(bound, prev_a)
-        delta.append((bound, max(0.0, cum_a - cum_b)))
+        delta.append((bound, max(0.0, (cum_a - prev_a) - (cum_b - prev_b))))
         prev_b, prev_a = cum_b, cum_a
     total = sum(c for _, c in delta)
     if total <= 0:
@@ -230,8 +236,11 @@ def read_rep(point_dir, point, rep):
     ma = parse_metrics(os.path.join(d, "metrics.after"))
     row["verdicts_accept"] = counter_delta(mb, ma, 'goshisen_packets_total{action="accept",protocol="%s"}' % proto)
     row["verdicts_drop"] = counter_delta(mb, ma, 'goshisen_packets_total{action="drop",protocol="%s"}' % proto)
-    row["overflow_before_userspace"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="kernel_queue_drop"}')
-    row["overflow_user_dropped"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="queue_user_dropped"}')
+    # These two counters are only printed once the daemon has observed the
+    # cause, so an absent series means "never happened in this window" (0), not
+    # "unknown".
+    row["overflow_kernel_drops"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="kernel_drop"}') or 0.0
+    row["overflow_user_drops"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="user_drop"}') or 0.0
     row["flow_offload_state"] = ma["gauges"].get("goshisen_flow_offload_state")
     row.update(hist_quantiles(mb, ma))
     rec = kv_read(os.path.join(d, "recovery.kv"))
@@ -293,7 +302,9 @@ def bootstrap_ci_delta(base, new, iters=2000, seed=7):
 
 
 def key_of(row):
-    return (row["family"], row["proto"], row["payload_bytes"], row["qlen"], row["offered_mbit"])
+    # kind is part of the identity: a qlen point and a sat point at the same
+    # (family, payload, qlen, rate) are different points.
+    return (row["kind"], row["family"], row["proto"], row["payload_bytes"], row["qlen"], row["offered_mbit"])
 
 
 def group(rows):
@@ -347,7 +358,7 @@ def write_summary(dirpath, rows):
             return "—" if v is None else "≤" + f"{v:,.1f}"
 
         lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} |".format(
-            name, key[0], key[1], key[2], key[3], key[4], fmt(median(ach)), fmt(pstdev(ach)),
+            name, key[1], key[2], key[3], key[4], key[5], fmt(median(ach)), fmt(pstdev(ach)),
             fmt(median(loss)), fmt(median(pps), 0), fmt(median(cpu)), fmt(median(rss), 0),
             fmt(median(occ), 0), fmt(median(kd), 0), fmt(median(ud), 0),
             bound(median(p50)), bound(median(p95)), bound(median(p99))))
@@ -363,16 +374,16 @@ def write_summary(dirpath, rows):
     lines.append("|---|---:|---:|---:|---:|---:|")
     knees = {}
     for key, grows in sorted(group(rows).items()):
-        fam, proto, payload, qlen, _ = key
-        if proto != "udp" or grows[0]["kind"] != "core":
+        kind, fam, proto, payload, qlen, _ = key
+        if proto != "udp" or kind != "core":
             continue
         loss = median(metrics_of(grows, "loss_pct"))
         if loss is None:
             continue
         slot = (fam, payload, qlen)
         current = knees.get(slot)
-        if loss < 1.0 and (current is None or key[4] > current[0]):
-            knees[slot] = (key[4], median(metrics_of(grows, "achieved_mbit")), loss)
+        if loss < 1.0 and (current is None or key[5] > current[0]):
+            knees[slot] = (key[5], median(metrics_of(grows, "achieved_mbit")), loss)
     for (fam, payload, qlen), (knee, ach, loss) in sorted(knees.items()):
         lines.append(f"| {fam} | {payload} | {qlen} | {knee} | {ach:,.1f} | {loss:.2f} |"
                      if ach is not None else f"| {fam} | {payload} | {qlen} | {knee} | — | {loss:.2f} |")
@@ -393,12 +404,12 @@ def write_summary(dirpath, rows):
     if sat:
         lines.append("## Fail-closed under saturation (sat points)")
         lines.append("")
-        lines.append("| point | rep | neg refused under load | neg elapsed ms | pos under load | kernel queue drops | overflow counter |")
+        lines.append("| point | rep | neg refused under load | neg elapsed ms | pos under load | kernel queue drops | daemon user-drop counter |")
         lines.append("|---|---:|---|---:|---:|---:|---:|")
         for r in sat:
             lines.append("| {} | {} | {} | {} | {} | {} | {} |".format(
                 r["point"], r["rep"], r.get("neg_refused_under_load"), r.get("neg_elapsed_ms_under_load"),
-                r.get("pos_under_load"), r.get("queue_kernel_drops"), r.get("overflow_before_userspace")))
+                r.get("pos_under_load"), r.get("queue_kernel_drops"), r.get("overflow_user_drops")))
         lines.append("")
     rec = [r for r in rows if r.get("recovery_positive") == "1"]
     lines.append(f"recovery: {len(rec)}/{len(rows)} repetitions completed an allowed flow after the load stopped")

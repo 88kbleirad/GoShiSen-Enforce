@@ -120,6 +120,11 @@
   "title": "OpenWrt Package Downgrade Cleanup — Design (backlog #5)"
  },
  {
+  "slug": "docs-design-performance-phase3-layer-d-results",
+  "path": "../docs/design/performance-phase3-layer-d-results.md",
+  "title": "Performance — Layer D on a shared runner (executed, not acceptance-grade)"
+ },
+ {
   "slug": "docs-design-performance-phase3-layer-d",
   "path": "../docs/design/performance-phase3-layer-d.md",
   "title": "Layer D — end-to-end NFQUEUE measurement: environment specification"

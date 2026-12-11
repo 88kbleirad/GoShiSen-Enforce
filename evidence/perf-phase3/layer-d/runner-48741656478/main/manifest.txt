@@ -1,0 +1,38 @@
+date: 2026-12-11T08:54:10+00:00
+label: github-actions ubuntu-24.04 run 48741656478
+harness: scripts/bench-layer-d.sh
+topology: T1 (namespaces + veth, no NIC in the path)
+path: main
+host: Linux 7.0.0-1018-aws x86_64
+kernel_release: 7.0.0-1018-aws
+kernel_nfqueue: CONFIG_NETFILTER_NETLINK_QUEUE=m
+uid: 0
+virt: amazon
+cpus: 4
+memory_kib: 16078396
+cpu_model: Intel(R) Xeon(R) 6975P-C
+loadavg_after: 1.03 1.52 1.91 2/307 426746
+nft: nftables v1.0.9 (Old Doc Yak #3)
+iperf3: iperf 3.16 (cJSON 1.7.15)
+go: go version go1.27.5 linux/amd64
+git_head: 8e2474e7180f7c26bfd9909d5b767fba55b5c5e7
+daemon_binary: /tmp/layerd-bin/goshisen-main
+daemon_sha256: e0a50cee146c08bf3ee57fcca5b072872c6b65d2a85b900f3971fa0674afe201
+daemon_go_version: /tmp/layerd-bin/goshisen-main: go1.27.5
+reps: 5
+duration_s: 5
+warmup_s: 2
+families: 4,6
+protos: tcp,udp
+sizes: 64,512,1514
+udp_rates_mbit: 10,50,100,250,500,1000
+udp_window: 2M
+sat_rates_mbit: 2000,4000
+qlens: 256,1024,4096
+points: core,ctl,qlen,sat
+ports: metrics=9090 measure4=9001 measure6=9002 control=8080 deny=9999
+policy: default DROP; ACCEPT tcp/udp dport 9001 (v4) and 9002 (v6) client->server; ACCEPT tcp dport 8080; ACCEPT tcp ESTABLISHED; ACCEPT udp ESTABLISHED
+controls: denied-port listener up for the whole run; a policy DROP is a dial timeout, an RST is not
+queue_functional: ok
+daemon_affinity: cpu3
+failed_points_or_controls: 0
