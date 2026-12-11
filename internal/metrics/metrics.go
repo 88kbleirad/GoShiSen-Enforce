@@ -73,6 +73,10 @@ func New() *Registry {
 		"Backend errors (receive/send/parse/panic).", "kind")
 	r.counters["goshisen_queue_overflow_total"] = newCounter("goshisen_queue_overflow_total",
 		"Packets dropped by the kernel before reaching the daemon, by cause. fail-closed by design.", "cause")
+	r.counters["goshisen_queue_stats_read_errors_total"] = newCounter("goshisen_queue_stats_read_errors_total",
+		"Failed reads of the kernel queue statistics, by phase. Monitoring only: the queue, the verdicts and readiness are unaffected.", "phase")
+	r.gauges["goshisen_queue_stats_available"] = newGauge("goshisen_queue_stats_available",
+		"1 when the last read of the kernel queue statistics succeeded, 0 while they are unreadable (the overflow metric is only updated while 1).")
 	r.counters["goshisen_policy_updates_total"] = newCounter("goshisen_policy_updates_total",
 		"Policy publish attempts, by bounded outcome.", "outcome")
 	r.counters["goshisen_policy_recovery_failures_total"] = newCounter("goshisen_policy_recovery_failures_total",
@@ -161,6 +165,40 @@ func (r *Registry) ObserveBackendError(kind BackendErrorKind) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.counters["goshisen_backend_errors_total"].values[backendErrNames[kind]]++
+}
+
+// QueueStatsPhase names the phase of the read that failed, so a startup
+// unavailability is distinguishable from a mid-run one.
+type QueueStatsPhase int
+
+const (
+	// QueueStatsPhaseInitial is a read failure before the first success.
+	QueueStatsPhaseInitial QueueStatsPhase = iota
+	// QueueStatsPhasePoll is a read failure after at least one success.
+	QueueStatsPhasePoll
+)
+
+var queueStatsPhaseNames = [2]string{"initial", "poll"}
+
+// ObserveQueueStatsReadError records one failed read of the kernel queue
+// statistics. It is a monitoring failure, never an enforcement one.
+func (r *Registry) ObserveQueueStatsReadError(phase QueueStatsPhase) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counters["goshisen_queue_stats_read_errors_total"].values[queueStatsPhaseNames[phase]]++
+}
+
+// SetQueueStatsAvailable records whether the last read of the kernel queue
+// statistics succeeded, so an operator can tell "no drops" from "not
+// measuring".
+func (r *Registry) SetQueueStatsAvailable(available bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var v int64
+	if available {
+		v = 1
+	}
+	r.gauges["goshisen_queue_stats_available"].value = v
 }
 
 // ObserveQueueOverflow records one or more packets dropped by the
