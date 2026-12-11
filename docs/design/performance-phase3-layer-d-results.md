@@ -281,14 +281,18 @@ Scope is unchanged: runner-grade functional evidence, not acceptance throughput
 
 ## 9. What still has to be done
 
-- **Task 2 (separate PR):** account for both configured NFQUEUE instances so the
-  IPv6 queue's overflow reaches `goshisen_queue_overflow_total`.
+- **Task 2 (done, #265):** the overflow metric accounts for both configured
+  NFQUEUE instances — `queue_num` (IPv4) and `queue_num+1` (IPv6) — each against
+  its own baseline, so a queue that is re-bound, disappears or wraps cannot
+  fabricate a delta. Verified on a real kernel by overflowing each family in turn
+  and reconciling the metric against that queue's own counters (metric +1996 vs
+  kernel +1996 for each).
 - **Task 3 (done, §8):** `queue_dropped > 0` is produced on purpose (listener
   SIGSTOPped, `queue_maxlen` 4) and separated from netlink delivery failure,
   userspace processing saturation and generator limits, with the enforcement and
-  recovery checks repeated in each phase: run `48786446143`,
-  `evidence/perf-phase3/layer-d/overload-48786446143/`.
-- **Dedicated host:** re-measure §3–§4 on an idle host with a NIC in the path
-  (T2), `perf` counters, and a load sweep around the *measured* knee instead of
-  this fixed ladder; then re-rank §7.
+  recovery checks repeated in each phase: run `48794894697`,
+  `evidence/perf-phase3/layer-d/overload-48794894697/`.
+- **Dedicated host (deferred, hardware-dependent):** re-measure §3–§4 on an idle
+  host with a NIC in the path (T2), `perf` counters, and a load sweep around the
+  *measured* knee instead of this fixed ladder; then re-rank §7.
 - No production optimization was implemented in this phase.

@@ -198,11 +198,12 @@ not account for the IPv6 queue.
 The same runner also executes the four-cause overload validation the matrix could
 not reach (`--points exhaust`, job *layer D overload validation*): the listener
 running under 2000 Mbit/s of 64-byte UDP, the listener SIGSTOPped with
-`queue_maxlen` 4, the listener SIGKILLed with the rule left installed, and a
-restarted listener. Each phase records the kernel's own counters, the queue
-rule's packet counter, and the positive/negative controls, and a phase that
-produces no signal fails the run. Run `48786446143` →
-`evidence/perf-phase3/layer-d/overload-48786446143/`, reported in
+`queue_maxlen` 4, the listener SIGKILLed with the rule left installed, and both
+recoveries (SIGCONT on the same daemon, a fresh process after the kill). Each
+phase records the kernel's own counters, the queue rule's packet counter, and
+the positive/negative controls, and a phase that produces no signal fails the
+run. Run `48794894697` →
+`evidence/perf-phase3/layer-d/overload-48794894697/`, reported in
 `docs/design/performance-phase3-layer-d-results.md` §8; it is runner-grade
 functional evidence (per §6 no throughput claim), and it is what makes the
 `queue_dropped` half of §4's attribution requirement measurable.

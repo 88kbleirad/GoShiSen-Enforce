@@ -21,7 +21,7 @@ Branch: `phase7-baseline`. Commits: `edb38b6` (0+1), `4097e05` (2), `7b9f478` (4
 | Phase | Status |
 | --- | --- |
 | 0 Baseline & toolchain | **done** — report in `docs/design/baseline.md`; CI Go 1.22→1.25 (2 jobs); doc floors → 1.25; no uncommitted files at baseline |
-| 1 Queue overflow | **done (code+tests)** — kernel procfs stats parser, bounded `goshisen_queue_overflow_total{cause=kernel_drop|user_drop}`, 1 s watcher with rate-limited WARN, `queue_maxlen` config/env/flag, fail-open invariant unit test, root-gated `overflow_test.go` |
+| 1 Queue overflow | **done (code+tests)** — kernel procfs stats parser, **per-instance** `goshisen_queue_overflow_total{cause=kernel_drop|user_drop}` (every bound queue — `queue_num` for IPv4, `queue_num+1` for IPv6 — each against its own baseline), 1 s watcher with rate-limited WARN, `queue_maxlen` config/env/flag, fail-open invariant unit test, root-gated `overflow_test.go`, and a real-kernel test that overflows IPv4 and IPv6 separately and reconciles each against the kernel's counters |
 | 2 Crash/restart | **done (code+tests)** — readiness gated on hook+queue (cleared at shutdown; unit tested), SIGKILL fail-closed + restart recovery integration test, systemd unit + lab supervisor loop |
 | 3 Privileged suite | **environment-gated** — prereqs checked (root/nft/netns/Go); lab script refuses cleanly as non-root; all integration tests skip with explicit reasons; CI has a privileged job |
 | 4 Security review | **done** — 9/9 PASS; 2 low notes fixed (typed backend-error enum; sample config token removed). Regression coverage present |
