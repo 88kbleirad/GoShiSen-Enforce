@@ -25,10 +25,8 @@ import (
 // of /proc/net/netfilter/nfnetlink_queue, so it is deterministic and needs no
 // privileges.
 func TestQueueOverflowAccountsForEveryQueue(t *testing.T) {
-	const (
-		queueV4 = 0
-		queueV6 = 1
-	)
+	// The daemon binds queue 0 for IPv4 and queue 1 for IPv6 (the +1 rule in
+	// internal/hook); the fixture below lists both.
 	path := filepath.Join(t.TempDir(), "nfnetlink_queue")
 
 	// 9 fields per line, as the kernel prints them:

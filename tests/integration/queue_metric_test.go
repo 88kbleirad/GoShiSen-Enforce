@@ -142,7 +142,7 @@ func stopFloodResume(t *testing.T, clientNS, dst string) {
 // kernel queue-full drops and userspace-backlog drops under the same metric).
 func queueOverflowTotal(t *testing.T) int64 {
 	t.Helper()
-	body, err := runNs(t, "gsh_fw", probeBin, "httpget", "127.0.0.1", queueMetricsPort, "/metrics")
+	body, err := runNs(t, "gsh_fw", probeBin, "httpget", "tcp", "127.0.0.1", queueMetricsPort, "/metrics")
 	if err != nil {
 		t.Fatalf("scrape /metrics: %v\n%s", err, body)
 	}
