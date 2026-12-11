@@ -1,8 +1,9 @@
 # Performance — Phase 3 Measurement (Baseline and Bottlenecks)
 
-**Status: layers A–C measured (unprivileged, reproducible); layer D NOT RUN on
-this host.** This is a measurement phase: no production code changed. Every
-number below comes from raw logs under `evidence/perf-phase3/`, produced by
+**Status: layers A–C complete (measured, reproducible). Layer D and saturation
+validation are BLOCKED — NOT RUN (§6); Phase 3 is therefore not complete.**
+This is a measurement phase: no production code changed. Every number below
+comes from raw logs under `evidence/perf-phase3/`, produced by
 `scripts/bench-phase3.sh` and reduced by `scripts/bench-phase3-compare.py`.
 
 Baseline tree: `main` @ `aa392e3` (+ benchmark-only additions, see §12).
@@ -12,10 +13,10 @@ Comparison release: `v0.3.1` @ `13f930c` (clean worktree).
 
 | Layer | Scope | State |
 | --- | --- | --- |
-| A | Packet parsing (IPv4/IPv6 × TCP/UDP, ext. header, truncated) | measured |
-| B | Policy engine (rule counts 1/10/100/1000, first/last/no-match, stateful) | measured |
-| C | Userspace pipeline (attrs → parse → conntrack state → decide → metrics → verdict), audit gate | measured |
-| D | End-to-end NFQUEUE: pps, RTT percentiles, queue occupancy/overflow, CPU/RSS under load | **NOT RUN** (§6) |
+| A | Packet parsing (IPv4/IPv6 × TCP/UDP, ext. header, truncated) | **complete** |
+| B | Policy engine (rule counts 1/10/100/1000, first/last/no-match, stateful) | **complete** |
+| C | Userspace pipeline (attrs → parse → conntrack state → decide → metrics → verdict), audit gate | **complete** |
+| D | End-to-end NFQUEUE: pps, RTT percentiles, queue occupancy/overflow, CPU/RSS under load, saturation, recovery | **BLOCKED — NOT RUN** (§6); no host with NFQUEUE was available |
 
 Not claimed anywhere in this document: end-to-end firewall throughput, packets
 per second through the kernel path, latency under load, saturation behaviour, or
@@ -26,7 +27,7 @@ Microbenchmark `ns/op` is a single-core, in-process figure.
 
 | Axis | Value |
 | --- | --- |
-| Host | instabox container, uid 1000, **no effective capability** (`CapEff=0`), no `CAP_NET_ADMIN` |
+| Host | instabox container; the benchmarks and the two release runs were run unprivileged (`CapEff=0`). `sudo` is available, but the kernel cannot queue a packet at all, which is why layer D is blocked (§6) |
 | CPU | AMD EPYC (host model line), 4 vCPU, 8 155 548 kB RAM |
 | Kernel | Linux 6.18.60-instabox x86_64 |
 | Go | go1.27.4 linux/amd64 |
