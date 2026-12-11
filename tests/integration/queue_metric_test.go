@@ -58,21 +58,21 @@ func TestQueueOverflowMetricCountsBothQueueFamilies(t *testing.T) {
 	// The kernel must actually report both queues in this namespace: queue 0 is
 	// the IPv4 instance, queue 1 the IPv6 one. If only one is listed, the rest of
 	// the test would be measuring the wrong thing.
-	stats, err := runNs(t, "gsh_fw", "cat", "/proc/net/netfilter/nfnetlink_queue")
-	if err != nil {
-		t.Fatalf("read queue stats: %v (%s)", err, stats)
-	}
-	listed := map[string]bool{}
-	for _, line := range strings.Split(stats, "\n") {
-		if f := strings.Fields(line); len(f) == 9 {
-			listed[f[0]] = true
+	stats := readKernelQueues(t)
+	for _, q := range []int{0, 1} {
+		if _, ok := stats[q]; !ok {
+			t.Fatalf("queue %d not listed in nfnetlink_queue (got %v)", q, stats)
 		}
 	}
-	for _, q := range []string{"0", "1"} {
-		if !listed[q] {
-			t.Fatalf("queue %s not listed in nfnetlink_queue:\n%s", q, stats)
-		}
+	// Independent instances: two queue numbers bound by two netlink sockets, so
+	// nothing but the address family may attribute a drop to one of them. A
+	// non-zero peer port ID is also the kernel evidence that identifies an
+	// instance: it would change if the same queue number were re-bound.
+	if stats[0].peer == stats[1].peer || stats[0].peer == "0" || stats[1].peer == "0" {
+		t.Fatalf("queues 0 and 1 must be bound independently, got peer_portid %q and %q",
+			stats[0].peer, stats[1].peer)
 	}
+	t.Logf("kernel queues: 0 peer=%s 1 peer=%s", stats[0].peer, stats[1].peer)
 
 	before := queueOverflowTotal(t)
 	if before != 0 {
@@ -80,19 +80,48 @@ func TestQueueOverflowMetricCountsBothQueueFamilies(t *testing.T) {
 	}
 
 	// Phase 1: IPv4 overflow (queue 0). This is the pre-existing behaviour and
-	// must keep working.
+	// must keep working — and it must be attributable to that queue: the metric
+	// may not grow by more than the kernel counted there (a fabricated
+	// increment, double counting, or a counter reset would all show up), while
+	// the other family's queue must not move at all.
+	kernel0 := kernelDrops(t, 0)
+	kernel1 := kernelDrops(t, 1)
 	stopFloodResume(t, "gsh_client", "10.99.1.2")
 	v4 := waitForOverflowGrowth(t, before, 8*time.Second)
 	if v4 <= before {
 		t.Fatalf("IPv4 overflow did not reach the metric: before=%d after=%d", before, v4)
 	}
+	v4Kernel := kernelDrops(t, 0) - kernel0
+	if v4Kernel <= 0 {
+		t.Fatalf("the IPv4 queue counted %d drops (a backwards jump would be a reset/re-bind, not a metric error)", v4Kernel)
+	}
+	t.Logf("IPv4 phase: metric +%d, kernel queue 0 +%d", v4-before, v4Kernel)
+	if grown := v4 - before; grown > v4Kernel {
+		t.Fatalf("metric grew by %d but the kernel counted %d drops on queue 0 (fabricated increment or double counting)", grown, v4Kernel)
+	}
+	if moved := kernelDrops(t, 1) - kernel1; moved != 0 {
+		t.Fatalf("IPv4 pressure moved the IPv6 queue by %d drops", moved)
+	}
 
 	// Phase 2: IPv6 overflow (queue 1). Before the fix this delta was zero, so
 	// the whole address family was invisible.
+	kernel0 = kernelDrops(t, 0)
+	kernel1 = kernelDrops(t, 1)
 	stopFloodResume(t, "gsh_client", "fd00:99:1::2")
 	v6 := waitForOverflowGrowth(t, v4, 8*time.Second)
 	if v6 <= v4 {
 		t.Fatalf("IPv6 overflow did not reach the metric: after IPv4=%d after IPv6=%d (queue 1 drops are invisible)", v4, v6)
+	}
+	v6Kernel := kernelDrops(t, 1) - kernel1
+	if v6Kernel <= 0 {
+		t.Fatalf("the IPv6 queue counted %d drops (a backwards jump would be a reset/re-bind, not a metric error)", v6Kernel)
+	}
+	t.Logf("IPv6 phase: metric +%d, kernel queue 1 +%d", v6-v4, v6Kernel)
+	if grown := v6 - v4; grown > v6Kernel {
+		t.Fatalf("metric grew by %d but the kernel counted %d drops on queue 1 (fabricated increment or double counting)", grown, v6Kernel)
+	}
+	if moved := kernelDrops(t, 0) - kernel0; moved != 0 {
+		t.Fatalf("IPv6 pressure moved the IPv4 queue by %d drops", moved)
 	}
 
 	// Enforcement must be intact after the pressure: the allowed flow still
@@ -135,6 +164,54 @@ func stopFloodResume(t *testing.T, clientNS, dst string) {
 	time.Sleep(500 * time.Millisecond)
 	// Let the watcher tick at least once with the listener draining again.
 	time.Sleep(2500 * time.Millisecond)
+}
+
+// kernelQueueStats is one line of /proc/net/netfilter/nfnetlink_queue: the
+// kernel's own per-queue counters (9 fields; see internal/packet/qstats.go for
+// the field meanings). peer is the listener's netlink port ID, i.e. the identity
+// of the instance bound to that queue number.
+type kernelQueueStats struct {
+	peer        string
+	dropped     int64
+	userDropped int64
+}
+
+// readKernelQueues reads the router namespace's queue stats, one entry per
+// bound queue number.
+func readKernelQueues(t *testing.T) map[int]kernelQueueStats {
+	t.Helper()
+	out, err := runNs(t, "gsh_fw", "cat", "/proc/net/netfilter/nfnetlink_queue")
+	if err != nil {
+		t.Fatalf("read queue stats: %v (%s)", err, out)
+	}
+	stats := map[int]kernelQueueStats{}
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 9 {
+			continue
+		}
+		num, errNum := strconv.Atoi(f[0])
+		dropped, errDropped := strconv.ParseInt(f[5], 10, 64)
+		user, errUser := strconv.ParseInt(f[6], 10, 64)
+		if errNum != nil || errDropped != nil || errUser != nil {
+			continue
+		}
+		stats[num] = kernelQueueStats{peer: f[1], dropped: dropped, userDropped: user}
+	}
+	return stats
+}
+
+// kernelDrops returns the queue's cumulative drops (queue-full plus unicast
+// failures — the two causes the metric aggregates). The queue must be listed:
+// a queue that vanished mid-test is a failure, not a zero.
+func kernelDrops(t *testing.T, queue int) int64 {
+	t.Helper()
+	stats := readKernelQueues(t)
+	st, ok := stats[queue]
+	if !ok {
+		t.Fatalf("queue %d is not listed in nfnetlink_queue (got %v)", queue, stats)
+	}
+	return st.dropped + st.userDropped
 }
 
 // queueOverflowTotal scrapes the daemon's metrics from inside the router

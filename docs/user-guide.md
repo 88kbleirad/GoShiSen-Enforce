@@ -216,7 +216,7 @@ When the kernel's NFQUEUE queue fills up (or the daemon's netlink socket cannot 
 
 The daemon polls `/proc/net/netfilter/nfnetlink_queue` (the queue lives in the daemon's network namespace) once per second and:
 
-- records `goshisen_queue_overflow_total{cause="kernel_drop"}` (queue-full drops) and `{cause="user_drop"}` (netlink unicast failures);
+- records `goshisen_queue_overflow_total{cause="kernel_drop"}` (queue-full drops) and `{cause="user_drop"}` (netlink unicast failures) for both queues it binds — `queue_num` (IPv4) and `queue_num+1` (IPv6) — each with its own baseline, so one family's overflow is never invisible or double-counted;
 - logs a `WARN` line with the drop counters (rate-limited to one per 10 s).
 
 Queue statistics are only available when the kernel exposes the proc file; otherwise monitoring is disabled quietly. `queue_maxlen` configures the queue depth (smaller spills sooner — useful for validation/testing).
