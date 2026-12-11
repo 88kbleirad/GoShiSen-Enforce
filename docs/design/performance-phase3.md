@@ -19,8 +19,9 @@ Comparison release: `v0.3.1` @ `13f930c` (clean worktree).
 | Microbenchmarks (layers A–C: baseline, profile, bottleneck) | **complete** | §2–§5, `evidence/perf-phase3/` |
 | Layer D on a shared stock-kernel runner | **complete within its documented scope** (runner-grade, relative-only — not acceptance) | `docs/design/performance-phase3-layer-d-results.md`, `evidence/perf-phase3/layer-d/runner-48741656478/` |
 | Kernel queue exhaustion validation (the four overload causes) | **complete** (verified: `queue_dropped > 0` with a stopped listener, checks green in CI) | results §8, `evidence/perf-phase3/layer-d/overload-*/` |
-| Dedicated-host performance validation | **BLOCKED** — needs an idle host with a stock kernel and a NIC in the path; the dev container has no `nfnetlink_queue`, and a shared runner cannot satisfy design §1/§6 | design §7 blocker summary, `scripts/bench-layer-d-preflight.sh` |
-| Physical NIC validation (topology T2) | **BLOCKED** — every executed run is namespaces + veth (T1), no NIC in the path | design §2, each `manifest.txt` |
+| Dedicated-host performance validation | **deferred — hardware-dependent gate** (BLOCKED here: needs an idle host with a stock kernel and a NIC in the path; the dev container has no `nfnetlink_queue`, and a shared runner cannot satisfy design §1/§6) | design §7 blocker summary, `scripts/bench-layer-d-preflight.sh` |
+| Physical NIC validation (topology T2) | **deferred — hardware-dependent gate** (BLOCKED here: every executed run is namespaces + veth, T1, with no NIC in the path) | design §2, each `manifest.txt` |
+| NFQUEUE overflow observability (per-instance metric) | **complete** — every bound queue (`queue_num`, `queue_num+1`) is accounted against its own baseline, verified for both families against the kernel's counters | architecture §6.4, `docs/design/performance-phase3-layer-d-results.md` §9 Task 2 |
 
 No row above is production evidence: per design §6, no throughput or latency
 number from a shared runner, a container with a shared kernel, or an emulated
