@@ -2,11 +2,15 @@ name: Layer D bench
 
 # Layer D (end-to-end NFQUEUE) measurement — docs/design/performance-phase3-layer-d.md.
 #
-# NOT a security gate: this workflow measures, it never blocks a merge. It runs
-# on a shared GitHub-hosted runner, which per §6 of the plan may NOT be presented
-# as production throughput or latency; the numbers are relative-only, and the
-# evidence records the runner as its environment. A dedicated, idle host is
-# still required for the acceptance-grade Layer D report.
+# NOT a security gate: this workflow measures, it never blocks a merge, and it
+# only runs when dispatched by hand (a full matrix costs ~50 minutes of runner
+# time). It runs on a shared GitHub-hosted runner, which per §6 of the plan may
+# NOT be presented as production throughput or latency; the numbers are
+# relative-only, and the evidence records the runner as its environment. A
+# dedicated, idle host is still required for the acceptance-grade Layer D report.
+#
+# The recorded run 48741656478 was triggered by a push to its development branch
+# before this trigger was reduced to workflow_dispatch.
 
 on:
   workflow_dispatch:
@@ -23,9 +27,6 @@ on:
       sat_rates:
         description: "saturation UDP rates in Mbit/s"
         default: "2000,4000"
-  push:
-    branches: ["perf/layer-d-bench"]
-
 permissions:
   contents: read
 
@@ -85,46 +86,60 @@ jobs:
           go version -m /tmp/layerd-bin/goshisen-main | head -3
           go version -m /tmp/layerd-bin/goshisen-v031 | head -3
       - name: Layer D matrix — ${{ matrix.path }}
+        # S-003: every context value is passed through env, never interpolated
+        # into the shell body (scripts/check-release-workflow-structure.py
+        # scans this file too).
+        env:
+          RUN_ID: ${{ github.run_id }}
+          MATRIX_PATH: ${{ matrix.path }}
+          REPS: ${{ inputs.reps || '5' }}
+          POINTS: ${{ inputs.points || 'core,ctl' }}
+          UDP_RATES: ${{ inputs.udp_rates || '10,50,100,250,500,1000' }}
+          SAT_RATES: ${{ inputs.sat_rates || '2000,4000' }}
         run: |
-          out="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
+          out="evidence/perf-phase3/layer-d/runner-$RUN_ID-$MATRIX_PATH"
           bin=""
-          case "${{ matrix.path }}" in
-            v031|main) bin="/tmp/layerd-bin/goshisen-${{ matrix.path }}" ;;
+          case "$MATRIX_PATH" in
+            v031|main) bin="/tmp/layerd-bin/goshisen-$MATRIX_PATH" ;;
           esac
-          points="${{ inputs.points || 'core,ctl' }}"
-          if [ "${{ matrix.path }}" = v031 ] || [ "${{ matrix.path }}" = main ]; then
+          points="$POINTS"
+          if [ "$MATRIX_PATH" = v031 ] || [ "$MATRIX_PATH" = main ]; then
             points="$points,qlen,sat"
           fi
           rc=0
           # --keep-going: one failed point must not hide the rest of the evidence.
           sudo -E env "PATH=$PATH" bash scripts/bench-layer-d.sh \
-            --path "${{ matrix.path }}" \
+            --path "$MATRIX_PATH" \
             ${bin:+--bin "$bin"} \
             --out "$out" \
-            --reps "${{ inputs.reps || '5' }}" \
+            --reps "$REPS" \
             --points "$points" \
-            --udp-rates "${{ inputs.udp_rates || '10,50,100,250,500,1000' }}" \
-            --sat-rates "${{ inputs.sat_rates || '2000,4000' }}" \
+            --udp-rates "$UDP_RATES" \
+            --sat-rates "$SAT_RATES" \
             --keep-going \
-            --label "github-actions ubuntu-24.04 run ${{ github.run_id }}" || rc=$?
+            --label "github-actions ubuntu-24.04 run $RUN_ID" || rc=$?
           sudo chown -R "$(id -u):$(id -g)" evidence/perf-phase3/layer-d
           exit "$rc"
       - name: Reduce and package evidence
         if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          MATRIX_PATH: ${{ matrix.path }}
         run: |
-          dir="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
+          dir="evidence/perf-phase3/layer-d/runner-$RUN_ID-$MATRIX_PATH"
           if [ -d "$dir" ]; then
             python3 scripts/bench-layer-d-reduce.py "$dir" || true
-            cp "$dir/summary.txt" "summary-${{ matrix.path }}.txt" 2>/dev/null || true
-            tar -czf "layerd-${{ matrix.path }}.tar.gz" \
-              -C evidence/perf-phase3/layer-d "runner-${{ github.run_id }}-${{ matrix.path }}"
-            ls -l "layerd-${{ matrix.path }}.tar.gz"
+            cp "$dir/summary.txt" "summary-$MATRIX_PATH.txt" 2>/dev/null || true
+            tar -czf "layerd-$MATRIX_PATH.tar.gz" -C evidence/perf-phase3/layer-d "runner-$RUN_ID-$MATRIX_PATH"
+            ls -l "layerd-$MATRIX_PATH.tar.gz"
           else
             echo "no evidence directory: $dir" >&2
           fi
       - name: Show summary
         if: always()
-        run: cat "summary-${{ matrix.path }}.txt" 2>/dev/null || echo "no summary"
+        env:
+          MATRIX_PATH: ${{ matrix.path }}
+        run: cat "summary-$MATRIX_PATH.txt" 2>/dev/null || echo "no summary"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
         if: always()
         with:
