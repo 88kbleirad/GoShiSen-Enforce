@@ -11,7 +11,7 @@ index 1bc191d..4c98535 100644
 +# scripts/build-apk-release.sh to a scratch copy only): the SDK's
 +# golang/host builds Go from source inside the container (~2 GB and the
 +# first ENOSPC point on a small host). Build/Compile below calls `go build`
-+# from PATH, so the build uses the pinned official go1.27.4 toolchain
++# from PATH, so the build uses the pinned official go1.27.5 toolchain
 +# instead. The committed recipe keeps the dependency.
 +# PKG_BUILD_DEPENDS:=golang/host
  PKG_USE_MIPS16:=0

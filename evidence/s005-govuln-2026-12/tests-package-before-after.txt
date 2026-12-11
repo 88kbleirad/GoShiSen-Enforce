@@ -1,0 +1,17 @@
+### tests/package (the Go twin of the S-005 gate) on the fixed tree, 2026-12-11T04:57:50+00:00
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/package	44.020s
+exit=0
+
+### the same test on a pristine aa392e3 worktree (pre-fix)
+        S-005-APK-PAYLOAD-GO-GATE-PASS
+        FAIL: govulncheck binary-mode found reachable vulnerabilities NOT allowlisted in goshisen-0.2.4-r1.apk:
+          GO-2026-7037
+          GO-2026-7038
+          GO-2026-7039
+          GO-2026-7049
+          GO-2026-7051
+          GO-2026-7052
+        (allowlist: /tmp/before/packaging/govulncheck-allowlist.txt; findings IDs are GO-<year>-<n>, see pkg.go.dev/vuln/<id>)
+FAIL
+FAIL	github.com/88kbleirad/GoShiSen-Enforce/tests/package	2.733s
+FAIL

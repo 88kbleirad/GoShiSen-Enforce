@@ -4,7 +4,7 @@
 # (`goshisen-linux-<arch>/goshisen` inside `goshisen-linux-<arch>.tar.gz`).
 #
 # Why: the CLI archives are built by release.yml's `make package` with
-# the pinned Go (go-version 1.27.4, GOTOOLCHAIN=local), but nothing
+# the pinned Go (go-version 1.27.5, GOTOOLCHAIN=local), but nothing
 # enforces the RESULT. This gate scans the actual shipped binaries and
 # fails on ANY reachable stdlib or module vulnerability unless the
 # finding is explicitly allowlisted in

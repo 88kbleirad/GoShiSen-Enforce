@@ -15,7 +15,7 @@ Các tổ hợp sau được build và xác thực trong CI:
 | `linux/arm64` | PASS | PASS (CI) | Build liên kết tĩnh; xác thực runtime trên arm64 bị giới hạn bởi mức độ sẵn có của runner arm64 — xem Ghi chú tương thích |
 
 - Cần Go 1.26+ để build từ nguồn: `go.mod` khai báo `go 1.26.0` và ghim
-  `toolchain go1.27.4` (nhị phân phát hành đã build sẵn và không cần
+  `toolchain go1.27.5` (nhị phân phát hành đã build sẵn và không cần
   toolchain).
 - Daemon là nhị phân tĩnh: không cần thư viện chia sẻ.
 - Nhị phân `nft` phải có mặt khi chạy.

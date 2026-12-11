@@ -4,7 +4,7 @@
 #
 # Why this exists: the v0.2.6–v0.2.8 apks were built with an ad-hoc local
 # recipe copy (the SDK's `golang/host` build dependency disabled and the
-# official go1.27.4 mounted at /go-host) that was never committed, so
+# official go1.27.5 mounted at /go-host) that was never committed, so
 # "built from the repo" could not be re-run by anyone. This script makes
 # that recipe explicit, reviewable and hash-recorded; the only change it
 # makes to the recipe is a committed patch (packaging/apk-build/
@@ -32,7 +32,7 @@
 #   --sdk-image <ref>    default: the digest pinned in
 #                        .github/workflows/apk-sign.yml (read at run time,
 #                        so script and workflow cannot drift apart)
-#   --go-root <dir>      an already extracted official go1.27.4 tree; its
+#   --go-root <dir>      an already extracted official go1.27.5 tree; its
 #                        bin/go sha256 must equal GO_TOOLCHAIN_BIN_GO_SHA256
 #                        (packaging/go-toolchain.env). Without --go-root the
 #                        pinned tarball is downloaded and sha256-verified.
@@ -60,7 +60,7 @@
 #
 # Usage (two independent builds, then compare):
 #   scripts/build-apk-release.sh --commit HEAD --pkg-release 99 \
-#     --go-root /data/toolchain/go1.27.4 --label A --out /data/v029-build/out \
+#     --go-root /data/toolchain/go1.27.5 --label A --out /data/v029-build/out \
 #     --work /data/v029-build/wA
 #   ... --label B --work /data/v029-build/wB
 #   jq -r '.artifacts.apk.sha256, .artifacts.payload.sha256' \

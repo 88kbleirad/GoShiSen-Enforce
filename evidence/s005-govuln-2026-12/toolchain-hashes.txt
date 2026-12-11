@@ -1,0 +1,21 @@
+### Official go1.27.5 toolchain — independent verification, 2026-12-11
+
+go.dev/dl/?mode=json&include=all record for go1.27.5 (stable):
+  go1.27.5.linux-amd64.tar.gz  size=70771336  sha256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+
+local download of the same URL:
+174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /tmp/gotc1275/go1.27.5.linux-amd64.tar.gz
+  size=70771336
+
+extracted go/bin/go (the policy's GO_TOOLCHAIN_BIN_GO_SHA256):
+309fc42328fbde1e2e57f9f464c0114f7c2a87cd9096c054ea7fb258894168c9  /tmp/gotc1275/go/bin/go
+  size=17304290
+go version go1.27.5 linux/amd64
+
+recorded in packaging/go-toolchain.env:
+MIN_GO_VERSION=1.27.5
+GO_TOOLCHAIN_VERSION=1.27.5
+GO_TOOLCHAIN_TARBALL=go1.27.5.linux-amd64.tar.gz
+GO_TOOLCHAIN_TARBALL_URL=https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+GO_TOOLCHAIN_TARBALL_SHA256=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+GO_TOOLCHAIN_BIN_GO_SHA256=309fc42328fbde1e2e57f9f464c0114f7c2a87cd9096c054ea7fb258894168c9

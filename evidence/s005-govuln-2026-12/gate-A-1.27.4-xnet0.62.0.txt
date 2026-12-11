@@ -1,0 +1,14 @@
+### A: go1.27.4 + x/net v0.62.0 (the CI failure)
+### tree: /tmp/before @ aa392e3
+/tmp/mx/out/root/usr/sbin/goshisen: go1.27.4
+	dep	golang.org/x/net	v0.62.0	h1:18ELalfM5+XNRwzM2nYqXsZQ9ByS1uhj2O/U7+5jqRY=
+### gate: scripts/check-apk-payload-govuln.sh (allowlist: packaging/govulncheck-allowlist.txt)
+FAIL: govulncheck binary-mode found reachable vulnerabilities NOT allowlisted in payload.apk:
+  GO-2026-7037
+  GO-2026-7038
+  GO-2026-7039
+  GO-2026-7049
+  GO-2026-7051
+  GO-2026-7052
+(allowlist: packaging/govulncheck-allowlist.txt; findings IDs are GO-<year>-<n>, see pkg.go.dev/vuln/<id>)
+### exit=1

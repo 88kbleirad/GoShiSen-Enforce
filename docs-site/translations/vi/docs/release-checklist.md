@@ -48,7 +48,7 @@ hạn máy chủ này ở đây thay vì để mục đó UNVERIFIED (#243).
 ## 4. Nhất quán tài liệu
 
 - [ ] README status, hướng dẫn người dùng, hướng dẫn nhà phát triển, architecture, mvp-scope, SECURITY.md, OpenAPI khớp với triển khai.
-- [ ] Phiên bản Go nhất quán: go.mod `go 1.26.0` + `toolchain go1.27.4`, CI/release `go-version: 1.27.4` (với `GOTOOLCHAIN=local`), sàn image Docker, docs `≥ 1.26`.
+- [ ] Phiên bản Go nhất quán: go.mod `go 1.26.0` + `toolchain go1.27.5`, CI/release `go-version: 1.27.5` (với `GOTOOLCHAIN=local`), sàn image Docker, docs `≥ 1.26`.
 - [ ] Mọi lệnh được tài liệu hoá chạy được từ gốc kho.
 
 ## 5. Cơ chế phát hành

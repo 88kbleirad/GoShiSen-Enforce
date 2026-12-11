@@ -10,6 +10,27 @@ Status and notable history for GoShiSen-Enforce. Per-release detail lives in `do
 - **v0.2.10** — release (published 2026-12-02): security-hardening release with runtime changes **for invalid or unsafe input only** — strict config decoding (unknown keys abort startup and name the file, setting and line), validated OpenWrt UCI rendering, a policy store that refuses symlinked `active.json` / `<version>.yaml` and validates the pointer, `apk-sign.yml` dispatch inputs passed through `env:` and validated (plus a repo-wide guard rule), and release notes that print the CLI signing-key fingerprint; it also carries #181 (the accepted-connection key now tags the address family, fixing IPv4/IPv6 aliasing) and #186 (the init script checks control characters with a shell pattern, not BusyBox `tr`). Notes: [`docs/release/v0.2.10-notes.md`](release/v0.2.10-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.10).
 - **v0.2.9** — release (published 2026-11-27): release-engineering / CI-hardening release with **no runtime change** (the CLI behaves exactly as v0.2.8): F-02 approval gate on the `sign` job, hardened OpenWrt e2e harness, bounded CI network steps, fail-closed S-005 govulncheck gates, the codified apk build recipe + build manifest gate, and the post-tag pin + step-9 recipe anchor. Notes: [`docs/release/v0.2.9-notes.md`](release/v0.2.9-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.2.9).
 
+## S-005 reopened — December 2026 Go stdlib advisories (2026-12-11)
+
+The S-005 gates (`apk-payload-govuln-gate`, `cli-archive-govuln-gate`) began
+failing on every pull request on 2026-12-11 with no repository change: the live
+vulnerability database added six findings that affect any artifact built with a
+toolchain older than **go1.27.5** — GO-2026-7037, 7038, 7039, 7049, 7051
+and 7052 (`mime/multipart`, `encoding/json`, `net/http`, `net/http/internal/http2`;
+7051/7052 also through `golang.org/x/net` < v0.64.0). Every published release
+through v0.3.1 is affected; nothing has been tagged or published from this fix.
+
+Remediation (branch `security/s005-govuln-remediation`, separate from the
+Phase 3 performance work): the pinned toolchain moves to **go1.27.5**
+(`go.mod` `toolchain`, `packaging/go-toolchain.env` and its tarball hashes, the
+CI/release `go-version:` pins, the `golang:1.27.5` digest in the Docker build
+stage, and the docs that state the current pin) and `golang.org/x/net` moves to
+**v0.64.0** (with the `golang.org/x/sys` v0.50.0 it requires). Verified
+four ways: go1.27.5 + x/net v0.64.0 passes the payload gate; either one alone
+still fails it (2 and 6 findings respectively). The govulncheck allowlist stayed
+empty. Full analysis, reachability (source vs binary mode) and packaging impact:
+[`docs/security/advisory-2026-12-s005-toolchain.md`](security/advisory-2026-12-s005-toolchain.md).
+
 ## v0.2.10 scope (proposed 2026-11-29, released 2026-12-02)
 
 Security hardening: strict config decoding (unknown keys abort startup, with
