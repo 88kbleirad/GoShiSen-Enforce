@@ -115,7 +115,18 @@ def main():
     ap.add_argument("--ci", action="store_true",
                     help="add the 95%% bootstrap CI of the median difference "
                          "(10k resamples, fixed seed) and whether it excludes 0")
+    ap.add_argument("--margin-pct", type=float, default=None,
+                    help="pre-declared equivalence margin, as a %% of the base "
+                         "median (e.g. 3). Requires --ci. A row is 'equivalent' "
+                         "only when the whole CI lies inside +-margin; "
+                         "'regression' when it lies entirely above +margin; "
+                         "otherwise 'inconclusive'")
+    ap.add_argument("--margin-ns", type=float, default=None,
+                    help="pre-declared equivalence margin in ns (overrides --margin-pct)")
     args = ap.parse_args()
+
+    if (args.margin_pct is not None or args.margin_ns is not None) and not args.ci:
+        ap.error("--margin-pct/--margin-ns need --ci: an equivalence call needs an interval")
 
     a = load(args.base)
     b = load(args.new) if args.new else None
@@ -132,10 +143,13 @@ def main():
         print_metrics({args.base: a}, sorted(a))
         return 0
 
+    calls = []
     head = (f"{'benchmark':40} {'base med':>10} {'new med':>10} {'delta%':>8} "
             f"{'base σ':>8} {'new σ':>8} {'verdict':>12} {'allocs':>7}")
     if args.ci:
         head += f" {'Δ 95% CI':>22} {'excludes0':>10}"
+    if args.margin_pct is not None or args.margin_ns is not None:
+        head += f" {'margin(±ns)':>12} {'vs margin':>12}"
     print(head)
     only_a = sorted(set(a) - set(b))
     only_b = sorted(set(b) - set(a))
@@ -154,12 +168,37 @@ def main():
             lo, hi = boot_ci(a[name]["ns"], b[name]["ns"])
             row += f" {'[' + format(lo, '+.2f') + ', ' + format(hi, '+.2f') + ']':>22}"
             row += f" {('yes' if (lo > 0 or hi < 0) else 'no'):>10}"
+            if args.margin_ns is not None:
+                margin = args.margin_ns
+            elif args.margin_pct is not None:
+                margin = args.margin_pct / 100.0 * ma
+            else:
+                margin = None
+            if margin is not None:
+                if lo > margin:
+                    call = "regression"
+                elif hi < -margin:
+                    call = "improvement"
+                elif lo > -margin and hi < margin:
+                    call = "equivalent"
+                else:
+                    call = "inconclusive"
+                row += f" {margin:>12.1f} {call:>12}"
+                calls.append((name, call))
         print(row)
     if only_a:
         print(f"\nonly in {args.base}: {', '.join(only_a)}")
     if only_b:
         print(f"\nonly in {args.new}: {', '.join(only_b)}")
     print_metrics({args.base: a, args.new: b}, sorted(set(a) & set(b)))
+    if calls:
+        tally = {}
+        for _, call in calls:
+            tally[call] = tally.get(call, 0) + 1
+        print(f"\nvs margin ({len(calls)} rows): " +
+              ", ".join(f"{k}={tally[k]}" for k in sorted(tally)))
+        print("'equivalent' needs the whole CI inside the margin; 'inconclusive' is "
+              "not equivalence and not a regression.")
     return 0
 
 

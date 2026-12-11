@@ -1,18 +1,19 @@
-benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0
-HandlePacketNewAccept                        272.40     280.30     +2.9     7.94     9.28 within noise       0        [+1.20, +14.90]        yes
-ParseIPv4TCP                                  15.63      15.34     -1.9     0.24     0.16 within noise       0         [-0.54, +0.00]         no
-ParseIPv4Truncated                            11.60      11.61     +0.1     0.47     0.25 within noise       0         [-0.33, +0.23]         no
-ParseIPv4UDP                                  15.95      15.38     -3.6     0.38     0.43 within noise       0         [-1.05, -0.04]        yes
-ParseIPv6TCP                                  17.16      17.42     +1.5     0.11     0.79 within noise       0         [-0.14, +1.06]         no
-ParseIPv6TCPHopByHop                          16.99      16.68     -1.8     0.30     0.27 within noise       0         [-0.76, +0.22]         no
-ParseIPv6UDP                                  16.23      15.89     -2.1     0.21     0.45 within noise       0         [-0.58, +0.03]         no
-PipelineEstablishedReply                     221.50     227.60     +2.8     7.13    36.37 within noise       0       [-12.20, +11.50]         no
-PipelineIPv6NewAccept                        274.50     273.00     -0.5    17.07     1.88 within noise       0         [-9.40, +1.80]         no
-PipelineLargePolicyNewAccept                7256.00    7017.00     -3.3   227.48   378.07 within noise       0     [-358.00, +105.00]         no
-PipelineLatencyPercentiles                   335.80     346.70     +3.2    13.72     4.58 within noise       0       [-15.60, +18.00]         no
-PipelineMetricsOnly                           11.70      11.99     +2.5     0.15     0.15 within noise       0         [+0.12, +0.39]        yes
-PipelineNewAccept                            273.00     265.10     -2.9     1.70     7.26 within noise       0        [-11.20, -4.00]        yes
-PipelineNewDrop                              222.70     224.00     +0.6     5.13     6.79 within noise       0        [-7.50, +14.90]         no
+# same criterion, sequential 7-run same-revision noise floor (the calibration run)
+benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0  margin(±ns)    vs margin
+HandlePacketNewAccept                        272.40     280.30     +2.9     7.94     9.28 within noise       0        [+1.20, +14.90]        yes          8.2 inconclusive
+ParseIPv4TCP                                  15.63      15.34     -1.9     0.24     0.16 within noise       0         [-0.54, +0.00]         no          0.5 inconclusive
+ParseIPv4Truncated                            11.60      11.61     +0.1     0.47     0.25 within noise       0         [-0.33, +0.23]         no          0.3   equivalent
+ParseIPv4UDP                                  15.95      15.38     -3.6     0.38     0.43 within noise       0         [-1.05, -0.04]        yes          0.5 inconclusive
+ParseIPv6TCP                                  17.16      17.42     +1.5     0.11     0.79 within noise       0         [-0.14, +1.06]         no          0.5 inconclusive
+ParseIPv6TCPHopByHop                          16.99      16.68     -1.8     0.30     0.27 within noise       0         [-0.76, +0.22]         no          0.5 inconclusive
+ParseIPv6UDP                                  16.23      15.89     -2.1     0.21     0.45 within noise       0         [-0.58, +0.03]         no          0.5 inconclusive
+PipelineEstablishedReply                     221.50     227.60     +2.8     7.13    36.37 within noise       0       [-12.20, +11.50]         no          6.6 inconclusive
+PipelineIPv6NewAccept                        274.50     273.00     -0.5    17.07     1.88 within noise       0         [-9.40, +1.80]         no          8.2 inconclusive
+PipelineLargePolicyNewAccept                7256.00    7017.00     -3.3   227.48   378.07 within noise       0     [-358.00, +105.00]         no        217.7 inconclusive
+PipelineLatencyPercentiles                   335.80     346.70     +3.2    13.72     4.58 within noise       0       [-15.60, +18.00]         no         10.1 inconclusive
+PipelineMetricsOnly                           11.70      11.99     +2.5     0.15     0.15 within noise       0         [+0.12, +0.39]        yes          0.4 inconclusive
+PipelineNewAccept                            273.00     265.10     -2.9     1.70     7.26 within noise       0        [-11.20, -4.00]        yes          8.2 inconclusive
+PipelineNewDrop                              222.70     224.00     +0.6     5.13     6.79 within noise       0        [-7.50, +14.90]         no          6.7 inconclusive
 
 reported metric                            evidence/perf-phase3/main-aa392e3/packet.txt med evidence/perf-phase3/main-aa392e3-r2/packet.txt med
 ParseIPv4TCP MB/s                              2559.300     2607.300
@@ -28,3 +29,6 @@ PipelineLatencyPercentiles p95-us                 0.271        0.271
 PipelineLatencyPercentiles p99-us                 0.281        0.271
 PipelineNewAccept verdicts                 9572716713475.000 9962770843306.000
 PipelineNewDrop verdicts                   13991952135171.000 14374570260753.000
+
+vs margin (14 rows): equivalent=1, inconclusive=13
+'equivalent' needs the whole CI inside the margin; 'inconclusive' is not equivalence and not a regression.

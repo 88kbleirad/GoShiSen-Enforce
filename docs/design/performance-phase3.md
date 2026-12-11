@@ -71,12 +71,19 @@ comparable to the other runs in this directory (§7). Manifests:
   - **Large effects** (the rule walk at ≈6.5 ns/rule, a 326× rule-position
     factor, a 70 µs eviction scan, 23 % of CPU in two clock reads): far outside
     the floor, with per-cell σ ≤ 1 % of the median.
-  - **Equivalence inside ±3 %** for `v0.3.1` vs `main`: supported by the
-    interleaved A/B (§7), whose CI for `PipelineNewAccept` is [−13.35, +1.35] ns
-    (includes 0) while the same pair measured sequentially showed CI
-    [+3.90, +10.90] ns.
-  - **Not supported**: any claim of a 2–4 % difference from the sequential
-    7-run tables alone, in either direction, at these sample sizes.
+  - **Equivalence**, when claimed, is claimed against a *pre-declared*
+    margin (±3 %, the measured noise floor) with the two-one-sided-test shape:
+    only a CI that lies **entirely inside** (−margin, +margin) is reported as
+    `equivalent`; a CI entirely above +margin is a `regression`; anything else
+    is `inconclusive`. `scripts/bench-phase3-compare.py --ci --margin-pct 3`
+    prints that call per row. On this data the sequential 7-run design
+    demonstrates equivalence for only 1 of 14 rows *between two runs of the same
+    revision* — its intervals are wider than the margin it would have to sit
+    inside. **No detected regression is therefore not demonstrated
+    equivalence**, and the report keeps the two apart: across the five
+    interleaved release-comparison rows (§7) two are `equivalent` and three are
+    `inconclusive`; across the 14 sequential noise-floor rows, one is
+    `equivalent` even though nothing changed.
 
 ## 3. Layer A — packet parsing
 
@@ -275,6 +282,14 @@ available where NFQUEUE exists.
 `sudo`-in-a-container or Docker cannot fix this: the missing code is in the
 kernel, not in the namespace.
 
+The reproducible specification for such a host — requirements table, two
+topologies, provisioning commands, the measurement matrix with its
+positive/negative controls, and where to store results — is
+`docs/design/performance-phase3-layer-d.md`, and the executable gate is
+`scripts/bench-layer-d-preflight.sh` (exit 0 = the host can run Layer D). On
+this host it reports BLOCKED with the functional reason (`nft` cannot install
+`queue to N`): `evidence/perf-phase3/layer-d/preflight-this-host.txt`.
+
 ## 7. `v0.3.1` vs `main` under equivalent conditions
 
 Both sides: same harness, same pin, same count, same fixtures; common benchmark
@@ -287,18 +302,20 @@ the 3σ rule flags are `PipelineNewAccept` +3.1 % and `DecideLargePolicy`
 revisions (§2). The bootstrap CI agrees with the flag and is just as
 uninformative: `PipelineNewAccept` +3.9…+10.9 ns *excluding* 0, while the
 same-revision noise floor (a run that moves nothing) flags the same benchmark
-at −2.9 % with CI [−11.2, −4.0] ns (`compare/noise-floor-packet-ci.txt`).
+at −2.9 % with CI [−11.2, −4.0] ns (`compare/noise-floor-packet-ci.txt`). The
+sequential design is not used for the equivalence call below.
 
 Interleaved A/B (12 samples/side, 3 alternating rounds of 4,
-`evidence/perf-phase3/compare/interleaved-*.txt`):
+`evidence/perf-phase3/compare/interleaved-*.txt`), with the pre-declared ±3 %
+margin (±7.9 ns on a 265 ns median) applied to the CI:
 
-| Benchmark | v0.3.1 | main | Δ | 95 % CI of Δ | verdict |
-| --- | ---: | ---: | ---: | --- | --- |
-| PipelineNewAccept | 264.70 | 261.35 | −1.3 % | [−13.35, +1.35] ns | within noise |
-| DecideSmallPolicyNew | 26.77 | 26.23 | −2.1 % | — | within noise |
-| KingProcessNewAccept | 109.30 | 108.60 | −0.6 % | — | within noise |
-| KingProcessEstablished | 67.05 | 67.34 | +0.4 % | — | within noise |
-| TupleKey | 4.12 | 4.07 | −1.2 % | — | within noise |
+| Benchmark | v0.3.1 | main | Δ | 95 % CI of Δ | margin ±3 % | call |
+| --- | ---: | ---: | ---: | --- | ---: | --- |
+| PipelineNewAccept | 264.70 | 261.35 | −1.3 % | [−13.35, +1.35] ns | ±7.9 ns | **inconclusive** |
+| DecideSmallPolicyNew | 26.77 | 26.23 | −2.1 % | [−1.72, +0.25] ns | ±0.8 ns | **inconclusive** |
+| KingProcessNewAccept | 109.30 | 108.60 | −0.6 % | [−3.75, +1.15] ns | ±3.3 ns | **inconclusive** |
+| KingProcessEstablished | 67.05 | 67.34 | +0.4 % | [−1.19, +1.64] ns | ±2.0 ns | **equivalent** |
+| TupleKey | 4.12 | 4.07 | −1.2 % | [−0.08, +0.01] ns | ±0.1 ns | **equivalent** |
 
 Toolchain stability of these numbers: the Phase 3 runs above were taken under
 **go1.27.4** (the pin at the time). Re-measuring the same tree under the
@@ -310,9 +327,15 @@ moves nothing outside the floor — pinned, interleaved, 12 samples/side:
 that include 0 (`compare/interleaved-toolchain-*.txt`). The report's numbers
 are therefore not tied to the toolchain that has just been replaced.
 
-**Conclusion: no performance regression from `v0.3.1` to `main` is demonstrable
-in layers A–C on this host; the two revisions are equivalent within the ±3 %
-noise floor.** The one per-packet difference in this range is real but
+**Conclusion: no performance regression from `v0.3.1` to `main` was detected
+in layers A–C on this host.** That is *not* the same claim as equivalence: at
+the pre-declared ±3 % margin only two rows (`KingProcessEstablished`,
+`TupleKey`, both tree-shape-identical code) demonstrate equivalence, the rest
+are inconclusive because their intervals are wider than the margin, and the
+sequential 7-run design cannot demonstrate ±3 % equivalence at all (§2). A
+regression larger than the margin would have shown as `regression`; a
+regression smaller than the margin would be invisible to this design and is
+not excluded. The one per-packet difference in this range is real but
 sub-noise: `handlePacket` adds one atomic increment (`VerdictsAttempted`, commit
 `c1c9b9a`, so that `VerdictsSent` counts delivered verdicts only). The remaining
 `v0.3.1..main` changes are startup/recovery/API paths, off the per-packet path.
@@ -463,14 +486,24 @@ Each names the measurement that would confirm it, on the same harness.
 
 1. **Index the rule list** by (protocol, dst_port) with an order-preserving
    candidate list, falling back to the full walk for prefix-only rules.
-   *Confirm*: `BenchmarkDecideRuleScale/*/last` and `DecideEstablishedRulePosition`.
-   *Risk*: first-match semantics must be preserved exactly (the index must
-   return candidates in rule order); any reordering changes policy meaning.
-2. **Move stateful rules to the front at compile time** for the stateful packet
-   classes (an ESTABLISHED rule can only match stateful packets, so hoisting it
-   above stateless rules cannot change verdicts for stateless packets).
+   *First-match invariant*: the candidate list must be produced in ascending
+   rule order and iterated in that order, so the first candidate that matches is
+   the same rule the linear scan would select — including when two rules match
+   the same packet and only the earlier one is reached by the index.
+   *Semantics check before any timing*: a differential test over a packet corpus
+   (every rule as the intended match, plus prefix/port/state overlaps) asserting
+   `indexed(p).RuleID == linear(p).RuleID` and equal `Action` for all `p`.
+   *Confirm*: `BenchmarkDecideRuleScale/*/last`, `DecideEstablishedRulePosition`.
+2. **Move stateful rules to the front at compile time** only for packet classes
+   they can match (an ESTABLISHED/RELATED rule cannot match a stateless packet),
+   never across a rule that can match the same class.
+   *First-match invariant*: the hoist is admissible exactly when no rule moved
+   across another rule whose match set intersects the moved rule's; the INVALID
+   drop and any catch-all must keep their relative order.
+   *Semantics check before any timing*: the same differential test as (1),
+   over packets of every class (stateless, NEW, ESTABLISHED/RELATED, INVALID).
    *Confirm*: `DecideEstablishedRulePosition` (expect ~6689 → ~21 ns at 1000
-   rules). *Risk*: interaction with INVALID/DROP rules that must stay first.
+   rules).
 3. **Make audit eviction incremental**: evict a bounded number of entries per
    insert (e.g. a ring/LRU or an expired-scan budget) instead of a full-table
    walk under the lock; on failure, skip the log line rather than scan.
@@ -536,7 +569,10 @@ Benchmarks (test-only; no production file changed):
 Harness and evidence:
 
 - `scripts/bench-phase3.sh` (`--repo` for a release checkout),
-  `scripts/bench-phase3-compare.py` (`--ci` for the bootstrap interval).
+  `scripts/bench-phase3-compare.py` (`--ci --margin-pct N` for the bootstrap
+  interval and the equivalence call), `scripts/bench-layer-d-preflight.sh`
+  (the Layer D gate), `docs/design/performance-phase3-layer-d.md` (its
+  specification).
 - `evidence/perf-phase3/main-aa392e3/` (7 runs + pprof profiles),
   `main-aa392e3-r2/` (noise floor), `v0.3.1/` (release comparison),
   `audit-concurrency.txt` (contention/cardinality/mixed load),
@@ -581,9 +617,10 @@ Acceptance gates from the Phase 3 brief:
 | Gate | State |
 | --- | --- |
 | Results reproducible | harness + per-run manifests + noise floor + parity check + CI tool; §2, §7, §13 |
-| main vs v0.3.1 under equivalent conditions | §7 (byte-identical shared benches, pinned, interleaved) |
+| main vs v0.3.1 under equivalent conditions | §7 (byte-identical shared benches, pinned, interleaved); equivalence claimed only where the CI sits inside the pre-declared ±3 % margin — 2 of 5 interleaved rows, the rest reported as inconclusive |
 | Microbenchmarks and e2e clearly separated | §0, §6 (nothing in this document is an e2e number; layer D NOT RUN) |
 | Claims supported by raw evidence | `evidence/perf-phase3/` (§12), every table traced to a file |
 | Enforcement correctness under saturation | **NOT RUN** — this kernel has no NFQUEUE (§6); unit-level fail-closed tests named there |
 | Security invariants unchanged | no production code changed; §12 lists test-only additions. The separate S-005 toolchain remediation is PR #263, not this PR |
 | Performance claims independent of the toolchain pin | §7 toolchain A/B (go1.27.4 vs go1.27.5) |
+| Proposed experiments preserve first-match semantics | §10: each candidate reordering names a differential check (indexed vs linear) to run *before* any timing |

@@ -1,11 +1,16 @@
-# toolchain A/B (go1.27.4 vs go1.27.5) on one tree — statistical table
-# 95% CI of the median difference: 10000 bootstrap resamples, seed 20261211
-benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0
-HandlePacketNewAccept                        287.10     290.70     +1.3     6.65     6.09 within noise       0         [-4.25, +9.20]         no
-PipelineNewAccept                            268.15     273.65     +2.1    17.12     5.40 within noise       0       [-12.00, +19.25]         no
+# toolchain A/B go1.27.4 vs go1.27.5 on one tree, interleaved (12 samples/side)
+benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0  margin(±ns)    vs margin
+HandlePacketNewAccept                        287.10     290.70     +1.3     6.65     6.09 within noise       0         [-4.25, +9.20]         no          8.6 inconclusive
+PipelineNewAccept                            268.15     273.65     +2.1    17.12     5.40 within noise       0       [-12.00, +19.25]         no          8.0 inconclusive
 
 reported metric                            evidence/perf-phase3/compare/interleaved-toolchain-1.27.4-packet.txt med evidence/perf-phase3/compare/interleaved-toolchain-1.27.5-packet.txt med
 PipelineNewAccept verdicts                 460455904481.500 457780967920.000
 
-benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0
-KingProcessNewAccept                         110.90     112.70     +1.6     3.06     5.05 within noise       0         [-2.70, +4.10]         no
+vs margin (2 rows): inconclusive=2
+'equivalent' needs the whole CI inside the margin; 'inconclusive' is not equivalence and not a regression.
+
+benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0  margin(±ns)    vs margin
+KingProcessNewAccept                         110.90     112.70     +1.6     3.06     5.05 within noise       0         [-2.70, +4.10]         no          3.3 inconclusive
+
+vs margin (1 rows): inconclusive=1
+'equivalent' needs the whole CI inside the margin; 'inconclusive' is not equivalence and not a regression.

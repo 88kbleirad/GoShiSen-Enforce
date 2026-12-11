@@ -41,11 +41,14 @@ installed and there is no traffic generator either. See `layer-d/`.
 | Audit gate, saturated, 1 / 2 / 4 goroutines | 71 500 / 143 216 / ~205 000 | the scan holds the lock: per-op cost grows with the number of deciders |
 | Audit gate, 1 new flow per 100 audited packets | 765 | amortized onto every packet of a `log: true` rule |
 
-`main` vs `v0.3.1`: no regression demonstrable in layers A–C — every row is
-within the ±3.1 % noise floor measured between two runs of one revision, and
-the interleaved A/B agrees. The *sequential* comparison cannot support a claim
-of that size at all: the same-revision noise floor's bootstrap CI excludes 0 on
-4 of 14 rows. See `docs/design/performance-phase3.md` §2 and §7.
+`main` vs `v0.3.1`: **no regression detected** in layers A–C. That is not a
+claim of equivalence: against the pre-declared ±3 % margin (the measured noise
+floor) only 2 of the 5 interleaved rows (`KingProcessEstablished`, `TupleKey`)
+have a 95 % CI inside the margin — the other three are `inconclusive`, because
+their intervals are wider than the margin. The *sequential* design cannot
+demonstrate ±3 % equivalence at all: between two runs of one revision, 1 of 14
+rows is `equivalent` and the same-revision CI excludes 0 on 4 rows. See
+`docs/design/performance-phase3.md` §2 and §7.
 
 ## Reproduce
 
@@ -69,6 +72,9 @@ go test -run '^$' -bench 'BenchmarkFlowAudit(Concurrent|HitCardinality|MixedLoad
   -benchmem -benchtime=300ms -count=5 ./internal/app
 ```
 
-Interpretation rule: a delta below the noise floor (~3 % here) is not a result.
+Interpretation rule: a delta below the noise floor (~3 % here) is not a result,
+and *not detecting* a regression is not evidence of equivalence — call
+equivalence only where `--ci --margin-pct 3` puts the whole interval inside the
+margin.
 The floor is measured by running one revision twice (`main-aa392e3` vs
 `main-aa392e3-r2`), not assumed.
