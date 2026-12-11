@@ -47,8 +47,38 @@ needs no extra syscall. It also fits the one-owner-per-component model
 (`architecture.md:260`): a new `readyHook` component owned by that watcher,
 composed into `Ready()`, set true by `Run` after install.
 
-**Not reproduced end to end here** (needs `nft` + NFQUEUE): the experiment is in
-the matrix below (§4.12) and is cheap to run on the privileged runner.
+**Reproduced** on the privileged runner (CI run `48848334700`, integration job
+294.8 s; `tests/integration/hook_drift_test.go`, root-gated). Measured, with the
+lab's own queueing fixture removed first so the measurement isolates the
+application table:
+
+| injection | packet outcome | daemon | readiness | detection | recovery |
+|---|---|---|---|---|---|
+| `nft delete table inet goshisen` | denied flow **passes**, answered by its live listener (`ECHOED`) | sockets still bound (2 queue rows), verdict counter frozen → bypassed | `/readyz` and `/healthz` **200** for >12 s (more than one offload tick) | none observed | restart → enforcement back in **8.651 s** |
+| remove only the queue rules, scope `forward-all` | denied flow still refused (chain policy `drop`): fail-closed but **silent** | bypassed (no verdicts) | 200 | none | — |
+| remove only the queue rules, scope `openwrt` | denied flow **passes**: fail-open | bypassed | 200 | none | — |
+| `nft flush ruleset` (aggressive reload) | denied flow **passes** (application + a foreign fixture table gone) | sockets still bound, bypassed | 200 | none | — |
+
+**Remediation options (none implemented; a production change needs approval).**
+The check is nearly free: the 10 s offload watcher already runs
+`nft -a list ruleset` (`hook/offload.go:202`) and parses it, so a "table present"
+fact needs no extra syscall.
+
+1. **Presence fact + readiness (minimum):** a new `readyHook` component owned by
+   that watcher (matching the one-owner-per-component model, `architecture.md:260`),
+   composed into `Ready()`; rate-limited WARN + a gauge. Enforcement is *not*
+   restored, but `/readyz` stops lying and the supervisor/operator sees it.
+2. **Presence fact + re-install (restores fail-closed enforcement):** as (1) plus
+   re-running `installHook` when the table or its queue rules are missing.
+   Trade-off: the daemon would re-create state an operator may have deleted
+   deliberately; it only ever touches its own table, and it must be rate-limited
+   (no install loop if something keeps deleting it).
+3. **Presence fact only, no readiness change:** log + metric, keep the current
+   lifecycle. Weakest; an operator-only signal.
+
+Recommendation: (1) first (smallest, no behavioural risk, closes the lying
+readiness), then (2) as a separate decision with the deletion-intent trade-off
+made explicit. The tests above become the regression suite for either.
 
 ### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
 
@@ -207,7 +237,7 @@ the R1 fix lands, not before.
 | 9 | invalid policy reload | api/app tests | inject mid-traffic; assert old policy stays live and readiness unchanged | invalid update cannot replace the active policy |
 | 10 | concurrent publication | `recovery_test.go:509` | add N writers + reader loop on `/v1/policy`; assert single winner per base_version | no lost update, no divergence |
 | 11 | disk full / permission | read/status permission only (`status_test.go:199`); **no write-path injection** | `syncDirFunc` injection for `WritePolicy` (L); chmod 0500 store dir then publish (L); tiny tmpfs (P) | publish fails closed, previous live+durable policy stays |
-| 12 | **hook / table disappears** | **none — F1** | delete `table inet goshisen` while running (P); step allowed + denied flows; watch readiness, metrics, queue counters | enforcement must not silently stop; readiness must drop; recovery must be named |
+| 12 | **hook / table disappears** | **reproduced — `hook_drift_test.go`** (P, run `48848334700`): table deleted, queue rules deleted (both scopes), `nft flush ruleset` | done; the remediation PR reuses these tests as its regression suite | enforcement must not silently stop; readiness must drop; recovery must be named |
 | 13 | flow-offload toggles | offload tests (L) | toggle under traffic (P) | documented bypass limits; readiness follows the contract |
 | 14 | repeated restart cycles | one cycle (crash test) | 20 cycles with traffic; check FDs/goroutines/store growth | no leak, bounded store, stable restart time |
 
@@ -266,7 +296,7 @@ them, not a second lab implementation. Environment manifests reuse
 | R2 | queue-stats watcher permanent stop, silent | **reproduced**; characterization tests committed; recovery proposed (F2) | Phase 4 follow-up |
 | R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
 | R4 | post-rename fsync window | documented + tested for the pointer; version-file path untested (F5) | docs + test follow-up |
-| **R5 (new)** | **hook drift invisible while running** | **confirmed structurally**, reproduction scheduled (F1) | Phase 4 follow-up |
+| **R5 (new)** | **hook drift invisible while running** | **reproduced** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); remediation options in §2/F1, not implemented | Phase 4 follow-up |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
 
 ## 8. Approval gates
