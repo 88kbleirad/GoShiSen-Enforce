@@ -394,8 +394,13 @@ iperf_client_udp() { # $1 family, $2 payload, $3 Mbit/s, $4 seconds, $5 outdir
   # -w 2M: without a socket buffer this large the UDP client/server pair drops
   # 13-24 % of 64-byte datagrams on *any* path (measured on loopback), which
   # would be misread as path loss. The window removes that artifact.
+  # -w 2M removes the socket-buffer loss iperf3 produces at 64-byte payloads on
+  # any path; --pacing-timer 100 (default 1000 us) stops the sender from
+  # emitting ~200-datagram bursts per tick, which the kernel-only paths absorb
+  # but the userspace path cannot (that would be a generator artifact, not a
+  # measurement of the daemon).
   ns_run "$NS_C" iperf3 -c "$(host_of "$fam")" -"$fam" -u -b "${rate}M" -l "$pay" -p "$(port_of "$fam")" \
-    -w 2M -t "$secs" -O "$WARMUP" --get-server-output -J --logfile "$dir/cli.json" >"$dir/cli.stdout" 2>&1
+    -w 2M --pacing-timer 100 -t "$secs" -O "$WARMUP" --get-server-output -J --logfile "$dir/cli.json" >"$dir/cli.stdout" 2>&1
 }
 
 # ------------------------------------------------------------------ controls --

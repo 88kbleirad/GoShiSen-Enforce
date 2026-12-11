@@ -85,18 +85,25 @@ def counter_delta(before, after, key):
 
 
 def hist_quantiles(before, after):
-    """Percentiles (seconds) from the cumulative bucket deltas of one histogram."""
-    b = dict(before["hist"].get(HIST, []))
-    a = dict(after["hist"].get(HIST, []))
-    bounds = []
-    for key in list(a.keys()) + list(b.keys()):
-        if key not in bounds:
-            bounds.append(key)
-    bounds.sort(key=lambda s: float("inf") if s == "+Inf" else float(s))
+    """Percentiles (µs) from the cumulative bucket deltas of one histogram.
+
+    Bucket labels are Prometheus floats ("1e-05", "+Inf"), so they are parsed as
+    floats; a quantile landing in +Inf is reported as unknown rather than guessed.
+    """
+    def bounds_of(sample):
+        out = {}
+        for le, cumulative in sample["hist"].get(HIST, []):
+            try:
+                out[float(le)] = cumulative
+            except ValueError:
+                continue
+        return out
+
+    b, a = bounds_of(before), bounds_of(after)
     delta, prev_b, prev_a = [], 0.0, 0.0
-    for le in bounds:
-        cum_b, cum_a = b.get(le, prev_b), a.get(le, prev_a)
-        delta.append((le, max(0.0, cum_a - cum_b)))
+    for bound in sorted(set(b) | set(a)):
+        cum_b, cum_a = b.get(bound, prev_b), a.get(bound, prev_a)
+        delta.append((bound, max(0.0, cum_a - cum_b)))
         prev_b, prev_a = cum_b, cum_a
     total = sum(c for _, c in delta)
     if total <= 0:
@@ -105,10 +112,9 @@ def hist_quantiles(before, after):
     for q, label in ((0.50, "p50_us"), (0.95, "p95_us"), (0.99, "p99_us")):
         target = q * total
         seen = 0.0
-        for le, count in delta:
+        for bound, count in delta:
             if seen + count >= target and count > 0:
-                upper = float(re.search(r"[0-9.]+", le).group(0))
-                out[label] = round(upper * 1e6, 3)
+                out[label] = None if bound == float("inf") else round(bound * 1e6, 3)
                 break
             seen += count
     return out
@@ -212,7 +218,7 @@ def read_rep(point_dir, point, rep):
         sent = end.get("sum_sent") or {}
         row.update({
             "achieved_mbit": (s.get("bits_per_second") or 0) / 1e6 if s else None,
-            "pps": ((s.get("bits_per_second") or 0) / (payload * 8)) if s and payload else None,
+            "pps_est_mss": ((s.get("bits_per_second") or 0) / ((1440 if row["family"] == 6 else 1460) * 8)) if s else None,
             "retransmits": sent.get("retransmits"),
             "bytes": s.get("bytes"),
         })
@@ -317,14 +323,15 @@ def write_summary(dirpath, rows):
     path = manifest.get("path", label)
     lines.append(f"## Points (path={path}, median over {manifest.get('reps', '?')} repetitions)")
     lines.append("")
-    lines.append("| point | family | proto | payload B | qlen | offered Mbit/s | achieved Mbit/s | σ | loss % | pps | daemon cpu % | RSS KiB | queue occ | kq drops | verdict latency p50/p95/p99 µs |")
-    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    lines.append("| point | family | proto | payload B | qlen | offered Mbit/s | achieved Mbit/s | σ | loss % | pps | daemon cpu % | RSS KiB | queue occ | kernel drops | user drops | verdict latency p50/p95/p99 µs |")
+    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for key in sorted(group(rows)):
         grows = group(rows)[key]
         name = grows[0]["point"]
         ach = metrics_of(grows, "achieved_mbit")
         loss = metrics_of(grows, "loss_pct")
-        pps = metrics_of(grows, "pps")
+        pps = metrics_of(grows, "pps") + metrics_of(grows, "pps_est_mss")
+        ud = metrics_of(grows, "queue_user_drops")
         cpu = metrics_of(grows, "daemon_cpu_pct")
         rss = metrics_of(grows, "daemon_rss_kib")
         occ = metrics_of(grows, "queue_max_occupancy")
@@ -336,11 +343,19 @@ def write_summary(dirpath, rows):
         def fmt(v, nd=2):
             return "—" if v is None else f"{v:,.{nd}f}"
 
-        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} |".format(
+        def bound(v):
+            return "—" if v is None else "≤" + f"{v:,.1f}"
+
+        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} |".format(
             name, key[0], key[1], key[2], key[3], key[4], fmt(median(ach)), fmt(pstdev(ach)),
             fmt(median(loss)), fmt(median(pps), 0), fmt(median(cpu)), fmt(median(rss), 0),
-            fmt(median(occ), 0), fmt(median(kd), 0),
-            fmt(median(p50), 1), fmt(median(p95), 1), fmt(median(p99), 1)))
+            fmt(median(occ), 0), fmt(median(kd), 0), fmt(median(ud), 0),
+            bound(median(p50)), bound(median(p95)), bound(median(p99))))
+    lines.append("")
+    lines.append("pps: UDP is the datagram rate from the report; TCP is an estimate from the wire MSS")
+    lines.append("(1460/1440 B), never the 64-byte nominal payload. Verdict latency cells are the")
+    lines.append("bucket edge containing the quantile (the daemon's histogram buckets are coarse),")
+    lines.append("so they read as upper bounds.")
     lines.append("")
     lines.append("## Derived UDP loss knee (highest offered rate with median loss < 1 %)")
     lines.append("")
