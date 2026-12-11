@@ -1,0 +1,12 @@
+File: policy.test
+Build ID: fa6fda53051363dedfb54488a64440645cdeceef
+Type: alloc_objects
+Time: 2026-12-11 04:00:43 UTC
+Showing nodes accounting for 1, 100% of 1 total
+      flat  flat%   sum%        cum   cum%
+         1   100%   100%          1   100%  runtime/pprof.StartCPUProfile
+         0     0%   100%          1   100%  main.main
+         0     0%   100%          1   100%  runtime.main
+         0     0%   100%          1   100%  testing.(*M).Run
+         0     0%   100%          1   100%  testing.(*M).before
+         0     0%   100%          1   100%  testing/internal/testdeps.TestDeps.StartCPUProfile

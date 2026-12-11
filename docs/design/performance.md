@@ -1,6 +1,10 @@
 # Performance — Baseline, Profile, Optimize
 
-**Status: complete.** Raw benchmark logs in `evidence/perf-benchmark/`
+**Status: complete.** Phase 3 re-measured these claims on a different host,
+compared `v0.3.1` with `main`, and ranked the current bottlenecks: see
+`docs/design/performance-phase3.md` (`evidence/perf-phase3/`). This document and
+its numbers are the *optimization* phase (commit `bfbf813`); that one is a
+measurement phase and changes no code. Raw benchmark logs in `evidence/perf-benchmark/`
 (`base_idle_*_run{1,2,3}.txt` = pre-optimization, run in an idle
 environment; `opt_*_run{1,2,3}.txt` = post-optimization, same machine).
 This report only claims improvements verified by three runs per side with

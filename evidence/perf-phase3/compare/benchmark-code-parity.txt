@@ -1,0 +1,36 @@
+### Benchmark-code parity between v0.3.1 (13f930c) and the measured main tree (7e7e6d9)
+### Claim: every benchmark present on both sides is byte-identical; only appended
+### benchmarks and the import block differ, so the comparison measures the same work.
+
+internal/packet/parser_bench_test.go          deletions=0 additions=31
+internal/packet/pipeline_bench_test.go        deletions=0 additions=75
+internal/policy/engine_bench_test.go          deletions=0 additions=0
+
+### deletions=0 for every shared file: no pre-existing benchmark line was modified or
+### removed. The diffs are appends plus the packet import block gaining "fmt" and
+### mdlayher/netlink, which is also an addition-only hunk:
+
+--- /tmp/p3-v031/internal/packet/pipeline_bench_test.go	2026-12-11 05:14:35.437478945 +0000
++++ internal/packet/pipeline_bench_test.go	2026-12-11 05:05:24.569277077 +0000
+@@ -2,12 +2,14 @@
+ 
+ import (
+ 	"encoding/binary"
++	"fmt"
+ 	"sort"
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/88kbleirad/GoShiSen-Enforce/internal/metrics"
+ 	"github.com/88kbleirad/GoShiSen-Enforce/internal/policy"
++	"github.com/mdlayher/netlink"
+ )
+ 
+ // synthMsg frames one queued packet the way the kernel does:
+@@ -224,3 +226,80 @@
+ 	b.ReportMetric(pct(95), "p95-us")
+ 	b.ReportMetric(pct(99), "p99-us")
+
+### commands:
+    git worktree add --detach /tmp/p3-v031 v0.3.1
+    diff -u /tmp/p3-v031/internal/packet/pipeline_bench_test.go internal/packet/pipeline_bench_test.go

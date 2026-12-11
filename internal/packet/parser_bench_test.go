@@ -56,3 +56,36 @@ func BenchmarkParseIPv4Truncated(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkParseIPv6UDP completes the IPv4/IPv6 x TCP/UDP parse matrix: the
+// pre-existing suite had IPv6 TCP only.
+func BenchmarkParseIPv6UDP(b *testing.B) {
+	pkt := buildIPv6(8, 17, "fd00::1", "fd00::2", udp4(12345, 53))
+	b.ReportAllocs()
+	b.SetBytes(int64(len(pkt)))
+	b.ResetTimer()
+	for b.Loop() {
+		r := Parse(pkt)
+		if !r.OK || r.Packet.Protocol != policy.ProtoUDP {
+			b.Fatal("parse failed")
+		}
+	}
+}
+
+// BenchmarkParseIPv6TCPHopByHop measures the extension-header walk: one
+// 8-byte hop-by-hop header in front of the TCP header (the shape router
+// advertisements and mobility headers add to real IPv6 traffic).
+func BenchmarkParseIPv6TCPHopByHop(b *testing.B) {
+	hbhl := []byte{6, 0, 0, 0, 0, 0, 0, 0} // next=TCP, len=0
+	l4 := append(hbhl, tcp4(12345, 443, 0x02)...)
+	pkt := buildIPv6(8+20, 0, "fd00::1", "fd00::2", l4)
+	b.ReportAllocs()
+	b.SetBytes(int64(len(pkt)))
+	b.ResetTimer()
+	for b.Loop() {
+		r := Parse(pkt)
+		if !r.OK || r.Packet.Protocol != policy.ProtoTCP {
+			b.Fatal("parse failed")
+		}
+	}
+}

@@ -1,0 +1,10 @@
+benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs
+DecideLargePolicy                           1339.00    1324.00     -1.1     3.68     3.61        moved       0
+DecideNoMatchDefaultDrop                      20.35      20.16     -0.9     0.18     0.09 within noise       0
+DecideSmallPolicyEstablished                  20.49      20.54     +0.2     0.11     0.39 within noise       0
+DecideSmallPolicyNew                          26.54      26.27     -1.0     0.08     0.41 within noise       0
+KingProcessEstablished                        66.39      65.50     -1.3     0.70     0.26 within noise       0
+KingProcessNewAccept                         106.30     105.50     -0.8     0.39     0.76 within noise       0
+TupleKey                                       4.01       3.99     -0.3     0.04     0.02 within noise       0
+
+only in evidence/perf-phase3/main-aa392e3/policy.txt: DecideEstablishedRulePosition/established-first, DecideEstablishedRulePosition/established-last, DecideRuleScale/rules=1/drop, DecideRuleScale/rules=1/first, DecideRuleScale/rules=1/last, DecideRuleScale/rules=1/no-match, DecideRuleScale/rules=10/drop, DecideRuleScale/rules=10/first, DecideRuleScale/rules=10/last, DecideRuleScale/rules=10/no-match, DecideRuleScale/rules=100/drop, DecideRuleScale/rules=100/first, DecideRuleScale/rules=100/last, DecideRuleScale/rules=100/no-match, DecideRuleScale/rules=1000/drop, DecideRuleScale/rules=1000/first, DecideRuleScale/rules=1000/last, DecideRuleScale/rules=1000/no-match, DecideStatefulVsStateless/stateful, DecideStatefulVsStateless/stateless

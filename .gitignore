@@ -5,3 +5,6 @@ goshisen-release-key.pem
 bin/
 dist/
 .lab/
+
+# Test binaries (go test -c / -cpuprofile)
+*.test

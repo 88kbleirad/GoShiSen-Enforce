@@ -1,0 +1,15 @@
+File: policy.test
+Build ID: fa6fda53051363dedfb54488a64440645cdeceef
+Type: cpu
+Time: 2026-12-11 04:00:43 UTC
+Duration: 2.40s, Total samples = 2280ms (94.93%)
+Showing nodes accounting for 2270ms, 99.56% of 2280ms total
+Dropped 1 node (cum <= 11.40ms)
+      flat  flat%   sum%        cum   cum%
+    1020ms 44.74% 44.74%     1580ms 69.30%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.Rule.matches
+     690ms 30.26% 75.00%     2280ms   100%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.(*Snapshot).Decide
+     530ms 23.25% 98.25%      530ms 23.25%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.Prefix.Contains
+      30ms  1.32% 99.56%       30ms  1.32%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.PortRange.Contains (inline)
+         0     0% 99.56%     2280ms   100%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.BenchmarkDecideRuleScale.func1
+         0     0% 99.56%     2280ms   100%  testing.(*B).run1.func1
+         0     0% 99.56%     2280ms   100%  testing.(*B).runN

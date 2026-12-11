@@ -1,0 +1,24 @@
+File: policy.test
+Build ID: fa6fda53051363dedfb54488a64440645cdeceef
+Type: alloc_objects
+Time: 2026-12-11 04:00:45 UTC
+Showing nodes accounting for 35538, 99.94% of 35559 total
+Dropped 11 nodes (cum <= 177)
+      flat  flat%   sum%        cum   cum%
+     32768 92.15% 92.15%      32768 92.15%  unicode/utf8.AppendRune (inline)
+      2185  6.14% 98.30%       2185  6.14%  runtime/pprof.allFrames
+       585  1.65% 99.94%        585  1.65%  testing.(*matcher).unique
+         0     0% 99.94%      33369 93.84%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.BenchmarkDecideRuleScale
+         0     0% 99.94%      32768 92.15%  regexp.Compile (inline)
+         0     0% 99.94%      32768 92.15%  regexp.compile
+         0     0% 99.94%      32768 92.15%  regexp.onePassPrefix
+         0     0% 99.94%       2185  6.14%  runtime/pprof.(*profileBuilder).appendLocsForStack
+         0     0% 99.94%       2185  6.14%  runtime/pprof.(*profileBuilder).build
+         0     0% 99.94%       2185  6.14%  runtime/pprof.profileWriter
+         0     0% 99.94%      32768 92.15%  strings.(*Builder).WriteRune
+         0     0% 99.94%      33369 93.84%  testing.(*B).Run
+         0     0% 99.94%      33369 93.84%  testing.(*B).run1.func1
+         0     0% 99.94%      33369 93.84%  testing.(*B).runN
+         0     0% 99.94%      33369 93.84%  testing.(*matcher).fullName
+         0     0% 99.94%      32784 92.20%  testing.simpleMatch.matches
+         0     0% 99.94%      32784 92.20%  testing/internal/testdeps.TestDeps.MatchString

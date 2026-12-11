@@ -1,0 +1,30 @@
+# 95% bootstrap CI of the median difference (10k resamples, seed 20261211) against a
+# PRE-DECLARED equivalence margin of +-3% of the base median (the measured noise floor).
+# equivalent = whole CI inside the margin; regression = CI entirely above it;
+# inconclusive = neither (this is what 'no detected regression' looks like).
+benchmark                                  base med    new med   delta%   base σ    new σ      verdict  allocs               Δ 95% CI  excludes0  margin(±ns)    vs margin
+ParseIPv4TCP                                  15.45      15.63     +1.2     0.23     0.24 within noise       0         [-0.05, +0.50]         no          0.5 inconclusive
+ParseIPv4Truncated                            11.53      11.60     +0.6     0.06     0.47 within noise       0         [-0.11, +0.33]         no          0.3   equivalent
+ParseIPv4UDP                                  15.57      15.95     +2.4     0.08     0.38 within noise       0         [-0.08, +0.87]         no          0.5 inconclusive
+ParseIPv6TCP                                  17.38      17.16     -1.3     0.10     0.11 within noise       0         [-0.39, +0.00]         no          0.5   equivalent
+PipelineEstablishedReply                     223.80     221.50     -1.0     1.79     7.13 within noise       0        [-6.20, +10.00]         no          6.7 inconclusive
+PipelineLatencyPercentiles                   341.90     335.80     -1.8     4.87    13.72 within noise       0       [-12.10, +23.90]         no         10.3 inconclusive
+PipelineMetricsOnly                           11.87      11.70     -1.4     0.08     0.15 within noise       0         [-0.25, -0.02]        yes          0.4   equivalent
+PipelineNewAccept                            264.80     273.00     +3.1     2.60     1.70        moved       0        [+3.90, +10.90]        yes          7.9 inconclusive
+PipelineNewDrop                              218.50     222.70     +1.9     1.09     5.13 within noise       0        [-1.20, +11.70]         no          6.6 inconclusive
+
+only in evidence/perf-phase3/main-aa392e3/packet.txt: HandlePacketNewAccept, ParseIPv6TCPHopByHop, ParseIPv6UDP, PipelineIPv6NewAccept, PipelineLargePolicyNewAccept
+
+reported metric                            evidence/perf-phase3/v0.3.1/packet.txt med evidence/perf-phase3/main-aa392e3/packet.txt med
+ParseIPv4TCP MB/s                              2588.200     2559.300
+ParseIPv4UDP MB/s                              1798.500     1755.520
+ParseIPv6TCP MB/s                              3451.990     3497.010
+PipelineEstablishedReply verdicts          14493186913049.000 14662647692685.000
+PipelineLatencyPercentiles p50-us                 0.270        0.270
+PipelineLatencyPercentiles p95-us                 0.281        0.271
+PipelineLatencyPercentiles p99-us                 0.281        0.281
+PipelineNewAccept verdicts                 10209110207878.000 9572716713475.000
+PipelineNewDrop verdicts                   15275403808281.000 13991952135171.000
+
+vs margin (9 rows): equivalent=3, inconclusive=6
+'equivalent' needs the whole CI inside the margin; 'inconclusive' is not equivalence and not a regression.

@@ -1,0 +1,74 @@
+### audit-table gate under concurrency and flow cardinality (unpinned, GOMAXPROCS set by the benchmark), 2026-12-11T05:06:17+00:00
+### host: 4 vCPU, go go1.27.4
+
+--- round 1
+BenchmarkFlowAuditHitCardinality/hot-keys=1-4         	 5658175	        62.31 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=1024-4      	 5335407	        61.53 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=4096-4      	 6388411	        59.78 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=1-4           	    5708	     72581 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=2-4           	    5378	    143522 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=4-4           	    5583	    212686 ns/op	       1 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4          	    5726	     70552 ns/op	       0 B/op	       0 allocs/op
+--- round 2
+BenchmarkFlowAuditHitCardinality/hot-keys=1-4         	 6026072	        57.96 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=1024-4      	 5926412	        58.36 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=4096-4      	 6461020	        60.08 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=1-4           	    5698	     71500 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=2-4           	    5452	    143216 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=4-4           	    5300	    207178 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4          	    5671	     79921 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4        	  537330	       728.8 ns/op	       0 B/op	       0 allocs/op
+--- round 3
+BenchmarkFlowAuditHitCardinality/hot-keys=1-4         	 7067520	        56.84 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=1024-4      	 6564858	        58.29 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=4096-4      	 5730925	        59.93 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=1-4           	    5726	     71221 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=2-4           	    5257	    144474 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=4-4           	    5360	    202849 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4          	    5727	     74497 ns/op	       0 B/op	       0 allocs/op
+### the mixed-load amortization, 2026-12-11T05:07:00+00:00 — 5 samples per ratio
+
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5580	     73695 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5704	     72332 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5725	     70355 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5686	     71525 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5718	     71909 ns/op	       0 B/op	       0 allocs/op
+
+### mixed load, corrected (hit-ratio reported), 2026-12-11T05:08:02+00:00 — 5 samples
+FAIL	github.com/88kbleirad/GoShiSen-Enforce/internal/app [build failed]
+FAIL
+
+### mixed load, corrected (hit-ratio reported), 2026-12-11T05:08:46+00:00 — 5 samples
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    4158	     80426 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    4794	     78814 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5592	     73869 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5599	     75537 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4         	    5638	     72365 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4        	   55695	      7386 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4        	   42248	      7591 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4        	   50059	      7339 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4        	   55678	      7268 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4        	   55744	      7271 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4       	  535911	       764.6 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4       	  538160	       754.0 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4       	  528427	       765.1 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4       	  535128	       756.8 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4       	  533164	       782.0 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/app	5.927s
+
+### final run of every audit bench against the committed code, 2026-12-11T05:28:59+00:00
+### go test -run '^$' -bench 'BenchmarkFlowAudit' -benchmem -benchtime=200ms -count=1 ./internal/app
+BenchmarkFlowAuditFirstHit-4         	 7680706	        38.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditFirstNewFlow/max=256-4         	   54597	      5154 ns/op	       5 B/op	       0 allocs/op
+BenchmarkFlowAuditFirstNewFlow/max=1024-4        	   13428	     18440 ns/op	      29 B/op	       0 allocs/op
+BenchmarkFlowAuditFirstNewFlow/max=4096-4        	    3766	     72365 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=1-4    	 4649016	        54.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=1024-4 	 4321663	        59.99 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditHitCardinality/hot-keys=4096-4 	 3573015	        62.13 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=1-4      	    3732	     72719 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=2-4      	    3662	    146132 ns/op	       3 B/op	       0 allocs/op
+BenchmarkFlowAuditConcurrent/goroutines=4-4      	    3546	    202022 ns/op	       2 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=1-4     	    3733	     86115 ns/op	         0 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=10-4    	   32026	      7115 ns/op	         0.9000 hit-ratio	       0 B/op	       0 allocs/op
+BenchmarkFlowAuditMixedLoad/hits-per-new=100-4   	  360532	       759.6 ns/op	         0.9900 hit-ratio	       0 B/op	       0 allocs/op
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/app	4.326s

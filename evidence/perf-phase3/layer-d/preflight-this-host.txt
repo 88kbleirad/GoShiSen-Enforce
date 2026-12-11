@@ -1,0 +1,20 @@
+### scripts/bench-layer-d-preflight.sh on this host, as the unprivileged user, 2026-12-11T06:04:10+00:00
+### command: bash scripts/bench-layer-d-preflight.sh
+
+Layer D preflight — Linux 6.18.60-instabox x86_64, uid 1000
+  ok       privilege          unprivileged, but passwordless sudo works: prefix the commands with sudo
+  missing  nfnetlink_queue    kernel built without it (/proc/config.gz or /boot/config-*); no module and no runtime fix
+  ok       nf_tables          kernel config enables it
+  ok       nf_conntrack       kernel config enables it
+  ok       nf_defrag_ipv4     kernel config enables it
+  ok       nft                /usr/local/bin/nft
+  ok       ip                 /usr/bin/ip
+  missing  iperf3             no independent traffic generator (the repo probe is the harness, not a load generator)
+  unknown  perf               no perf(1); Go pprof (CPU/alloc profiles) is still available via the harness
+  ok       taskset            available (pin the measured process)
+  ok       cpus               4 vCPU
+  ok       memory             7 GiB
+  ok       loadavg            0.06 (must stay near idle for the whole run)
+  missing  queue_functional   nft could not install 'queue to N': /dev/stdin:4:31-40: Error: Could not process rule: No such file or directory
+VERDICT: BLOCKED (4 of 14 checks missing) — Layer D stays NOT RUN on this host.
+exit=1

@@ -120,9 +120,24 @@
   "title": "OpenWrt Package Downgrade Cleanup — Design (backlog #5)"
  },
  {
+  "slug": "docs-design-performance-phase3-layer-d",
+  "path": "../docs/design/performance-phase3-layer-d.md",
+  "title": "Layer D — end-to-end NFQUEUE measurement: environment specification"
+ },
+ {
+  "slug": "docs-design-performance-phase3",
+  "path": "../docs/design/performance-phase3.md",
+  "title": "Performance — Phase 3 Measurement (Baseline and Bottlenecks)"
+ },
+ {
   "slug": "docs-design-performance",
   "path": "../docs/design/performance.md",
   "title": "Performance — Baseline, Profile, Optimize"
+ },
+ {
+  "slug": "docs-design-policy-recovery",
+  "path": "../docs/design/policy-recovery.md",
+  "title": "Durable-policy recovery contract"
  },
  {
   "slug": "docs-design-signing-proposal",
@@ -380,6 +395,16 @@
   "title": "Proposal — v0.2.8 scope (after v0.2.7)"
  },
  {
+  "slug": "docs-release-proposal-v0.3.0-scope",
+  "path": "../docs/release/proposal-v0.3.0-scope.md",
+  "title": "Proposal — v0.3.0 scope (after v0.2.11)"
+ },
+ {
+  "slug": "docs-release-proposal-v0.3.1-scope",
+  "path": "../docs/release/proposal-v0.3.1-scope.md",
+  "title": "Proposal — v0.3.1 scope (after v0.3.0)"
+ },
+ {
   "slug": "docs-release-rc-signing-validation",
   "path": "../docs/release/rc-signing-validation.md",
   "title": "Release-Candidate Signing Validation — v0.2.1-rc.2"
@@ -543,6 +568,16 @@
   "slug": "docs-release-v0.2.9-notes",
   "path": "../docs/release/v0.2.9-notes.md",
   "title": "GoShiSen-Enforce v0.2.9 — Release Notes"
+ },
+ {
+  "slug": "docs-release-v0.3.0-notes",
+  "path": "../docs/release/v0.3.0-notes.md",
+  "title": "GoShiSen-Enforce v0.3.0 — Release Notes"
+ },
+ {
+  "slug": "docs-release-v0.3.1-notes",
+  "path": "../docs/release/v0.3.1-notes.md",
+  "title": "GoShiSen-Enforce v0.3.1 — Release Notes"
  },
  {
   "slug": "docs-release-v023-release-evidence",

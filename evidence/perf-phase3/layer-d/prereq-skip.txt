@@ -1,0 +1,26 @@
+### the repo's own root-gated suite, run AS ROOT on this host
+### command: sudo -E go test ./tests/integration/ -run TestQueueOverflowKernelDrop -v -count=1
+### date: 2026-12-11T05:21:17+00:00
+
+=== RUN   TestQueueOverflowKernelDrop
+    overflow_test.go:37: nftables queue rule failed (NFQUEUE unavailable): exit status 1 (/dev/stdin:4:35-44: Error: Could not process rule: No such file or directory
+                meta l4proto { tcp, udp } queue to 0
+                                          ^^^^^^^^^^)
+--- SKIP: TestQueueOverflowKernelDrop (0.02s)
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/integration	0.038s
+
+### kernel config (the actual blocker)
+CONFIG_NETFILTER_NETLINK=y
+# CONFIG_NETFILTER_NETLINK_QUEUE is not set
+CONFIG_NF_CONNTRACK=y
+CONFIG_NF_TABLES=y
+
+### modprobe
+modprobe: FATAL: Module nfnetlink_queue not found in directory /lib/modules/6.18.60-instabox
+
+### the same test as the unprivileged user (the older, weaker gate)
+    overflow_test.go:37: integration tests require root for CAP_NET_ADMIN
+--- SKIP: TestQueueOverflowKernelDrop (0.00s)
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/tests/integration	0.002s

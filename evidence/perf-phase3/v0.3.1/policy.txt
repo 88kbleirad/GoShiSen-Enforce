@@ -1,0 +1,55 @@
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkDecideSmallPolicyNew         	46915027	        26.54 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	39616908	        26.45 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	47683664	        26.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	47779134	        26.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	45037528	        26.63 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	39590320	        26.57 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew         	46155267	        26.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	57125229	        20.68 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	61088199	        20.49 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	52578789	        20.41 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	61309252	        20.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	61254153	        20.42 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	61291816	        20.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyEstablished 	61257721	        20.45 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  892866	      1343 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  893220	      1338 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  893691	      1339 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  895092	      1340 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  937807	      1335 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  937885	      1334 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideLargePolicy            	  749830	      1345 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	53348394	        20.24 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	57705480	        20.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	62224171	        20.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	62293299	        20.59 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	62373070	        20.15 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	51112242	        20.35 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideNoMatchDefaultDrop     	61144654	        20.30 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11278618	       106.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11266119	       106.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11252356	       107.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11264808	       106.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11271465	       106.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11365821	       106.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept         	11473039	       106.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	17086351	        68.11 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	16634342	        67.17 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	18062553	        66.39 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	17626674	        66.12 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	18402342	        66.59 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	17569107	        65.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished       	19050386	        66.22 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	301211967	         4.119 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	300663969	         3.990 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	299918964	         3.988 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	298517449	         4.014 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	298259906	         4.021 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	301580436	         4.004 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey                     	298020513	         4.007 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	58.673s

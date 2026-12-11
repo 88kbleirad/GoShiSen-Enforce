@@ -1,0 +1,34 @@
+File: packet.test
+Build ID: 56d0bec8d5ee8de1977ebe778948a4fbe08a2c50
+Type: cpu
+Time: 2026-12-11 04:00:29 UTC
+Duration: 2.43s, Total samples = 2.33s (95.94%)
+Showing nodes accounting for 2.12s, 90.99% of 2.33s total
+Dropped 9 nodes (cum <= 0.01s)
+Showing top 25 nodes out of 50
+      flat  flat%   sum%        cum   cum%
+     0.35s 15.02% 15.02%      0.35s 15.02%  time.runtimeNow
+     0.22s  9.44% 24.46%      2.25s 96.57%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.(*Backend).evaluate
+     0.19s  8.15% 32.62%      0.19s  8.15%  runtime.nanotime (inline)
+     0.15s  6.44% 39.06%      0.16s  6.87%  sync/atomic.(*Int32).Add (inline)
+     0.14s  6.01% 45.06%      0.14s  6.01%  internal/sync.(*Mutex).Unlock (inline)
+     0.12s  5.15% 50.21%      0.12s  5.15%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.parseNFQueueAttrs
+     0.10s  4.29% 54.51%      0.13s  5.58%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.(*Snapshot).Decide
+     0.10s  4.29% 58.80%      0.10s  4.29%  internal/runtime/maps.memHashAES
+     0.09s  3.86% 62.66%      0.19s  8.15%  github.com/88kbleirad/GoShiSen-Enforce/internal/metrics.(*Registry).ObservePacket
+     0.08s  3.43% 66.09%      0.50s 21.46%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.(*King).evalReadOnly
+     0.08s  3.43% 69.53%      0.08s  3.43%  sync.(*RWMutex).Lock
+     0.07s  3.00% 72.53%      0.91s 39.06%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.(*King).Process
+     0.06s  2.58% 75.11%      0.13s  5.58%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.Parse
+     0.05s  2.15% 77.25%      0.07s  3.00%  github.com/88kbleirad/GoShiSen-Enforce/internal/metrics.(*Registry).Counters
+     0.05s  2.15% 79.40%      0.06s  2.58%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.parseAttrs
+     0.03s  1.29% 80.69%      0.09s  3.86%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.applyCTInfo
+     0.03s  1.29% 81.97%      0.07s  3.00%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.parse4
+     0.03s  1.29% 83.26%      0.06s  2.58%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.newTupleKey
+     0.03s  1.29% 84.55%      0.06s  2.58%  internal/runtime/maps.(*Map).getWithKeySmall
+     0.03s  1.29% 85.84%      0.03s  1.29%  memeqbody
+     0.03s  1.29% 87.12%      0.15s  6.44%  sync.(*RWMutex).Unlock
+     0.03s  1.29% 88.41%      0.03s  1.29%  time.Duration.Seconds (inline)
+     0.02s  0.86% 89.27%      0.02s  0.86%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.(*Backend).evaluate.func1
+     0.02s  0.86% 90.13%      1.67s 71.67%  github.com/88kbleirad/GoShiSen-Enforce/internal/packet.benchDecider.decide
+     0.02s  0.86% 90.99%      0.03s  1.29%  github.com/88kbleirad/GoShiSen-Enforce/internal/policy.Rule.matches

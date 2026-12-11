@@ -1,0 +1,104 @@
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkParseIPv4TCP                 	73049044	        15.96 ns/op	2506.82 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	82783878	        15.81 ns/op	2530.51 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	82882892	        15.14 ns/op	2641.68 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	78533508	        15.60 ns/op	2564.00 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	82812660	        15.48 ns/op	2583.84 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	66809869	        15.70 ns/op	2547.18 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4TCP                 	82877100	        15.63 ns/op	2559.30 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	82040331	        15.75 ns/op	1777.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	81755569	        15.95 ns/op	1755.52 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	81942764	        15.97 ns/op	1753.66 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	81983184	        16.38 ns/op	1709.46 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	71150952	        16.52 ns/op	1694.54 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	81691976	        15.52 ns/op	1803.68 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4UDP                 	81845875	        15.42 ns/op	1815.55 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	66863035	        17.07 ns/op	3514.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	72710196	        17.14 ns/op	3499.65 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	69519727	        17.22 ns/op	3484.29 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	69715309	        17.16 ns/op	3497.01 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	69871390	        17.15 ns/op	3498.04 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	72712981	        17.40 ns/op	3449.21 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCP                 	72906990	        17.32 ns/op	3464.27 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        11.56 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        11.73 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        11.81 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        12.88 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        11.44 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	100000000	        11.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv4Truncated           	102921099	        11.60 ns/op	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	74869665	        16.02 ns/op	2996.47 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	74835969	        15.99 ns/op	3002.09 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	78610228	        15.94 ns/op	3011.86 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	78598627	        16.46 ns/op	2916.12 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	77759646	        16.24 ns/op	2955.32 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	73523419	        16.23 ns/op	2957.37 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6UDP                 	74167596	        16.49 ns/op	2910.95 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76657027	        16.55 ns/op	4109.81 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	71475460	        16.82 ns/op	4042.77 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76896271	        17.36 ns/op	3917.65 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76743835	        16.85 ns/op	4036.60 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76869288	        17.11 ns/op	3975.38 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76514288	        17.47 ns/op	3892.52 MB/s	       0 B/op	       0 allocs/op
+BenchmarkParseIPv6TCPHopByHop         	76689708	        16.99 ns/op	4002.11 MB/s	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4392620	       271.9 ns/op	9647557428510 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4298920	       273.3 ns/op	9240358732660 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4388205	       272.6 ns/op	9628173755115 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4238344	       273.5 ns/op	8981782050340 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4375549	       277.5 ns/op	9572716713475 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4474896	       273.0 ns/op	10012349342856 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept            	 4266253	       272.7 ns/op	9100459463131 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 4912260	       233.1 ns/op	12065156522190 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5401286	       236.0 ns/op	14586953328827 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5440638	       216.4 ns/op	14800279084479 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5415282	       218.7 ns/op	14662647692685 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5466741	       219.5 ns/op	14942636780652 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5465313	       221.5 ns/op	14934831291954 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineEstablishedReply     	 5082045	       228.7 ns/op	12913598314080 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5552737	       217.4 ns/op	15416446871953 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5583292	       219.4 ns/op	15586577570278 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5155681	       225.5 ns/op	13290525864721 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5163602	       222.7 ns/op	13331395389003 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5289981	       230.3 ns/op	13991952135171 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 4468951	       230.1 ns/op	9985763754676 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewDrop              	 5546570	       217.5 ns/op	15382222155735 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	100000000	        11.77 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	100000000	        11.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	102568191	        11.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	102391110	        11.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	101984432	        11.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	100000000	        11.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineMetricsOnly          	100000000	        12.12 ns/op	       0 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3291416	       361.6 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2810 p99-us	      42 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3279357	       358.9 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2800 p99-us	      42 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3360567	       366.7 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2800 p99-us	      41 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3549200	       335.0 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2810 p99-us	      39 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3572545	       335.8 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2810 p99-us	      38 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3538989	       334.2 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2810 p99-us	      39 B/op	       0 allocs/op
+BenchmarkPipelineLatencyPercentiles   	 3572227	       335.1 ns/op	         0.2700 p50-us	         0.2710 p95-us	         0.2810 p99-us	      38 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4393922	       278.2 ns/op	9653277468003 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4025660	       323.2 ns/op	8102971230630 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4234992	       282.0 ns/op	8967580737528 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4360929	       274.0 ns/op	9508853051985 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4447747	       274.5 ns/op	9891228911878 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4395908	       270.9 ns/op	9662005770186 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineIPv6NewAccept        	 4411248	       272.8 ns/op	9729556664376 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  161793	      7218 ns/op	13088568321 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  178720	      7333 ns/op	15970508560 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  179379	      7256 ns/op	16088502510 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  179148	      7368 ns/op	16047092526 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  162763	      7694 ns/op	13245978466 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  169542	      6984 ns/op	14372329653 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineLargePolicyNewAccept 	  169042	      6979 ns/op	14287683403 verdicts	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4334938	       273.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4385433	       271.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4390656	       272.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4423873	       270.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4388425	       270.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4527261	       275.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept        	 4224796	       294.5 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	119.452s
