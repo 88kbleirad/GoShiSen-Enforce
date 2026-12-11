@@ -125,7 +125,9 @@ Two facts matter:
 ## 5. Layer C — userspace pipeline
 
 Pipeline = attribute decode → parse → `applyCTInfo` → `King.Process` →
-metrics → verdict build; the in-test fake socket removes the netlink syscall.
+metrics → verdict build. The `Pipeline*` rows stop at the verdict and touch no
+socket; `HandlePacketNewAccept` also builds the netlink verdict message against
+the in-test fake socket, so no syscall is included anywhere in this table.
 
 | Benchmark | med ns/op | σ | B/op | allocs/op |
 | --- | ---: | ---: | ---: | ---: |
