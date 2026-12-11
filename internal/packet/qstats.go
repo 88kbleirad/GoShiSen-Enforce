@@ -58,10 +58,14 @@ func ParseLine(line string) (QueueStats, bool) {
 	}, true
 }
 
-// ParseQueueStats parses the whole proc file content and returns stats
-// for the named queue. fileNotFound is true when the file does not
-// exist (kernel without /proc/net/netfilter, or module not loaded).
-func ParseQueueStats(content string, queue int) (QueueStats, bool, error) {
+// ParseAllQueueStats parses the whole proc file and returns one entry per queue
+// number present, so a caller can account for more than one bound queue: the
+// daemon binds queue N for IPv4 and queue N+1 for IPv6 (see internal/hook). A
+// repeated queue number replaces the earlier line. Lines that are not well
+// formed are ignored, and a queue that is absent is simply absent from the map
+// — that is a normal state (not bound yet, or unbound again), not an error.
+func ParseAllQueueStats(content string) map[int]QueueStats {
+	out := map[int]QueueStats{}
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -71,32 +75,23 @@ func ParseQueueStats(content string, queue int) (QueueStats, bool, error) {
 		if !ok {
 			continue
 		}
-		if int(st.QueueNum) == queue {
-			return st, true, nil
-		}
+		out[int(st.QueueNum)] = st
 	}
-	return QueueStats{}, false, fmt.Errorf("queue %d not found in nfnetlink_queue stats", queue)
+	return out
 }
 
-// ReadQueueStats reads /proc/net/netfilter/nfnetlink_queue and returns
-// the stats for queue. It returns an error when the file is missing or
-// unreadable so callers can degrade silently (the kernel does not
-// support queue stats).
-func ReadQueueStats(path string, queue int) (QueueStats, error) {
+// ReadAllQueueStats reads /proc/net/netfilter/nfnetlink_queue once and returns
+// every queue's stats. A missing or unreadable file is an error so callers can
+// degrade silently (the kernel does not support queue stats); a missing queue
+// entry is not an error.
+func ReadAllQueueStats(path string) (map[int]QueueStats, error) {
 	// Bounded, fail-fast read (internal/safefile): /proc entries are regular
 	// files, but the path is operator-visible and the same defect class as
 	// the v0.2.7 anomaly sweep (a non-regular file such as a FIFO would block
 	// in open(), a device would stream without EOF) applies here too.
 	data, err := safefile.ReadBounded(path)
 	if err != nil {
-		return QueueStats{}, fmt.Errorf("read %s: %w", path, err)
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	st, found, err := ParseQueueStats(string(data), queue)
-	if err != nil {
-		return QueueStats{}, err
-	}
-	if !found {
-		return QueueStats{}, fmt.Errorf("queue %d not found in %s", queue, path)
-	}
-	return st, nil
+	return ParseAllQueueStats(string(data)), nil
 }
