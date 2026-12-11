@@ -13,6 +13,10 @@ name: Layer D bench
 # before this trigger was reduced to workflow_dispatch.
 
 on:
+  push:
+    # The overload validation is cheap enough to run on a branch push; the full
+    # matrix below is dispatch-only.
+    branches: ["perf/layer-d-overload"]
   workflow_dispatch:
     inputs:
       reps:
@@ -36,6 +40,8 @@ env:
 jobs:
   layerd:
     name: layer D (${{ matrix.path }})
+    # The full matrix costs ~50 minutes of runner time: manual dispatch only.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     # The core matrix plus qlen/sat is ~30-50 min of measurement per path; the
     # timeout is generous, not an expectation.
@@ -147,5 +153,73 @@ jobs:
           path: |
             layerd-${{ matrix.path }}.tar.gz
             summary-${{ matrix.path }}.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+  overload:
+    name: layer D overload validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Install measurement tooling
+        run: |
+          sudo apt-get $APT_BOUNDED update
+          sudo apt-get $APT_BOUNDED install -y --no-install-recommends \
+            nftables iproute2 procps kmod iperf3 curl jq
+      - name: Kernel / NFQUEUE preflight (must pass)
+        run: |
+          set -e
+          uname -r
+          grep -E 'CONFIG_NETFILTER_NETLINK_QUEUE' /boot/config-$(uname -r) || true
+          sudo modprobe nfnetlink_queue nf_conntrack nf_conntrack_netlink
+          sudo -E env "PATH=$PATH" bash scripts/bench-layer-d-preflight.sh
+      - name: Build the daemon under test
+        run: |
+          set -e
+          mkdir -p /tmp/layerd-bin
+          git fetch --quiet origin main
+          git worktree add /tmp/layerd-main origin/main
+          ( cd /tmp/layerd-main && go build -o /tmp/layerd-bin/goshisen-main ./cmd/goshisen )
+          git -C /tmp/layerd-main rev-parse HEAD > /tmp/layerd-bin/main.sha
+          echo "main sha: $(cat /tmp/layerd-bin/main.sha)"
+          sha256sum /tmp/layerd-bin/goshisen-main
+      - name: Overload validation
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          out="evidence/perf-phase3/layer-d/overload-$RUN_ID"
+          rc=0
+          # Hard ceiling: a hung phase must fail the job with its log, not eat
+          # the whole timeout-minutes budget.
+          sudo -E env "PATH=$PATH" timeout 1500 bash scripts/bench-layer-d.sh \
+            --path main \
+            --bin /tmp/layerd-bin/goshisen-main \
+            --out "$out" \
+            --points exhaust \
+            --keep-going \
+            --label "github-actions ubuntu-24.04 overload run $RUN_ID" || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" evidence/perf-phase3/layer-d
+          cat "$out/exhaust/exhaust.tsv" || true
+          exit "$rc"
+      - name: Package evidence
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          dir="evidence/perf-phase3/layer-d/overload-$RUN_ID"
+          if [ -d "$dir" ]; then
+            tar -czf "layerd-overload.tar.gz" -C evidence/perf-phase3/layer-d "overload-$RUN_ID"
+            ls -l layerd-overload.tar.gz
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        if: always()
+        with:
+          name: layerd-overload-${{ github.run_id }}
+          path: layerd-overload.tar.gz
           retention-days: 30
           if-no-files-found: warn

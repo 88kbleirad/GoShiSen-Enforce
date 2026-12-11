@@ -1,0 +1,42 @@
+version: 1
+default_action: DROP
+rules:
+  - id: allow-bench-tcp4
+    action: ACCEPT
+    protocol: tcp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 9001
+  - id: allow-bench-udp4
+    action: ACCEPT
+    protocol: udp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 9001
+  - id: allow-bench-tcp6
+    action: ACCEPT
+    protocol: tcp
+    src: fd00:99::/64
+    dst: fd00:99:1::/64
+    dst_port: 9002
+  - id: allow-bench-udp6
+    action: ACCEPT
+    protocol: udp
+    src: fd00:99::/64
+    dst: fd00:99:1::/64
+    dst_port: 9002
+  - id: allow-control
+    action: ACCEPT
+    protocol: tcp
+    dst_port: 8080
+  - id: allow-estab
+    action: ACCEPT
+    protocol: tcp
+    state: [ESTABLISHED]
+  # UDP return traffic: iperf3's UDP tests need the server's replies (the
+  # cookie handshake and the stream report). The equivalent nftables path gets
+  # these from its conntrack-established rule; the policy must say it.
+  - id: allow-estab-udp
+    action: ACCEPT
+    protocol: udp
+    state: [ESTABLISHED]

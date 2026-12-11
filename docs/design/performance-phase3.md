@@ -12,6 +12,21 @@ comes from raw logs under `evidence/perf-phase3/`, produced by
 Baseline tree: `main` @ `aa392e3` (+ benchmark-only additions, see §12).
 Comparison release: `v0.3.1` @ `13f930c` (clean worktree).
 
+## Status register (2026-12-11)
+
+| Phase 3 item | Status | Where the evidence is |
+| --- | --- | --- |
+| Microbenchmarks (layers A–C: baseline, profile, bottleneck) | **complete** | §2–§5, `evidence/perf-phase3/` |
+| Layer D on a shared stock-kernel runner | **complete within its documented scope** (runner-grade, relative-only — not acceptance) | `docs/design/performance-phase3-layer-d-results.md`, `evidence/perf-phase3/layer-d/runner-48741656478/` |
+| Kernel queue exhaustion validation (the four overload causes) | **complete** (verified: `queue_dropped > 0` with a stopped listener, checks green in CI) | results §8, `evidence/perf-phase3/layer-d/overload-*/` |
+| Dedicated-host performance validation | **BLOCKED** — needs an idle host with a stock kernel and a NIC in the path; the dev container has no `nfnetlink_queue`, and a shared runner cannot satisfy design §1/§6 | design §7 blocker summary, `scripts/bench-layer-d-preflight.sh` |
+| Physical NIC validation (topology T2) | **BLOCKED** — every executed run is namespaces + veth (T1), no NIC in the path | design §2, each `manifest.txt` |
+
+No row above is production evidence: per design §6, no throughput or latency
+number from a shared runner, a container with a shared kernel, or an emulated
+NIC may be presented as production performance. The performance claims that
+hold are relative ones (§2–§5, §8 of the Layer D results).
+
 ## 0. Scope, and what is *not* claimed
 
 | Layer | Scope | State |
@@ -19,7 +34,7 @@ Comparison release: `v0.3.1` @ `13f930c` (clean worktree).
 | A | Packet parsing (IPv4/IPv6 × TCP/UDP, ext. header, truncated) | **complete** |
 | B | Policy engine (rule counts 1/10/100/1000, first/last/no-match, stateful) | **complete** |
 | C | Userspace pipeline (attrs → parse → conntrack state → decide → metrics → verdict), audit gate | **complete** |
-| D | End-to-end NFQUEUE: pps, RTT percentiles, queue occupancy/overflow, CPU/RSS under load, saturation, recovery | **BLOCKED — NOT RUN** (§6); no host with NFQUEUE was available |
+| D | End-to-end NFQUEUE: pps, RTT percentiles, queue occupancy/overflow, CPU/RSS under load, saturation, recovery | **partially executed**: runner-grade on a shared stock-kernel host (design §7.1–7.2, results doc §3–§8); **acceptance BLOCKED** — no dedicated host with a NIC in the path (§6, status register) |
 
 Not claimed anywhere in this document: end-to-end firewall throughput, packets
 per second through the kernel path, latency under load, saturation behaviour, or
@@ -528,9 +543,16 @@ Each names the measurement that would confirm it, on the same harness.
 
 ## 11. Remaining limitations
 
-- **Layer D not run** (§6) — no pps, RTT, queue occupancy/overflow, saturation,
-  recovery-after-overload, or memory-growth-under-load numbers. No negative
-  control for "failed connection = enforcement" either.
+- **Layer D only on a shared runner** (§6, design §7.1–7.2): that execution gives
+  relative pps, queue occupancy and both overflow counters, the four overload
+  causes — including the kernel-queue-exhaustion case (`queue_dropped > 0`) — and
+  the positive/negative controls
+  (`docs/design/performance-phase3-layer-d-results.md` §2, §8). It is
+  runner-grade: per design §6 none of it may be presented as production
+  throughput or latency. RTT exists only as the daemon's verdict-latency bucket
+  bounds (no `--trip-times`), RSS was flat at ≈15.5 MiB across the matrix rather
+  than a dedicated memory-growth test, and the dedicated-host sweep is still
+  open.
 - **Single-socket, single-CPU model** for the layer A–C tables: `GOMAXPROCS=1`
   by pinning. Contention between the two per-family socket goroutines is
   therefore **not** in those numbers; the audit gate was measured separately
