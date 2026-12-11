@@ -234,7 +234,7 @@ rules:
     state: [ESTABLISHED]
   # UDP return traffic: iperf3's UDP tests need the server's replies (the
   # cookie handshake and the stream report). The equivalent nftables path gets
-  # these from `ct state established,related accept`; the policy must say it.
+  # these from its conntrack-established rule; the policy must say it.
   - id: allow-estab-udp
     action: ACCEPT
     protocol: udp
@@ -713,6 +713,157 @@ if has_point sat && [ "$fail_now" = 0 ]; then
       done
     done
   done
+fi
+
+
+# ------------------------------------------------------- overload validation --
+
+# Run one overload phase and record what the kernel dropped, which counter
+# moved, and whether enforcement held. Phases differ only in how the listener
+# is treated and what load is offered, which is what separates the four causes:
+#   userspace-saturation   listener running, load far above its capacity
+#   kernel-queue-exhaustion listener stopped (SIGSTOP), tiny queue_maxlen
+#   netlink-delivery-failure listener killed (SIGKILL), rules still installed
+exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 offered Mbit/s
+  local name=$1 qlen=$2 mode=$3 rate=$4 dir="$OUT/exhaust/$1"
+  mkdir -p "$dir"
+  log "exhaust phase $name (qlen=$qlen listener=$mode offered=${rate}M)"
+  local kd_before ud_before occ_before kd_after ud_after occ_after
+  qstats "$dir/q.before"
+  read -r occ_before kd_before ud_before _ < <(qsum "$dir/q.before")
+  metrics_get "$dir/metrics.before"
+
+  phase_record() { # qlen mode kd ud occ pos neg detail
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >>"$OUT/exhaust/exhaust.tsv"
+  }
+
+  case "$mode" in
+    running)
+      daemon_stop
+      if ! daemon_start "$qlen"; then
+        echo "daemon-start-failed" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+        return 1
+      fi
+      if [ "$rate" -gt 0 ]; then
+        iperf_client_udp 4 64 "$rate" "$DURATION" "$dir" || true
+      else
+        ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      fi
+      ;;
+    stopped)
+      daemon_stop
+      if ! daemon_start "$qlen"; then
+        echo "daemon-start-failed" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+        return 1
+      fi
+      ns_run "$NS_FW" pkill -STOP -f "$(basename "$BIN")" 2>/dev/null || true
+      # The listener is alive but not draining: the kernel queue must fill.
+      ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      sleep 0.5
+      ;;
+    killed)
+      daemon_stop
+      if ! daemon_start "$qlen"; then
+        echo "daemon-start-failed" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+        return 1
+      fi
+      kill -KILL "$DAEMON_PID" 2>/dev/null || true
+      wait "$DAEMON_PID" 2>/dev/null || true
+      DAEMON_PID=""
+      sleep 0.3
+      ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      sleep 0.5
+      ;;
+  esac
+
+  qstats "$dir/q.after"
+  read -r occ_after kd_after ud_after _ < <(qsum "$dir/q.after")
+  local kd_delta=$((kd_after - kd_before)) ud_delta=$((ud_after - ud_before))
+  metrics_get "$dir/metrics.after"
+  # Controls under pressure: the denied flow must never establish, and the
+  # positive control only succeeds while a listener is deciding.
+  local pos neg
+  pos=$(ctl_positive 4)
+  neg=$(ctl_negative 4)
+  read -r negv negms <<<"$neg"
+  if [ "$mode" = stopped ]; then
+    ns_run "$NS_FW" pkill -CONT -f "$(basename "$BIN")" 2>/dev/null || true
+    sleep 1.5
+    metrics_get "$dir/metrics.after-resume"
+  fi
+  if [ "$mode" = killed ]; then
+    daemon_stop || true
+  fi
+  {
+    echo "phase=$name"
+    echo "qlen=$qlen"
+    echo "listener=$mode"
+    echo "offered_mbit=$rate"
+    echo "kernel_dropped_delta=$kd_delta"
+    echo "user_dropped_delta=$ud_delta"
+    echo "occupancy_before=$occ_before"
+    echo "occupancy_after=$occ_after"
+    echo "positive_allowed_flow=$pos"
+    echo "negative_refused=$negv"
+    echo "negative_elapsed_ms=$negms"
+    echo "finished=$(date -u -Is)"
+  } >"$dir/phase.kv"
+  phase_record "$qlen" "$mode" "$kd_delta" "$ud_delta" "$occ_after" "$pos" "$negv" \
+    "kernel_delta=$kd_delta user_delta=$ud_delta"
+  log "  kernel_dropped +$kd_delta  user_dropped +$ud_delta  occ=$occ_after  pos=$pos  neg_refused=$negv"
+}
+
+run_exhaust() {
+  mkdir -p "$OUT/exhaust"
+  [ -f "$OUT/exhaust/exhaust.tsv" ] || \
+    printf 'phase\tqlen\tlistener\tkernel_dropped_delta\tuser_dropped_delta\toccupancy\tpositive\tnegative_refused\tdetail\n' >"$OUT/exhaust/exhaust.tsv"
+
+  # 1. Userspace processing saturation: the listener runs, the offered load is
+  #    far above what it can drain. Expect user drops with queue_dropped = 0.
+  exhaust_phase userspace-saturation 1024 running 2000 || RUN_FAILED=1
+
+  # 2. Kernel queue exhaustion: the listener is alive but stopped, and the queue
+  #    is tiny. Expect kernel drops (queue full) — the case Layer D never reached.
+  exhaust_phase kernel-queue-exhaustion 4 stopped 0 || RUN_FAILED=1
+
+  # 3. Netlink delivery failure: no listener at all, rules still installed.
+  #    Every queued packet must be dropped by the kernel (fail-closed).
+  exhaust_phase netlink-delivery-failure 1024 killed 0 || RUN_FAILED=1
+
+  # 4. Recovery: a fresh listener must decide traffic again.
+  daemon_stop
+  if daemon_start 1024; then
+    local pos neg
+    pos=$(ctl_positive 4)
+    read -r negv negms <<<"$(ctl_negative 4)"
+    mkdir -p "$OUT/exhaust/recovery"
+    {
+      echo "phase=recovery"
+      echo "qlen=1024"
+      echo "listener=running"
+      echo "positive_allowed_flow=$pos"
+      echo "negative_refused=$negv"
+      echo "negative_elapsed_ms=$negms"
+      echo "finished=$(date -u -Is)"
+    } >"$OUT/exhaust/recovery/phase.kv"
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' recovery 1024 running 0 0 0 "$pos" "$negv" "after-pressure" >>"$OUT/exhaust/exhaust.tsv"
+    log "  recovery: positive=$pos negative_refused=$negv"
+    [ "$pos" = 1 ] || RUN_FAILED=1
+  else
+    log "  recovery FAILED: the daemon did not restart after SIGKILL"
+    RUN_FAILED=1
+  fi
+}
+
+if has_point exhaust; then
+  if enforce_path; then
+    run_exhaust
+  else
+    log "note: exhaust points need an enforce path (skipped for $PATHNAME)"
+  fi
 fi
 
 if has_point ctl; then
