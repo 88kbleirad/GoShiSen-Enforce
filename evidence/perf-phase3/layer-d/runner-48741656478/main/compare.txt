@@ -1,0 +1,17 @@
+# Layer D comparison (base=main, equivalence margin ±3.0 %)
+
+Only a bootstrap CI that lies entirely inside (−margin, +margin) is `equivalent`; a CI
+entirely above +margin is a `regression`; anything else is `inconclusive` (wider intervals
+from few repetitions are not evidence of equivalence).
+
+| point | base median | new median | delta % | 95 % CI % | verdict | n base/new |
+|---|---:|---:|---:|---|---|---|
+
+## native
+
+
+## nft
+
+
+## v031
+

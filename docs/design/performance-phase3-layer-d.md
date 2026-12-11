@@ -173,3 +173,22 @@ the pre-declared ±3 % margin (`bench-phase3-compare.py --ci --margin-pct 3`).
 The next step is a dedicated host or VM with a stock distribution kernel (any
 Debian/Ubuntu kernel ships `nfnetlink_queue`) plus `iperf3`; provisioning paid
 infrastructure requires the maintainer's approval first.
+
+### 7.1 Partial execution on a shared runner (2026-12-11)
+
+Because the free stock-kernel GitHub runner is the only environment reachable
+from this workstation that has a real NFQUEUE, the plan was executed there in
+full: four paths × 42 points (native, nft) or 60 points (v031, main) × 5
+repetitions = 210 / 300 repetitions per shard, plus the controls. That run is
+`evidence/perf-phase3/layer-d/runner-48741656478/` and is reported in
+`docs/design/performance-phase3-layer-d-results.md`.
+
+It is **runner-grade**: per §6 none of its numbers may be presented as production
+throughput or latency, and per §1 the acceptance gate still requires a dedicated,
+idle host. What it does establish is the functional gate (real kernel queue, real
+verdicts, real `queue_user_dropped` losses, enforcement that stays fail-closed
+under saturation, controls that cannot be explained by an absent listener), and
+it produces the baseline curves the dedicated run has to confirm — plus two
+findings for follow-up: `queue_maxlen` is not the limiter (the kernel drops the
+backlog toward userspace, not the queue), and the daemon's overflow counter does
+not account for the IPv6 queue.

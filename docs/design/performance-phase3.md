@@ -1,7 +1,10 @@
 # Performance — Phase 3 Measurement (Baseline and Bottlenecks)
 
 **Status: layers A–C complete (measured, reproducible). Layer D and saturation
-validation are BLOCKED — NOT RUN (§6); Phase 3 is therefore not complete.**
+validation were executed on a shared runner only — runner-grade, relative-only,
+and NOT acceptance evidence (§6); the acceptance gate still requires a dedicated
+host, so Phase 3 is not complete.** Results:
+`docs/design/performance-phase3-layer-d-results.md`.
 This is a measurement phase: no production code changed. Every number below
 comes from raw logs under `evidence/perf-phase3/`, produced by
 `scripts/bench-phase3.sh` and reduced by `scripts/bench-phase3-compare.py`.
