@@ -1,0 +1,126 @@
+name: Layer D bench
+
+# Layer D (end-to-end NFQUEUE) measurement — docs/design/performance-phase3-layer-d.md.
+#
+# NOT a security gate: this workflow measures, it never blocks a merge. It runs
+# on a shared GitHub-hosted runner, which per §6 of the plan may NOT be presented
+# as production throughput or latency; the numbers are relative-only, and the
+# evidence records the runner as its environment. A dedicated, idle host is
+# still required for the acceptance-grade Layer D report.
+
+on:
+  workflow_dispatch:
+    inputs:
+      reps:
+        description: "repetitions per point"
+        default: "5"
+      points:
+        description: "comma list of point sets: core,qlen,sat,ctl (qlen/sat are added for enforce paths)"
+        default: "core,ctl"
+      udp_rates:
+        description: "offered UDP rates in Mbit/s"
+        default: "10,50,100,250,500,1000"
+      sat_rates:
+        description: "saturation UDP rates in Mbit/s"
+        default: "2000,4000"
+  push:
+    branches: ["perf/layer-d-bench"]
+
+permissions:
+  contents: read
+
+env:
+  APT_BOUNDED: "-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+
+jobs:
+  layerd:
+    name: layer D (${{ matrix.path }})
+    runs-on: ubuntu-24.04
+    # The core matrix plus qlen/sat is ~30-50 min of measurement per path; the
+    # timeout is generous, not an expectation.
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [native, nft, v031, main]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The v0.3.1 revision is measured from its own tag commit.
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Install measurement tooling
+        run: |
+          sudo apt-get $APT_BOUNDED update
+          sudo apt-get $APT_BOUNDED install -y --no-install-recommends \
+            nftables iproute2 procps kmod iperf3 curl jq
+      - name: Kernel / NFQUEUE preflight (must pass)
+        run: |
+          set -e
+          uname -r
+          echo "== kernel config =="
+          grep -E 'CONFIG_NETFILTER_NETLINK_QUEUE|CONFIG_NFT_QUEUE|CONFIG_NF_CONNTRACK|CONFIG_NF_TABLES|CONFIG_NET_NS' /boot/config-$(uname -r) || true
+          echo "== modules =="
+          sudo modprobe nfnetlink_queue
+          sudo modprobe nf_conntrack
+          sudo modprobe nf_conntrack_netlink
+          echo "== preflight =="
+          sudo -E env "PATH=$PATH" bash scripts/bench-layer-d-preflight.sh
+      - name: Build daemon binaries (main + v0.3.1)
+        run: |
+          set -e
+          mkdir -p /tmp/layerd-bin
+          git fetch --quiet origin main
+          git worktree add /tmp/layerd-main origin/main
+          ( cd /tmp/layerd-main && go build -o /tmp/layerd-bin/goshisen-main ./cmd/goshisen )
+          git worktree add /tmp/layerd-v031 v0.3.1
+          ( cd /tmp/layerd-v031 && go build -o /tmp/layerd-bin/goshisen-v031 ./cmd/goshisen )
+          git -C /tmp/layerd-main rev-parse HEAD > /tmp/layerd-bin/main.sha
+          git -C /tmp/layerd-v031 rev-parse HEAD > /tmp/layerd-bin/v031.sha
+          echo "main sha: $(cat /tmp/layerd-bin/main.sha)  v0.3.1 sha: $(cat /tmp/layerd-bin/v031.sha)"
+          sha256sum /tmp/layerd-bin/goshisen-main /tmp/layerd-bin/goshisen-v031
+          go version -m /tmp/layerd-bin/goshisen-main | head -3
+          go version -m /tmp/layerd-bin/goshisen-v031 | head -3
+      - name: Layer D matrix — ${{ matrix.path }}
+        run: |
+          set -e
+          out="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
+          bin=""
+          case "${{ matrix.path }}" in
+            v031|main) bin="/tmp/layerd-bin/goshisen-${{ matrix.path }}" ;;
+          esac
+          points="${{ inputs.points || 'core,ctl' }}"
+          if [ "${{ matrix.path }}" = v031 ] || [ "${{ matrix.path }}" = main ]; then
+            points="$points,qlen,sat"
+          fi
+          sudo -E env "PATH=$PATH" bash scripts/bench-layer-d.sh \
+            --path "${{ matrix.path }}" \
+            ${bin:+--bin "$bin"} \
+            --out "$out" \
+            --reps "${{ inputs.reps || '5' }}" \
+            --points "$points" \
+            --udp-rates "${{ inputs.udp_rates || '10,50,100,250,500,1000' }}" \
+            --sat-rates "${{ inputs.sat_rates || '2000,4000' }}" \
+            --label "github-actions ubuntu-24.04 run ${{ github.run_id }}"
+          sudo chown -R "$(id -u):$(id -g)" "$out"
+      - name: Reduce evidence
+        run: |
+          set -e
+          dir="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
+          python3 scripts/bench-layer-d-reduce.py "$dir"
+          tar -czf "layerd-${{ matrix.path }}.tar.gz" -C evidence/perf-phase3/layer-d "runner-${{ github.run_id }}-${{ matrix.path }}"
+          cp "$dir/summary.txt" "summary-${{ matrix.path }}.txt"
+      - name: Show summary
+        run: cat "summary-${{ matrix.path }}.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        if: always()
+        with:
+          name: layerd-${{ matrix.path }}-${{ github.run_id }}
+          path: |
+            layerd-${{ matrix.path }}.tar.gz
+            summary-${{ matrix.path }}.txt
+          retention-days: 30
+          if-no-files-found: warn
