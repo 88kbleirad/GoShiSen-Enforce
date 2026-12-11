@@ -232,6 +232,13 @@ rules:
     action: ACCEPT
     protocol: tcp
     state: [ESTABLISHED]
+  # UDP return traffic: iperf3's UDP tests need the server's replies (the
+  # cookie handshake and the stream report). The equivalent nftables path gets
+  # these from `ct state established,related accept`; the policy must say it.
+  - id: allow-estab-udp
+    action: ACCEPT
+    protocol: udp
+    state: [ESTABLISHED]
 YAML
 }
 
@@ -317,7 +324,7 @@ sampler_start() {
   ( while :; do
       qstats "$dir/q.txt"
       printf '%s %s\n' "$(date +%s.%N)" "$(qsum "$dir/q.txt")" >>"$dir/q.sum"
-      printf '%s %s\n' "$(date +%s.%N)" "$(proc_sample)" >>"$dir/cpu.sum"
+      { printf '%s %s\n' "$(date +%s.%N)" "$(proc_sample)" >>"$dir/cpu.sum"; } 2>/dev/null
       sleep 0.1
     done ) &
   SAMPLER_PID=$!
@@ -340,7 +347,7 @@ port_ready() { # $1 port; any bound socket in the server namespace
   needle=$(printf ':%04X' "$port")
   for f in /proc/net/tcp /proc/net/tcp6 /proc/net/udp /proc/net/udp6; do
     out=$(ns_run "$NS_S" cat "$f" 2>/dev/null || true)
-    printf '%s\n' "$out" | awk -v n="$needle" '$0 ~ n {found=1} END {exit !found}' && return 0
+    awk -v n="$needle" '$2 ~ n {found=1} END {exit !found}' <<<"$out" && return 0
   done
   return 1
 }
@@ -509,8 +516,11 @@ run_point() { # kind family proto payload qlen offered_mbit
     if [ "$rc" != 0 ]; then
       printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$PATHNAME" "$fam" "$proto" "$pay" "$qlen" "$rate" "$rep" "failed" >>"$POINTS_TSV"
       RUN_FAILED=1
+      log "point $name rep $rep failed (rc=$rc); client output:"
+      head -5 "$dir/cli.stdout" 2>/dev/null | while IFS= read -r line; do log "  | $line"; done
+      [ -s "$dir/cli.json" ] && log "  | $(python3 -c 'import json,sys; print((json.load(open(sys.argv[1])).get("error") or "no error field")[:200])' "$dir/cli.json" 2>/dev/null)"
       if [ "$KEEP_GOING" != 1 ]; then
-        log "point $name rep $rep failed (rc=$rc); raw artifacts in $dir"
+        log "raw artifacts in $dir"
         return 1
       fi
     else
@@ -599,7 +609,7 @@ manifest_write() {
     echo "qlens: $QLENS"
     echo "points: $POINTS"
     echo "ports: metrics=$METRICS_PORT measure4=$PORT4 measure6=$PORT6 control=$PORT_CTL deny=$PORT_DENY"
-    echo "policy: default DROP; ACCEPT tcp/udp dport $PORT4 (v4) and $PORT6 (v6) client->server; ACCEPT tcp dport $PORT_CTL; ACCEPT tcp ESTABLISHED"
+    echo "policy: default DROP; ACCEPT tcp/udp dport $PORT4 (v4) and $PORT6 (v6) client->server; ACCEPT tcp dport $PORT_CTL; ACCEPT tcp ESTABLISHED; ACCEPT udp ESTABLISHED"
     echo "controls: denied-port listener up for the whole run; a policy DROP is a dial timeout, an RST is not"
     echo "queue_functional: $QUEUE_CHECK"
     echo "daemon_affinity: $([ "$(nproc)" -ge 4 ] && echo "cpu$(( $(nproc) - 1 ))" || echo unpinned)"
@@ -624,11 +634,18 @@ topo_up
 queue_functional() {
   local ns="gsh_bd_probe_$$"
   ip netns add "$ns" 2>/dev/null || { echo absent; return 0; }
-  if printf 'table ip qprobe { chain c { type filter hook forward priority 0; policy accept; meta l4proto { tcp, udp } queue to 0 } }\n' |
-    ip netns exec "$ns" nft -f - >/dev/null 2>&1; then
+  if ip netns exec "$ns" nft -f - <<'NFT' >/dev/null 2>"$OUT/meta/queue-probe.err"
+table ip qprobe {
+  chain c {
+    type filter hook forward priority 0; policy accept;
+    meta l4proto { tcp, udp } queue to 0
+  }
+}
+NFT
+  then
     echo ok
   else
-    echo fail
+    echo "fail"
   fi
   ip netns del "$ns" 2>/dev/null || true
 }

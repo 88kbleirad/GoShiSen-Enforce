@@ -86,7 +86,6 @@ jobs:
           go version -m /tmp/layerd-bin/goshisen-v031 | head -3
       - name: Layer D matrix — ${{ matrix.path }}
         run: |
-          set -e
           out="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
           bin=""
           case "${{ matrix.path }}" in
@@ -96,6 +95,8 @@ jobs:
           if [ "${{ matrix.path }}" = v031 ] || [ "${{ matrix.path }}" = main ]; then
             points="$points,qlen,sat"
           fi
+          rc=0
+          # --keep-going: one failed point must not hide the rest of the evidence.
           sudo -E env "PATH=$PATH" bash scripts/bench-layer-d.sh \
             --path "${{ matrix.path }}" \
             ${bin:+--bin "$bin"} \
@@ -104,17 +105,26 @@ jobs:
             --points "$points" \
             --udp-rates "${{ inputs.udp_rates || '10,100' }}" \
             --sat-rates "${{ inputs.sat_rates || '2000,4000' }}" \
-            --label "github-actions ubuntu-24.04 run ${{ github.run_id }}"
-          sudo chown -R "$(id -u):$(id -g)" "$out"
-      - name: Reduce evidence
+            --keep-going \
+            --label "github-actions ubuntu-24.04 run ${{ github.run_id }}" || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" evidence/perf-phase3/layer-d
+          exit "$rc"
+      - name: Reduce and package evidence
+        if: always()
         run: |
-          set -e
           dir="evidence/perf-phase3/layer-d/runner-${{ github.run_id }}-${{ matrix.path }}"
-          python3 scripts/bench-layer-d-reduce.py "$dir"
-          tar -czf "layerd-${{ matrix.path }}.tar.gz" -C evidence/perf-phase3/layer-d "runner-${{ github.run_id }}-${{ matrix.path }}"
-          cp "$dir/summary.txt" "summary-${{ matrix.path }}.txt"
+          if [ -d "$dir" ]; then
+            python3 scripts/bench-layer-d-reduce.py "$dir" || true
+            cp "$dir/summary.txt" "summary-${{ matrix.path }}.txt" 2>/dev/null || true
+            tar -czf "layerd-${{ matrix.path }}.tar.gz" \
+              -C evidence/perf-phase3/layer-d "runner-${{ github.run_id }}-${{ matrix.path }}"
+            ls -l "layerd-${{ matrix.path }}.tar.gz"
+          else
+            echo "no evidence directory: $dir" >&2
+          fi
       - name: Show summary
-        run: cat "summary-${{ matrix.path }}.txt"
+        if: always()
+        run: cat "summary-${{ matrix.path }}.txt" 2>/dev/null || echo "no summary"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
         if: always()
         with:
