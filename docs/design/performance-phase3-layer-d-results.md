@@ -204,31 +204,32 @@ margin** (2 rows here), and `inconclusive` is never reported as equivalence.
    metrics), kernel queue exhaustion (`queue_dropped` 0 everywhere — reached
    only with the listener stopped, §8).
 
-## 8. Overload validation — the four causes, separated
+## 8. Overload validation — the four causes separated, both recoveries covered
 
 The matrix above never reached kernel queue exhaustion (§5.1, §9 Task 3). A
 separate phase set does it on purpose — one cause per phase, with the daemon's
 `queue_maxlen` and the listener's state as the only variables (`--points
-exhaust`, workflow job *layer D overload validation*). Run `48786446143`,
-harness `d2ab6bd`, same runner class:
+exhaust`, workflow job *layer D overload validation*). Run `48794894697`,
+harness `c04ec50`, same runner class; rows appear in execution order:
 
 | phase | listener | qlen | offered | kernel `queue_dropped` | `queue_user_dropped` | occupancy (phase end) | positive control | negative control |
 |---|---|---:|---|---:|---:|---:|---|---|
-| userspace-saturation | running | 1024 | 2000 Mbit/s UDP | 0 | 1 341 211 | 0 | **completes** | refused, 8012 ms |
+| userspace-saturation | running (load stopped before the controls) | 1024 | 2000 Mbit/s UDP | 0 | 1 294 431 | 0 | **completes** | refused, 8012 ms |
 | kernel-queue-exhaustion | SIGSTOPped | 4 | 4000-datagram flood | **3 996** | 0 | **4** | refused | refused, 8012 ms |
-| netlink-delivery-failure | SIGKILLed, rules kept | 1024 | 4000-datagram flood | unreadable | 0 | — (no queue) | refused | refused, 8008 ms |
-| recovery | fresh daemon | 1024 | — | — | — | — | **completes** | refused, 8012 ms |
+| recovery-resume | the *same* daemon after SIGCONT | 4 | — | — | — | — | **completes** | refused, 8012 ms |
+| netlink-delivery-failure | SIGKILLed, rules kept | 1024 | 4000-datagram flood | unreadable | 0 | — (no queue) | refused | refused, 8012 ms |
+| recovery-restart | a *fresh* daemon process | 1024 | — | — | — | — | **completes** | refused, 8012 ms |
 
-Raw evidence: `evidence/perf-phase3/layer-d/overload-48786446143/`. Per phase
+Raw evidence: `evidence/perf-phase3/layer-d/overload-48794894697/`. Per phase
 `q.before`/`q.after` are the kernel's own rows (`queue_total`,
 `queue_dropped`, `queue_user_dropped`), `ruleset.before`/`after` the queue rule
-and its packet counter, `phase.kv` every recorded value, `metrics.*` the
+and its nft packet counter, `phase.kv` every recorded value, `metrics.*` the
 daemon's counters (empty where the daemon could not answer) and `flood.out`
-what the generator actually sent. A refusal of 8 008–8 012 ms is a policy DROP;
-a refusal in milliseconds would be an RST and no evidence of enforcement.
-`occupancy` above is `queue_total` at the end of the phase: the saturation phase
-drains before its snapshot, which is why 0 there does not contradict §5's ≈165
-peak, while the stopped phase's 4 is `queue_maxlen` itself.
+what the generator actually sent. `occupancy` is `queue_total` at the end of the
+phase: the saturation phase drains before its snapshot, which is why 0 there
+does not contradict §5's ≈165 peak, while the stopped phase's 4 is
+`queue_maxlen` itself. The `recovery-resume` controls are the `resume_*` fields
+of the kernel-queue-exhaustion directory.
 
 What this establishes:
 
@@ -240,23 +241,40 @@ What this establishes:
    `queue_maxlen` therefore *does* bound the backlog once the listener stops
    draining it; it is not a limiter only while the listener runs (§7.5).
 2. **Enforcement stays fail-closed in every phase**, and the queue rule's own
-   counter accounts for the traffic: 2 084 082 packets in the saturation phase,
+   counter accounts for the traffic: 2 039 919 packets in the saturation phase,
    4 000 (the whole flood) in each of the two stopped-listener phases.
 3. **Under userspace saturation the allowed control still completes** while a
    denied flow is refused: saturation costs throughput, it does not disable
    enforcement (§2's fail-closed requirement, now also at qlen 1024 with 2 000
-   Mbit/s offered).
-4. **A listener killed with the rules left installed leaves no per-queue counter
+   Mbit/s offered). That control runs *after* the load stops, which is also the
+   load-decrease recovery case for the same daemon; §3's post-load
+   `recovery_positive` covers it per repetition on the matrix paths.
+4. **A negative control has to be a drop, not an RST.** Every refusal in the
+   table is 8 012 ms — the 8 s dial timeout, i.e. the packets were dropped. A
+   closed port answers in milliseconds, so a fast refusal now fails the run
+   instead of passing as "enforcement" (the same ≥1 s rule `run_controls`
+   applies). The denied-port listener is up throughout (it is a `listen-echo`
+   process on the denied port), so "refused" cannot be explained by an absent
+   listener either.
+5. **Both recovery paths are covered, with live controls.** `recovery-resume`
+   brings the *stopped* daemon back with SIGCONT and requires it to decide
+   traffic again: the allowed flow completes and the denied flow is dropped (a
+   metrics scrape alone is not accepted as recovery). `recovery-restart` starts
+   a *different* process after the kill and is held to the same two controls;
+   the two are recorded as separate rows so "the same daemon recovered" cannot be
+   confused with "a new daemon was healthy".
+6. **A listener killed with the rules left installed leaves no per-queue counter
    to read** — after SIGKILL the queue instance is gone, so
    `/proc/net/netfilter/nfnetlink_queue` has no row and the harness reports the
    delta as `n/a` rather than a fabricated 0. The observables that remain are
    the surviving rule (`packets 4000` on the IPv4 `queue to 0` rule), a refused
-   allowed control, and a restarted daemon that decides traffic again — the
+   allowed control, and the fresh daemon that decides traffic again — the
    fail-closed-by-absence claim stated in terms of what can be measured.
-5. **A phase that produces no signal now fails the run**: no user drops under
+7. **A phase that produces no signal now fails the run**: no user drops under
    saturation, no kernel drops with a stopped listener, no packets on the queue
-   rule, or an allowed flow decided with no listener (fail-open) each mark the
-   run failed instead of being recorded as a row of zeros.
+   rule, an allowed flow decided with no listener (fail-open), or a negative
+   control that refused too fast to be a drop each mark the run failed instead of
+   being recorded as a row of zeros or a vacuous pass.
 
 Scope is unchanged: runner-grade functional evidence, not acceptance throughput
 (§0; design §6).

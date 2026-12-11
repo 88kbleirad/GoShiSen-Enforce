@@ -1,14 +1,17 @@
 # HELP goshisen_packets_total Packets decided, by action and protocol.
 # TYPE goshisen_packets_total counter
-goshisen_packets_total{action="drop",protocol="udp"} 4
+goshisen_packets_total{action="accept",protocol="tcp"} 29
+goshisen_packets_total{action="accept",protocol="udp"} 745459
 # HELP goshisen_packets_by_state_total Packets decided, by state.
 # TYPE goshisen_packets_by_state_total counter
-goshisen_packets_by_state_total{state="new"} 4
+goshisen_packets_by_state_total{state="new"} 2
+goshisen_packets_by_state_total{state="established"} 745486
 # HELP goshisen_active_policy_version Active policy version (0 when none).
 # TYPE goshisen_active_policy_version gauge
 goshisen_active_policy_version 0
 # HELP goshisen_backend_errors_total Backend errors (receive/send/parse/panic).
 # TYPE goshisen_backend_errors_total counter
+goshisen_backend_errors_total{kind="receive"} 2756
 # HELP goshisen_flow_offload_active 1 when flow offloading is configured in nftables (established flows bypass the queue; enforcement is not applied to them), 0 otherwise.
 # TYPE goshisen_flow_offload_active gauge
 goshisen_flow_offload_active 0
@@ -29,18 +32,18 @@ goshisen_flowtable_hits_packets -1
 # TYPE goshisen_policy_updates_total counter
 # HELP goshisen_queue_overflow_total Packets dropped by the kernel before reaching the daemon, by cause. fail-closed by design.
 # TYPE goshisen_queue_overflow_total counter
-goshisen_queue_overflow_total{cause="kernel_drop"} 4010
+goshisen_queue_overflow_total{cause="user_drop"} 1252775
 # HELP goshisen_packet_verdict_latency_seconds Per-packet processing latency.
 # TYPE goshisen_packet_verdict_latency_seconds histogram
-goshisen_packet_verdict_latency_seconds_bucket{le="0.0001"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.0005"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.001"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.005"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.01"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.05"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.1"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="0.5"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="1"} 4
-goshisen_packet_verdict_latency_seconds_bucket{le="+Inf"} 4
-goshisen_packet_verdict_latency_seconds_sum 3.179e-06
-goshisen_packet_verdict_latency_seconds_count 4
+goshisen_packet_verdict_latency_seconds_bucket{le="0.0001"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.0005"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.001"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.005"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.01"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.05"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.1"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="0.5"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="1"} 745488
+goshisen_packet_verdict_latency_seconds_bucket{le="+Inf"} 745488
+goshisen_packet_verdict_latency_seconds_sum 0.13092354800028982
+goshisen_packet_verdict_latency_seconds_count 745488

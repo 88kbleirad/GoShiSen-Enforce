@@ -12,7 +12,7 @@ a dedicated, idle host.
 | --- | --- |
 | workflow | `.github/workflows/bench-layer-d.yml` |
 | run | `48741656478` (matrix) — https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/48741656478 |
-| run | `48786446143` (overload validation) — https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/48786446143 |
+| run | `48794894697` (overload validation) — https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/48794894697 |
 | runner | GitHub-hosted `ubuntu-24.04` (4 vCPU, 16 GiB, virtualised, shared) |
 | kernel | stock Ubuntu kernel, `CONFIG_NETFILTER_NETLINK_QUEUE=m` (see each `manifest.txt`) |
 | harness | `scripts/bench-layer-d.sh`, reduced by `scripts/bench-layer-d-reduce.py` |
@@ -36,7 +36,7 @@ layer-d/
                                 uploaded: raw/<point>/repN/ with the iperf3 JSON
                                 and stdout, metrics and queue snapshots, sampler
                                 series and the control outcomes of that run
-  overload-48786446143/
+  overload-48794894697/
     manifest.txt                environment + provenance (same shape as above)
     exhaust/exhaust.tsv         one row per overload phase
     exhaust/<phase>/phase.kv    every value the phase recorded
@@ -81,13 +81,17 @@ occupancy/drop columns, the controls, and the fail-closed-under-saturation rows.
   DROP; a refusal in a few milliseconds would be a TCP RST and would not be
   evidence of enforcement.
 
-## Overload validation (`overload-48786446143/`)
+## Overload validation (`overload-48794894697/`)
 
 Four phases, one cause each, run by `--points exhaust` on the same topology:
 `userspace-saturation` (listener running, 2000 Mbit/s of 64-byte UDP),
 `kernel-queue-exhaustion` (listener SIGSTOPped, `queue_maxlen` 4),
 `netlink-delivery-failure` (listener SIGKILLed, queue rule left installed) and
-`recovery` (fresh daemon). Reading rules:
+`recovery-restart` (fresh daemon). Two recovery rows are recorded in addition:
+`recovery-resume` (the *same* daemon, after SIGCONT — the row appears between
+the stopped and killed phases, and its controls live in the
+kernel-queue-exhaustion directory as `resume_*`) and `recovery-restart` (a
+*different* process). Reading rules:
 
 - `kernel_dropped_delta` is `queue_dropped` (the queue filled); `user_dropped_delta`
   is `queue_user_dropped` (the kernel's backlog toward the listening socket
@@ -102,6 +106,14 @@ Four phases, one cause each, run by `--points exhaust` on the same topology:
 - The positive control is an allowed flow: it must complete while the listener
   decides, and must be refused in the two no-listener phases — that refusal is
   the fail-closed property, not a failure of the phase.
+- A refusal only counts when it took a drop, not an RST: every negative control
+  (phase-level and after SIGCONT) must show `>= 1000 ms`, because a closed port
+  answers in milliseconds. A fast refusal fails the run instead of passing as
+  "enforcement".
+- `resume_*` in the kernel-queue-exhaustion `phase.kv` is the same daemon after
+  SIGCONT: `resume_positive_allowed_flow` must be 1 (it decides traffic again)
+  and `resume_negative_refused`/`resume_negative_elapsed_ms` must show a drop.
+  Its tsv row is `recovery-resume`.
 - `metrics.after` is empty for the stopped and killed phases: a frozen or dead
   daemon cannot answer `/metrics`, and the phase does not pretend otherwise.
 
@@ -114,7 +126,7 @@ packets on the queue rule, or an allowed flow decided with no listener).
 gh run download 48741656478 --dir /tmp/layerd      # or unpack the tarballs here
 python3 scripts/bench-layer-d-reduce.py /tmp/layerd/runner-48741656478-{native,nft,v031,main}
 
-gh run download 48786446143 --dir /tmp/layerd-ovl  # the overload run
+gh run download 48794894697 --dir /tmp/layerd-ovl  # the overload run
 cat /tmp/layerd-ovl/*/exhaust/exhaust.tsv
 ```
 

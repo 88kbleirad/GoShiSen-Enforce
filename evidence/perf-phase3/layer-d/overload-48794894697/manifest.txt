@@ -1,5 +1,5 @@
-date: 2026-12-11T12:57:30+00:00
-label: github-actions ubuntu-24.04 overload run 48786446143
+date: 2026-12-11T13:50:01+00:00
+label: github-actions ubuntu-24.04 overload run 48794894697
 harness: scripts/bench-layer-d.sh
 topology: T1 (namespaces + veth, no NIC in the path)
 path: main
@@ -9,13 +9,13 @@ kernel_nfqueue: CONFIG_NETFILTER_NETLINK_QUEUE=m
 uid: 0
 virt: amazon
 cpus: 4
-memory_kib: 16078388
+memory_kib: 16078396
 cpu_model: Intel(R) Xeon(R) 6975P-C
-loadavg_after: 0.02 0.25 0.16 1/309 5446
+loadavg_after: 0.01 0.21 0.15 1/308 5502
 nft: nftables v1.0.9 (Old Doc Yak #3)
 iperf3: iperf 3.16 (cJSON 1.7.15)
 go: go version go1.27.5 linux/amd64
-git_head: d2ab6bdea56170bf85a19caeaed32589d0ea081a
+git_head: c04ec509415326e3f539ccfb24bdc166cac1e687
 daemon_binary: /tmp/layerd-bin/goshisen-main
 daemon_sha256: 3ef826d861a82239258491e526bd7b59caa46d84590e3fdb0efbb9223df0fc25
 daemon_go_version: /tmp/layerd-bin/goshisen-main: go1.27.5

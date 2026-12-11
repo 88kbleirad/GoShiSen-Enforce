@@ -1,7 +1,0 @@
-time=2026-12-11T12:54:23.634Z level=INFO msg="goshisen starting" version=dev interface=gsh-bd-fw1 policy_file=/home/runner/work/GoShiSen-Enforce/GoShiSen-Enforce/evidence/perf-phase3/layer-d/overload-48786446143/meta/policy.yaml config_sources="interface=flag policy_file=flag log_level=flag log_json=default api_host=default allow_non_loopback_api_host=default api_port=flag metrics_port=flag require_token_for_reads=default metrics_token_required=default policy_dir=flag queue_maxlen=flag queue_num=default hook_scope=default"
-time=2026-12-11T12:54:23.635Z level=INFO msg="policy loaded" rules=7 default_action=DROP
-time=2026-12-11T12:54:23.643Z level=INFO msg="nftables hook installed" table=goshisen nat_enabled=false scope=forward-all
-time=2026-12-11T12:54:23.643Z level=INFO msg="NFQUEUE bound" queue=0 maxlen=4
-time=2026-12-11T12:55:27.422Z level=WARN msg="kernel queue dropped packets before userspace (fail-closed)" kernel_dropped=4010 user_dropped=0 queue_total=0 queue_maxlen=4
-time=2026-12-11T12:55:28.939Z level=INFO msg="shutdown signal received, stopping queue"
-time=2026-12-11T12:55:29.425Z level=INFO msg="queue stopped; hook left in place (fail-closed)" packets=4 accepted=0 dropped=4 parse_errors=0 receive_errors=0
