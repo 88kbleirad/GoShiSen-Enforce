@@ -1,0 +1,36 @@
+# toolchain A/B — this side: go1.27.4 (GOTOOLCHAIN=go1.27.4), taskset -c 2, 3 rounds x 4 samples x 200ms, alternating with the other toolchain
+# tree: the Phase 3 worktree (go.mod toolchain go1.27.4 + the benchmark additions), head 7e7e6d9
+# consume: python3 scripts/bench-phase3-compare.py evidence/perf-phase3/compare/interleaved-toolchain-1.27.4-policy.txt evidence/perf-phase3/compare/interleaved-toolchain-1.27.5-policy.txt --ci
+# toolchain A/B on the measured tree (perf branch worktree, head 7e7e6d9 on go.mod toolchain go1.27.4 + the Phase 3 bench additions)
+# this side: GOTOOLCHAIN=go1.27.4-policy (see the file name); taskset -c 2; 3 rounds x 4 samples x 200ms, alternating
+# go 
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkKingProcessNewAccept 	 1970066	       114.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2177668	       110.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2134441	       116.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2155944	       110.1 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	0.955s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkKingProcessNewAccept 	 2103136	       116.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2196630	       108.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2176198	       109.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2117937	       113.9 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	0.966s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkKingProcessNewAccept 	 2188891	       108.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2179498	       114.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2224650	       107.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept 	 2244248	       111.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	0.980s

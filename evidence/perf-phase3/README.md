@@ -5,8 +5,9 @@ ranked bottlenecks, recommended experiments and limitations live in
 `docs/design/performance-phase3.md`; this directory is the evidence it cites.
 
 Nothing here is an end-to-end NFQUEUE measurement: layer D is NOT RUN on this
-host (no `CAP_NET_ADMIN`, no `nfnetlink_queue`, no traffic generator). See
-`layer-d/`.
+host. Root is available, but the kernel is built without NFQUEUE
+(`CONFIG_NETFILTER_NETLINK_QUEUE is not set`), so the queue rule cannot be
+installed and there is no traffic generator either. See `layer-d/`.
 
 ## Layout
 
@@ -18,8 +19,12 @@ host (no `CAP_NET_ADMIN`, no `nfnetlink_queue`, no traffic generator). See
 | `main-aa392e3-r2/` | the **same revision run twice**: the noise floor used to calibrate the 3σ rule |
 | `v0.3.1/` | the release checkout (worktree at tag `v0.3.1`, commit `13f930c`) measured with the same harness |
 | `compare/*.txt` | statistical tables from `scripts/bench-phase3-compare.py` (noise floor, release comparison, interleaved A/B) |
+| `compare/*-ci.txt` | the same tables with the 95 % bootstrap CI of the median difference and whether it excludes 0 |
 | `compare/interleaved-*.txt` | the raw alternating A/B logs behind the release comparison |
-| `layer-d/env.txt`, `layer-d/prereq-skip.txt` | why layer D is NOT RUN, and the root-gated skip the integration suite emits here |
+| `compare/interleaved-toolchain-*.txt` | go1.27.4 vs go1.27.5 on one tree, pinned and interleaved |
+| `compare/benchmark-code-parity.txt` | deletions=0 check: the benchmarks shared with `v0.3.1` are unmodified |
+| `audit-concurrency.txt` | the audit gate under 1/2/4 goroutines, high flow cardinality, and the mixed-load amortization |
+| `layer-d/env.txt`, `layer-d/prereq-skip.txt` | why layer D is NOT RUN (as root), with the kernel config and the skip the suite emits |
 
 ## Headline numbers (median of 7 runs, `taskset -c 2`, `GOMAXPROCS=1`)
 
@@ -33,9 +38,14 @@ host (no `CAP_NET_ADMIN`, no `nfnetlink_queue`, no traffic generator). See
 | Pipeline NEW accept (in process, no netlink syscall) | 273.0 | 0 allocs/op, ≈3.66 M packets/s/core |
 | Pipeline, 1000-rule tail | 7256 | 0 allocs/op |
 | Audit gate, per packet / per new flow at `max=4096` | 32 / ~70 000 | full-table eviction under the mutex |
+| Audit gate, saturated, 1 / 2 / 4 goroutines | 71 500 / 143 216 / ~205 000 | the scan holds the lock: per-op cost grows with the number of deciders |
+| Audit gate, 1 new flow per 100 audited packets | 765 | amortized onto every packet of a `log: true` rule |
 
 `main` vs `v0.3.1`: no regression demonstrable in layers A–C — every row is
-within the ±3.1 % noise floor measured between two runs of one revision.
+within the ±3.1 % noise floor measured between two runs of one revision, and
+the interleaved A/B agrees. The *sequential* comparison cannot support a claim
+of that size at all: the same-revision noise floor's bootstrap CI excludes 0 on
+4 of 14 rows. See `docs/design/performance-phase3.md` §2 and §7.
 
 ## Reproduce
 
@@ -55,6 +65,8 @@ python3 scripts/bench-phase3-compare.py evidence/perf-phase3/v0.3.1/packet.txt \
 # the audit gate, which the harness packages do not cover
 taskset -c 2 go test -run '^$' -bench BenchmarkFlowAuditFirst -benchmem \
   -benchtime=500ms -count=5 ./internal/app
+go test -run '^$' -bench 'BenchmarkFlowAudit(Concurrent|HitCardinality|MixedLoad)' \
+  -benchmem -benchtime=300ms -count=5 ./internal/app
 ```
 
 Interpretation rule: a delta below the noise floor (~3 % here) is not a result.

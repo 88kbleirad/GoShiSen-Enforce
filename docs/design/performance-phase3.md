@@ -45,7 +45,9 @@ comparable to the other runs in this directory (§7). Manifests:
   `go test -bench` output per package. `--repo DIR` measures a different
   checkout with the same harness — that is how `v0.3.1` was measured.
 - **Reduction** `scripts/bench-phase3-compare.py`: median, population σ,
-  coefficient of variation, and the 3σ rule from `docs/design/performance.md`.
+  coefficient of variation, the 3σ rule from `docs/design/performance.md`, and
+  (`--ci`) the 95 % bootstrap CI of the median difference (10 000 resamples,
+  fixed seed).
 - **Noise floor**: the *same* revision was measured twice
   (`main-aa392e3` vs `main-aa392e3-r2`, 41 benchmark rows). 5 of 41 rows are
   flagged "moved" by the 3σ rule at deltas of +1.5 %…+3.1 %. Any single-run
@@ -55,8 +57,26 @@ comparable to the other runs in this directory (§7). Manifests:
   samples per side (`-benchtime=300ms`), so drift in the shared host affects
   both sides equally.
 - Comparison validity: the benchmark bodies common to both trees are identical
-  (only appended benchmarks and the import block differ), so the two sides run
-  the same code under the same policy fixtures.
+  (only appended benchmarks and the import block differ — `deletions=0` for
+  every shared benchmark file, `compare/benchmark-code-parity.txt`), so the two
+  sides run the same code under the same policy fixtures.
+- **What the sample size supports.** The 3σ rule and a CI ask different
+  questions, and neither rescues a sequential design on this host. The
+  bootstrap CI over the *same-revision* noise floor excludes 0 for 4 of 14
+  benchmark rows (`compare/noise-floor-packet-ci.txt`), including
+  `PipelineNewAccept` at −2.9 % with CI [−11.20, −4.00] ns. A 7×1 s run on a
+  shared host therefore cannot attribute a few-percent shift to a revision:
+  run-to-run drift alone produces "significant" differences of that size.
+  What this design *does* support:
+  - **Large effects** (the rule walk at ≈6.5 ns/rule, a 326× rule-position
+    factor, a 70 µs eviction scan, 23 % of CPU in two clock reads): far outside
+    the floor, with per-cell σ ≤ 1 % of the median.
+  - **Equivalence inside ±3 %** for `v0.3.1` vs `main`: supported by the
+    interleaved A/B (§7), whose CI for `PipelineNewAccept` is [−13.35, +1.35] ns
+    (includes 0) while the same pair measured sequentially showed CI
+    [+3.90, +10.90] ns.
+  - **Not supported**: any claim of a 2–4 % difference from the sequential
+    7-run tables alone, in either direction, at these sample sizes.
 
 ## 3. Layer A — packet parsing
 
@@ -171,6 +191,23 @@ The sink of the once-per-flow log line is bounded (`maxAuditedFlows/auditFlowTTL
 ≈ 13.7 lines/s), but the *eviction* that keeps it bounded is O(max) and runs
 under `flowAudit.mu`, which both socket goroutines share (§9 B2).
 
+Under concurrency and high flow cardinality (unpinned, `GOMAXPROCS` set by the
+benchmark — `evidence/perf-phase3/audit-concurrency.txt`):
+
+| Case | median ns/op | note |
+| --- | ---: | --- |
+| hit, hot keys = 1 / 1024 / 4096 | 57 / 58 / 60 | flat: cardinality does not slow the lookup |
+| new flow, saturated, 1 goroutine | 71 500 | one full-table scan per call |
+| new flow, saturated, 2 goroutines | 143 216 | per-op cost **doubles**: the scan holds the lock, so the second goroutine only queues |
+| new flow, saturated, 4 goroutines | 202 849–212 686 | 3× single-goroutine latency; aggregate throughput stays ~14 k/s |
+| mixed, 1 new flow per 10 audited packets | 7 268–7 591 | amortized |
+| mixed, 1 new flow per 100 audited packets | 754–782 | amortized — **~2.8× the whole 273 ns pipeline** |
+
+The mixed numbers are the ones that matter for a real deployment: a policy with
+a `log: true` rule, a saturated table and one new flow per 100 audited packets
+pays ≈0.76 µs *per packet* on top of the decision. The `hit-ratio` metric the
+benchmark reports (0.90 and 0.99) confirms the mix actually measured.
+
 ### 5.2 Profiles (main, 2.4 s CPU profile per benchmark)
 
 | Profile | Shape |
@@ -182,17 +219,27 @@ under `flowAudit.mu`, which both socket goroutines share (§9 B2).
 ## 6. Layer D — end-to-end NFQUEUE: NOT RUN
 
 Prerequisites on this host (recorded in
-`evidence/perf-phase3/layer-d/env.txt`): uid 1000, `CapEff=0`, `nfnetlink_queue`
-not loaded (`/proc/net/netfilter/` has no `nfnetlink_queue` entry), `nft`
-present but unusable without `CAP_NET_ADMIN`, **no traffic generator
-(`iperf3` missing)** and **no `benchstat`**. The root-gated integration suite
-skips here, with the reason captured in
+`evidence/perf-phase3/layer-d/env.txt`): the box **does** provide root
+(`sudo` works, `sudo id` returns uid 0) and `nft` 1.1.7, `ip`, netns and
+conntrack are present — but the kernel was built without NFQUEUE:
+`/proc/config.gz` has `CONFIG_NETFILTER_NETLINK_QUEUE is not set`
+(`CONFIG_NF_TABLES=y`, `CONFIG_NF_CONNTRACK=y`), there is no
+`nfnetlink_queue` module in `/lib/modules/6.18.60-instabox/`, and
+`modprobe nfnetlink_queue` fails. Privilege is therefore **not** the blocker;
+the kernel is, and it cannot be changed from inside the box. The root-gated
+integration suite skips even as root, with the reason recorded in
 `evidence/perf-phase3/layer-d/prereq-skip.txt`:
 
 ```
---- SKIP: TestQueueOverflowKernelDrop (0.00s)
-    overflow_test.go:37: integration tests require root for CAP_NET_ADMIN
+--- SKIP: TestQueueOverflowKernelDrop (0.09s)
+    overflow_test.go:37: nftables queue rule failed (NFQUEUE unavailable):
+      Could not process rule: No such file or directory  (queue to 0)
 ```
+
+Also missing: **no traffic generator** (`iperf3` absent; the repo's
+`tests/integration/probe` can drive TCP/UDP flows but is the harness, not a
+load generator) and **no `benchstat`** (the comparison script covers median,
+σ, the 3σ rule and bootstrap CIs instead).
 
 Consequently NOT RUN, and **not** substituted by microbenchmarks:
 
@@ -200,16 +247,33 @@ Consequently NOT RUN, and **not** substituted by microbenchmarks:
 | --- | --- |
 | Packets/s and throughput (TCP/UDP, IPv4/IPv6) | netlink round trip + kernel copy, neither in the pipeline bench |
 | RTT and latency percentiles through the queue | in-process p50/p95/p99 (§5) excludes kernel scheduling |
-| Queue occupancy, `queue_dropped`/`queue_user_dropped` under saturation | `/proc/net/netfilter/nfnetlink_queue`, root + nftables hook |
+| Queue occupancy, `queue_dropped`/`queue_user_dropped` under saturation | `/proc/net/netfilter/nfnetlink_queue`, a hook, and a kernel with NFQUEUE |
 | Queue lengths 256 / 1024 / 4096 | `queue_maxlen` (config range 1..65535, default 1024) |
 | CPU/RSS under offered load, recovery after load decreases | needs the real socket and a generator |
-| Overload never yields an unauthorized ACCEPT | `tests/integration/overflow_test.go` (root-gated) |
+| Overload never yields an unauthorized ACCEPT | `tests/integration/overflow_test.go` (needs NFQUEUE) |
 
-The enforcement-correctness half of that last row is covered without root by
-`TestFailClosedNeverRequestsFailOpen` and `TestEvaluatePanicSafety`
+The enforcement-correctness half of that last row is covered without a kernel
+queue by `TestFailClosedNeverRequestsFailOpen` and `TestEvaluatePanicSafety`
 (`internal/packet/capture_test.go`); load-driven overflow evidence is only
-available with the privileged suite. Privileged numbers must be produced on a
-dedicated runner or a lab host, not on this shared container.
+available where NFQUEUE exists.
+
+**Candidate environments, ranked** (none of them used here):
+
+1. A dedicated Linux host or VM whose kernel has `nfnetlink_queue` (any stock
+   Debian/Ubuntu kernel does) with `iperf3` — the only environment that yields
+   production-representative pps/RTT. The repo's own privileged CI job
+   (`integration (real netns lab, privileged)`, ubuntu-24.04) proves such a
+   kernel exists and the netns lab runs there, but a CI runner is shared and
+   time-boxed, so its numbers are not throughput evidence.
+2. The in-repo QEMU OpenWrt lab (`scripts/lab.sh`, CI job `openwrt e2e (QEMU
+   lab, privileged)`) — NFQUEUE works inside the guest, but under QEMU TCG the
+   numbers measure emulation: usable for correctness/saturation *shape*, never
+   for throughput or latency claims.
+3. A cloud VM from a provider that allows nested/`NET_ADMIN` networking — same
+   requirement as (1): the kernel must expose NFQUEUE.
+
+`sudo`-in-a-container or Docker cannot fix this: the missing code is in the
+kernel, not in the namespace.
 
 ## 7. `v0.3.1` vs `main` under equivalent conditions
 
@@ -220,18 +284,31 @@ bodies byte-identical. Full tables:
 7-run comparison (9 common packet + 7 common policy benchmarks): the only rows
 the 3σ rule flags are `PipelineNewAccept` +3.1 % and `DecideLargePolicy`
 −1.1 % — both inside the ±3.1 % noise floor measured between two identical
-revisions (§2).
+revisions (§2). The bootstrap CI agrees with the flag and is just as
+uninformative: `PipelineNewAccept` +3.9…+10.9 ns *excluding* 0, while the
+same-revision noise floor (a run that moves nothing) flags the same benchmark
+at −2.9 % with CI [−11.2, −4.0] ns (`compare/noise-floor-packet-ci.txt`).
 
 Interleaved A/B (12 samples/side, 3 alternating rounds of 4,
 `evidence/perf-phase3/compare/interleaved-*.txt`):
 
-| Benchmark | v0.3.1 | main | Δ | verdict |
-| --- | ---: | ---: | ---: | --- |
-| PipelineNewAccept | 264.70 | 261.35 | −1.3 % | within noise |
-| DecideSmallPolicyNew | 26.77 | 26.23 | −2.1 % | within noise |
-| KingProcessNewAccept | 109.30 | 108.60 | −0.6 % | within noise |
-| KingProcessEstablished | 67.05 | 67.34 | +0.4 % | within noise |
-| TupleKey | 4.12 | 4.07 | −1.2 % | within noise |
+| Benchmark | v0.3.1 | main | Δ | 95 % CI of Δ | verdict |
+| --- | ---: | ---: | ---: | --- | --- |
+| PipelineNewAccept | 264.70 | 261.35 | −1.3 % | [−13.35, +1.35] ns | within noise |
+| DecideSmallPolicyNew | 26.77 | 26.23 | −2.1 % | — | within noise |
+| KingProcessNewAccept | 109.30 | 108.60 | −0.6 % | — | within noise |
+| KingProcessEstablished | 67.05 | 67.34 | +0.4 % | — | within noise |
+| TupleKey | 4.12 | 4.07 | −1.2 % | — | within noise |
+
+Toolchain stability of these numbers: the Phase 3 runs above were taken under
+**go1.27.4** (the pin at the time). Re-measuring the same tree under the
+go1.27.5 pin that the repo now carries (a separate security change, PR #263)
+moves nothing outside the floor — pinned, interleaved, 12 samples/side:
+`PipelineNewAccept` 268.15 → 273.65 (+2.1 %, CI [−12.00, +19.25] ns),
+`HandlePacketNewAccept` 287.10 → 290.70 (+1.3 %, CI [−4.25, +9.20] ns),
+`KingProcessNewAccept` 110.90 → 112.70 (+1.6 %), all "within noise" with CIs
+that include 0 (`compare/interleaved-toolchain-*.txt`). The report's numbers
+are therefore not tied to the toolchain that has just been replaced.
 
 **Conclusion: no performance regression from `v0.3.1` to `main` is demonstrable
 in layers A–C on this host; the two revisions are equivalent within the ±3 %
@@ -263,6 +340,14 @@ reproductions of the original numbers; the zero-allocation claim is the one that
 reproduces exactly.
 
 ## 9. Ranked bottlenecks (observation → hypothesis → evidence → alternatives)
+
+Ranked by "how much worse than the 273 ns pipeline this can make a packet,
+multiplied by how ordinary the trigger is": B1 (any policy with hundreds of
+rules, walked per packet) > B2 (a `log: true` rule plus 4096 flows in 5
+minutes — conditional, but its measured worst case is the largest single
+number in this report and it serializes both deciders) > B3 (every packet) >
+B4 (every stateful packet) > B5 (every audited packet). B1 and B2 are the two
+worth fixing first; the rest are refinements.
 
 ### B1 — The rule walk is linear; a stateful rule at the tail of a large policy costs 6.7 µs **high confidence**
 
@@ -297,15 +382,32 @@ reproduces exactly.
   clean linear relationship between `max` and per-op cost.
   `BenchmarkFlowAuditFirstHit` is 32 ns, so the cost is entirely the full-table
   case, not the lookup.
+- **Under concurrency** (`BenchmarkFlowAuditConcurrent`, `GOMAXPROCS` = N,
+  saturated table, every call a new flow): 71.5 µs at 1 goroutine, **143 µs at
+  2**, 203–213 µs at 4 — the per-op cost grows with the number of deciders, i.e.
+  the scan holds the lock essentially all the time and the aggregate rate stays
+  flat (~14 k scans/s). Both socket goroutines are deciders, so the second one
+  does not overlap with the first: it waits.
+- **Under high flow cardinality**: the *lookup* does not degrade with the table
+  (57 → 60 ns as the hot keys go 1 → 4096); it is the eviction scan that does,
+  because a high-cardinality workload is what keeps the table saturated. Mixing
+  the two the way traffic does (`BenchmarkFlowAuditMixedLoad`, hit-ratio
+  reported by the benchmark): 7.3–7.6 µs per call at one new flow per 10
+  audited packets, 754–782 ns at one per 100 — the last is ~2.8× the entire
+  273 ns decision pipeline, amortized onto *every* packet of a `log: true` rule.
 - **Alternatives**: (a) map growth/rehash — the table is pre-filled to `max`
   before timing, and B/op is ≤16; (b) the benchmark's key distribution — keys
   are distinct ports in one /24, which does not affect iteration cost;
-  (c) `runtime` GC assist — profiles show no allocation on the hit path.
+  (c) `runtime` GC assist — profiles show no allocation on the hit path;
+  (d) mutex handoff (not the scan) dominating at 2+ goroutines — possible in
+  part: the 2-goroutine *median* per-op cost doubling is consistent with full
+  serialization, but a queueing-only explanation cannot produce the 70 µs
+  single-goroutine number, which is the scan itself.
 - **Trigger**: needs a policy rule with `log: true` *and* 4096 distinct flows
   within 5 minutes (a port sweep or a busy NAT — plausible on an edge gateway).
   The gate runs only for packets whose verdict carries `Log`, so policies that
   do not use `log: true` never pay it.
-- **Reproduce**: `go test -run '^$' -bench BenchmarkFlowAuditFirst -benchmem -benchtime=500ms -count=5 ./internal/app`.
+- **Reproduce**: `go test -run '^$' -bench BenchmarkFlowAuditFirst -benchmem -benchtime=500ms -count=5 ./internal/app` and `go test -run '^$' -bench 'BenchmarkFlowAudit(Concurrent|HitCardinality|MixedLoad)' -benchmem -benchtime=300ms -count=5 ./internal/app`.
 
 ### B3 — Two clock reads per packet are the largest single CPU user in the pipeline profile **high confidence**
 
@@ -392,13 +494,18 @@ Each names the measurement that would confirm it, on the same harness.
 - **Layer D not run** (§6) — no pps, RTT, queue occupancy/overflow, saturation,
   recovery-after-overload, or memory-growth-under-load numbers. No negative
   control for "failed connection = enforcement" either.
-- **Single-socket, single-CPU model**: `GOMAXPROCS=1` by pinning. Contention
-  between the two per-family socket goroutines (accepted-set mutex, metrics
-  mutex, audit mutex) is therefore **not** measured.
-- **Shared container**: ±3 % noise floor measured between identical revisions;
-  absolute values are not portable to other hardware.
+- **Single-socket, single-CPU model** for the layer A–C tables: `GOMAXPROCS=1`
+  by pinning. Contention between the two per-family socket goroutines is
+  therefore **not** in those numbers; the audit gate was measured separately
+  under concurrency (§5.1, §9 B2), and the accepted-set and metrics mutexes were
+  not.
+- **Shared container**: the same-revision noise floor is ±3 % and its bootstrap
+  CI excludes 0 on 4 of 14 rows (§2) — the drift, not the sample size, is what
+  limits the sequential design. Absolute values are not portable to other
+  hardware.
 - **No `benchstat`** on the host; the comparison uses the repo's own
-  median + σ + 3σ rule, calibrated against the noise-floor run.
+  median + σ + 3σ rule plus a bootstrap CI, both calibrated against the
+  noise-floor run.
 - **`v0.3.1` measured from a worktree** at tag commit `13f930c` (clean); its
   benchmark files lack the benches added in this phase, so 20 of the 27 policy
   rows have no v0.3.1 counterpart.
@@ -407,6 +514,10 @@ Each names the measurement that would confirm it, on the same harness.
   (`goshisen_flow_offload_state` is the observability for that, unchanged here).
 - **Curves**: latency is a single operating point (in-process percentiles), not
   a curve against offered load; throughput is derived (1/ns), not measured.
+- **Toolchain**: measured under go1.27.4, the pin in force during the runs. The
+  go1.27.5 security change (PR #263) does not move the numbers
+  outside the floor (§7), so no re-measurement is required for these
+  conclusions — but a future report should state its toolchain.
 
 ## 12. Files (this phase)
 
@@ -419,14 +530,18 @@ Benchmarks (test-only; no production file changed):
 - `internal/packet/pipeline_bench_test.go` — added `PipelineIPv6NewAccept`,
   `PipelineLargePolicyNewAccept`, `HandlePacketNewAccept`.
 - `internal/app/logaudit_bench_test.go` — audit gate hit/new-flow at three
-  table bounds.
+  table bounds, plus hit-vs-cardinality, concurrent new-flow at 1/2/4
+  goroutines, and the mixed-load amortization.
 
 Harness and evidence:
 
-- `scripts/bench-phase3.sh` (`--repo` for a release checkout), `scripts/bench-phase3-compare.py`.
+- `scripts/bench-phase3.sh` (`--repo` for a release checkout),
+  `scripts/bench-phase3-compare.py` (`--ci` for the bootstrap interval).
 - `evidence/perf-phase3/main-aa392e3/` (7 runs + pprof profiles),
   `main-aa392e3-r2/` (noise floor), `v0.3.1/` (release comparison),
-  `compare/` (statistical tables), `layer-d/` (NOT RUN prerequisites).
+  `audit-concurrency.txt` (contention/cardinality/mixed load),
+  `compare/` (statistical tables, CI output, benchmark-code parity,
+  interleaved A/B and toolchain A/B logs), `layer-d/` (NOT RUN prerequisites).
 
 ## 13. Reproduction
 
@@ -441,15 +556,23 @@ scripts/bench-phase3.sh --repo /tmp/p3-v031 --label v0.3.1 --count 7 --pin 2 \
 # noise floor: repeat the same revision and compare
 scripts/bench-phase3.sh --label main-r2 --count 7 --pin 2
 
-# statistics
-python3 scripts/bench-phase3-compare.py evidence/perf-phase3/main-r2/packet.txt \
+# statistics (add --ci for the 95% bootstrap interval of the median difference)
+python3 scripts/bench-phase3-compare.py --ci evidence/perf-phase3/main-r2/packet.txt \
         evidence/perf-phase3/main/packet.txt
 
 # the audit gate (not part of the harness pipelines)
 taskset -c 2 go test -run '^$' -bench BenchmarkFlowAuditFirst -benchmem \
   -benchtime=500ms -count=5 ./internal/app
+go test -run '^$' -bench 'BenchmarkFlowAudit(Concurrent|HitCardinality|MixedLoad)' \
+  -benchmem -benchtime=300ms -count=5 ./internal/app
 
-# layer D (privileged host only — NOT RUN here)
+# toolchain A/B on one tree (the go.mod pin vs the pin that replaced it)
+taskset -c 2 env GOTOOLCHAIN=go1.27.4 go test -run '^$' -bench BenchmarkPipelineNewAccept \
+  -benchmem -benchtime=200ms -count=4 ./internal/packet
+taskset -c 2 env GOTOOLCHAIN=go1.27.5 go test -run '^$' -bench BenchmarkPipelineNewAccept \
+  -benchmem -benchtime=200ms -count=4 ./internal/packet
+
+# layer D (needs a kernel with NFQUEUE — NOT RUN here)
 sudo go test ./tests/integration/ -run 'TestQueueOverflowKernelDrop' -v -count=1
 ```
 
@@ -457,9 +580,10 @@ Acceptance gates from the Phase 3 brief:
 
 | Gate | State |
 | --- | --- |
-| Results reproducible | harness + manifests + noise floor; §2, §13 |
-| main vs v0.3.1 under equivalent conditions | §7 |
-| Microbenchmarks and e2e clearly separated | §0, §6 (nothing in this document is an e2e number) |
-| Claims supported by raw evidence | `evidence/perf-phase3/` (§12) |
-| Enforcement correctness under saturation | **NOT RUN** (root-gated); unit-level fail-closed tests named in §6 |
-| Security invariants unchanged | no production code changed; §12 lists test-only additions |
+| Results reproducible | harness + per-run manifests + noise floor + parity check + CI tool; §2, §7, §13 |
+| main vs v0.3.1 under equivalent conditions | §7 (byte-identical shared benches, pinned, interleaved) |
+| Microbenchmarks and e2e clearly separated | §0, §6 (nothing in this document is an e2e number; layer D NOT RUN) |
+| Claims supported by raw evidence | `evidence/perf-phase3/` (§12), every table traced to a file |
+| Enforcement correctness under saturation | **NOT RUN** — this kernel has no NFQUEUE (§6); unit-level fail-closed tests named there |
+| Security invariants unchanged | no production code changed; §12 lists test-only additions. The separate S-005 toolchain remediation is PR #263, not this PR |
+| Performance claims independent of the toolchain pin | §7 toolchain A/B (go1.27.4 vs go1.27.5) |

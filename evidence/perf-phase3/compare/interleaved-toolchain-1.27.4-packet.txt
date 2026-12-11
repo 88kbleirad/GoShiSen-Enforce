@@ -1,0 +1,48 @@
+# toolchain A/B — this side: go1.27.4 (GOTOOLCHAIN=go1.27.4), taskset -c 2, 3 rounds x 4 samples x 200ms, alternating with the other toolchain
+# tree: the Phase 3 worktree (go.mod toolchain go1.27.4 + the benchmark additions), head 7e7e6d9
+# consume: python3 scripts/bench-phase3-compare.py evidence/perf-phase3/compare/interleaved-toolchain-1.27.4-packet.txt evidence/perf-phase3/compare/interleaved-toolchain-1.27.5-packet.txt --ci
+# toolchain A/B on the measured tree (perf branch worktree, head 7e7e6d9 on go.mod toolchain go1.27.4 + the Phase 3 bench additions)
+# this side: GOTOOLCHAIN=go1.27.4-packet (see the file name); taskset -c 2; 3 rounds x 4 samples x 200ms, alternating
+# go 
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept     	  941974	       248.0 ns/op	443657979325 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  970030	       248.0 ns/op	470479585465 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  969301	       248.9 ns/op	469772698951 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  964754	       259.2 ns/op	465375622635 verdicts	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  923907	       276.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  923205	       281.0 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  920712	       291.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  919850	       296.5 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	2.026s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept     	  951486	       301.8 ns/op	452663279841 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  912442	       286.4 ns/op	416275657903 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  959620	       293.4 ns/op	460435752010 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  960313	       265.7 ns/op	461101009141 verdicts	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  911121	       287.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  915639	       280.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  908523	       287.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  906835	       289.4 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	2.133s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept     	  953994	       265.8 ns/op	455052753015 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  963588	       275.7 ns/op	464251398666 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  956938	       279.5 ns/op	457865646391 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept     	  959662	       270.5 ns/op	460476056953 verdicts	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  913311	       287.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  916764	       282.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  823954	       301.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkHandlePacketNewAccept 	  918134	       286.6 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	2.084s

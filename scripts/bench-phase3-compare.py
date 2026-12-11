@@ -12,6 +12,7 @@ before trusting a call (see the Phase 3 methodology, "noise floor").
 """
 
 import argparse
+import random
 import re
 import statistics
 import sys
@@ -67,6 +68,25 @@ def stats(v):
     return m, sd, min(v), max(v), (100.0 * sd / m if m else 0.0)
 
 
+def boot_ci(a, b, resamples=10000, seed=20261211):
+    """95% bootstrap CI of (median(b) - median(a)), fixed seed.
+
+    The 3-sigma rule only says whether a shift is larger than the spread of
+    single runs; this says how precisely the *difference* is estimated at the
+    sample sizes in hand, which is what a claim like "no regression" needs.
+    """
+    rng = random.Random(seed)
+    diffs = []
+    for _ in range(resamples):
+        ra = [a[rng.randrange(len(a))] for _ in a]
+        rb = [b[rng.randrange(len(b))] for _ in b]
+        diffs.append(statistics.median(rb) - statistics.median(ra))
+    diffs.sort()
+    lo = diffs[int(0.025 * resamples)]
+    hi = diffs[int(0.975 * resamples) - 1]
+    return lo, hi
+
+
 def print_metrics(sides, names):
     """Print the median of each reported metric, per benchmark."""
     rows = []
@@ -92,6 +112,9 @@ def main():
     ap.add_argument("new", nargs="?", help="comparison log (e.g. main)")
     ap.add_argument("--sigma", type=float, default=3.0,
                     help="significance threshold in combined sigma (default 3)")
+    ap.add_argument("--ci", action="store_true",
+                    help="add the 95%% bootstrap CI of the median difference "
+                         "(10k resamples, fixed seed) and whether it excludes 0")
     args = ap.parse_args()
 
     a = load(args.base)
@@ -109,8 +132,11 @@ def main():
         print_metrics({args.base: a}, sorted(a))
         return 0
 
-    print(f"{'benchmark':40} {'base med':>10} {'new med':>10} {'delta%':>8} "
-          f"{'base σ':>8} {'new σ':>8} {'verdict':>12} {'allocs':>7}")
+    head = (f"{'benchmark':40} {'base med':>10} {'new med':>10} {'delta%':>8} "
+            f"{'base σ':>8} {'new σ':>8} {'verdict':>12} {'allocs':>7}")
+    if args.ci:
+        head += f" {'Δ 95% CI':>22} {'excludes0':>10}"
+    print(head)
     only_a = sorted(set(a) - set(b))
     only_b = sorted(set(b) - set(a))
     for name in sorted(set(a) & set(b)):
@@ -122,8 +148,13 @@ def main():
         allocs = a[name].get("allocs/op")
         if allocs is None:
             allocs = b[name].get("allocs/op")
-        print(f"{name:40} {ma:>10.2f} {mb:>10.2f} {delta:>+8.1f} "
-              f"{sa:>8.2f} {sb:>8.2f} {verdict:>12} {str(allocs):>7}")
+        row = (f"{name:40} {ma:>10.2f} {mb:>10.2f} {delta:>+8.1f} "
+               f"{sa:>8.2f} {sb:>8.2f} {verdict:>12} {str(allocs):>7}")
+        if args.ci:
+            lo, hi = boot_ci(a[name]["ns"], b[name]["ns"])
+            row += f" {'[' + format(lo, '+.2f') + ', ' + format(hi, '+.2f') + ']':>22}"
+            row += f" {('yes' if (lo > 0 or hi < 0) else 'no'):>10}"
+        print(row)
     if only_a:
         print(f"\nonly in {args.base}: {', '.join(only_a)}")
     if only_b:
