@@ -132,6 +132,51 @@ fi
 
 ns_run() { local ns=$1; shift; ip netns exec "$ns" "$@"; }
 
+# bounded(): run a shell function under a deadline. `timeout` needs an
+# executable, so `timeout N some_function ...` dies with "No such file or
+# directory", and `bash -c "$(declare -f some_function)"` loses the caller's
+# variables (PROBE, NS_C, the ports) — both were used here and both silently
+# produced zero-valued results. The watchdog takes the command and its children
+# down.
+bounded() { # $1 seconds, rest: command
+  local secs=$1 pid rc=0 wd
+  shift
+  ( "$@" ) &
+  pid=$!
+  ( sleep "$secs"
+    pkill -TERM -P "$pid" 2>/dev/null || true
+    kill -TERM "$pid" 2>/dev/null || true
+    sleep 2
+    pkill -KILL -P "$pid" 2>/dev/null || true
+    kill -KILL "$pid" 2>/dev/null || true ) &
+  wd=$!
+  wait "$pid" || rc=$?
+  kill -TERM "$wd" 2>/dev/null || true
+  wait "$wd" 2>/dev/null || true
+  return "$rc"
+}
+
+proc_state() { awk '/^State:/{print $2}' "/proc/$1/status" 2>/dev/null || true; }
+# SIGSTOP is asynchronous: the target enters the stopped state only when it
+# returns to user space, so a single read right after kill(2) can still show
+# "R" — and a flood sent in that window is drained by a live daemon.
+proc_wait_state() { # $1 pid, $2 state, $3 seconds
+  local pid=$1 want=$2 deadline=$((SECONDS + $3))
+  while :; do
+    [ "$(proc_state "$pid")" = "$want" ] && return 0
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
+}
+qinstances() { if [ -f "$1" ]; then awk 'NF>=7 {n++} END {print n+0}' "$1" 2>/dev/null; else echo 0; fi; }
+queue_rule() { # does a dumped ruleset carry the NFQUEUE rule?
+  if grep -qE 'queue (to|num) [0-9]+' "$1" 2>/dev/null; then echo present; else echo absent; fi
+}
+queue_rule_packets() { # nft packet counter on the NFQUEUE rules of a dump
+  awk '/queue (to|num) [0-9]+/ {for (i = 1; i <= NF; i++) if ($i == "packets") s += $(i + 1)} END {print s + 0}' \
+    "$1" 2>/dev/null || true
+}
+
 # ------------------------------------------------------------------ topology --
 
 topo_down() {
@@ -729,68 +774,100 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
   mkdir -p "$dir"
   log "exhaust phase $name (qlen=$qlen listener=$mode offered=${rate}M)"
   local kd_before ud_before occ_before kd_after ud_after occ_after
-  qstats "$dir/q.before"
-  read -r occ_before kd_before ud_before _ < <(qsum "$dir/q.before")
-  metrics_get "$dir/metrics.before"
+  local inst_before inst_after dp state fsent kd_field ud_delta
 
   phase_record() { # qlen mode kd ud occ pos neg detail
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" >>"$OUT/exhaust/exhaust.tsv"
   }
 
+  # Every phase gets a fresh daemon, and the "before" snapshots are taken once
+  # it is up: taken earlier they described the *previous* phase's queue, which
+  # its restart unbinds — the deltas then came out negative.
+  daemon_stop
+  if ! daemon_start "$qlen"; then
+    echo "daemon-start-failed" >"$dir/error"
+    phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+    return 1
+  fi
+  qstats "$dir/q.before"
+  read -r occ_before kd_before ud_before _ < <(qsum "$dir/q.before")
+  inst_before=$(qinstances "$dir/q.before")
+  metrics_get "$dir/metrics.before"
+  ruleset_dump "$dir/ruleset.before"
+
   case "$mode" in
     running)
-      daemon_stop
-      if ! daemon_start "$qlen"; then
-        echo "daemon-start-failed" >"$dir/error"
-        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
-        return 1
-      fi
       if [ "$rate" -gt 0 ]; then
         iperf_client_udp 4 64 "$rate" "$DURATION" "$dir" || true
       else
-        timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+        bounded 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       fi
       ;;
     stopped)
-      daemon_stop
-      if ! daemon_start "$qlen"; then
-        echo "daemon-start-failed" >"$dir/error"
-        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+      # Signal the daemon's own PID: `pkill -f <binary name>` also matches this
+      # harness, whose command line carries --bin <binary>, and stopped the
+      # harness itself in the first overload run.
+      dp=$(daemon_pid_find) || dp=""
+      if [ -z "$dp" ] || ! kill -STOP "$dp" 2>/dev/null; then
+        echo "daemon-pid-not-found" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-pid-not-found"
         return 1
       fi
-      timeout 10 ns_run "$NS_FW" pkill -STOP -f "$(basename "$BIN")" 2>/dev/null || true
+      if ! proc_wait_state "$dp" T 5; then
+        state=$(proc_state "$dp")
+        echo "daemon-not-stopped (state=${state:-gone})" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-not-stopped:${state:-gone}"
+        return 1
+      fi
       # The listener is alive but not draining: the kernel queue must fill.
-      timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      bounded 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       sleep 0.5
       ;;
     killed)
-      daemon_stop
-      if ! daemon_start "$qlen"; then
-        echo "daemon-start-failed" >"$dir/error"
-        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
+      # Kill the daemon itself, not a wrapper: the phase is a queue rule with no
+      # listener, and SIGKILL runs no cleanup path, so the ruleset stays.
+      dp=$(daemon_pid_find) || dp=""
+      if [ -z "$dp" ]; then
+        echo "daemon-pid-not-found" >"$dir/error"
+        phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-pid-not-found"
         return 1
       fi
-      kill -KILL "$DAEMON_PID" 2>/dev/null || true
+      kill -KILL "$dp" 2>/dev/null || true
       wait "$DAEMON_PID" 2>/dev/null || true
       DAEMON_PID=""
       sleep 0.3
-      timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      bounded 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       sleep 0.5
       ;;
   esac
 
   qstats "$dir/q.after"
   read -r occ_after kd_after ud_after _ < <(qsum "$dir/q.after")
-  local kd_delta=$((kd_after - kd_before)) ud_delta=$((ud_after - ud_before))
+  inst_after=$(qinstances "$dir/q.after")
   metrics_get "$dir/metrics.after"
+  ruleset_dump "$dir/ruleset.after"
+  fsent="n/a"
+  if [ -f "$dir/flood.out" ]; then
+    fsent=$(awk '/^FLOODED/{print $2; exit}' "$dir/flood.out" 2>/dev/null || true)
+    [ -n "$fsent" ] || fsent="none"
+  fi
+  # With no queue instance left the kernel's per-queue counters are gone; a 0
+  # here would be a fabricated number, so the delta is reported as unreadable.
+  if [ "$inst_after" = 0 ]; then
+    kd_field=n/a
+  else
+    kd_field=$((kd_after - kd_before))
+  fi
+  ud_delta=$((ud_after - ud_before))
   # Controls under pressure: the denied flow must never establish, and the
   # positive control only succeeds while a listener is deciding.
   local pos neg
-  pos=$(timeout 30 bash -c "$(declare -f ctl_positive); ctl_positive 4" 2>/dev/null || echo 0)
-  neg=$(timeout 30 bash -c "$(declare -f ctl_negative); ctl_negative 4" 2>/dev/null || echo "0 0")
+  pos=$(bounded 30 ctl_positive 4 || echo 0)
+  neg=$(bounded 30 ctl_negative 4 || echo "0 0")
   read -r negv negms <<<"$neg"
   if [ "$mode" = stopped ]; then
-    timeout 10 ns_run "$NS_FW" pkill -CONT -f "$(basename "$BIN")" 2>/dev/null || true
+    dp=$(daemon_pid_find) || dp=""
+    [ -n "$dp" ] && kill -CONT "$dp" 2>/dev/null || true
     sleep 1.5
     metrics_get "$dir/metrics.after-resume"
   fi
@@ -802,7 +879,14 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
     echo "qlen=$qlen"
     echo "listener=$mode"
     echo "offered_mbit=$rate"
-    echo "kernel_dropped_delta=$kd_delta"
+    echo "flood_packets_sent=$fsent"
+    echo "queue_instances_before=$inst_before"
+    echo "queue_instances_after=$inst_after"
+    echo "queue_rule_before=$(queue_rule "$dir/ruleset.before")"
+    echo "queue_rule_after=$(queue_rule "$dir/ruleset.after")"
+    echo "queue_rule_packets_before=$(queue_rule_packets "$dir/ruleset.before")"
+    echo "queue_rule_packets_after=$(queue_rule_packets "$dir/ruleset.after")"
+    echo "kernel_dropped_delta=$kd_field"
     echo "user_dropped_delta=$ud_delta"
     echo "occupancy_before=$occ_before"
     echo "occupancy_after=$occ_after"
@@ -811,9 +895,40 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
     echo "negative_elapsed_ms=$negms"
     echo "finished=$(date -u -Is)"
   } >"$dir/phase.kv"
-  phase_record "$qlen" "$mode" "$kd_delta" "$ud_delta" "$occ_after" "$pos" "$negv" \
-    "kernel_delta=$kd_delta user_delta=$ud_delta"
-  log "  kernel_dropped +$kd_delta  user_dropped +$ud_delta  occ=$occ_after  pos=$pos  neg_refused=$negv"
+  phase_record "$qlen" "$mode" "$kd_field" "$ud_delta" "$occ_after" "$pos" "$negv" \
+    "kernel_delta=$kd_field user_delta=$ud_delta flood_sent=$fsent"
+  log "  kernel_dropped +$kd_field  user_dropped +$ud_delta  occ=$occ_after  pos=$pos  neg_refused=$negv"
+
+  # What each phase must show to be worth recording: a phase that produced no
+  # signal is a failed phase, not a passing one with zeroes in it.
+  case "$mode" in
+    running)
+      if [ "$ud_delta" -le 0 ]; then
+        log "  phase $name did not saturate userspace (user_dropped +$ud_delta)"
+        RUN_FAILED=1
+      fi
+      ;;
+    stopped)
+      if [ "$kd_field" = 0 ]; then
+        log "  phase $name produced no kernel queue drops (queue never filled)"
+        RUN_FAILED=1
+      fi
+      ;;
+    killed)
+      if [ "$pos" = 1 ]; then
+        log "  phase $name: an allowed flow was decided with no listener (fail-open)"
+        RUN_FAILED=1
+      fi
+      if [ "$(queue_rule "$dir/ruleset.after")" != present ]; then
+        log "  phase $name: the queue rule did not survive SIGKILL — nothing was tested"
+        RUN_FAILED=1
+      fi
+      if [ "$(queue_rule_packets "$dir/ruleset.after")" -le "$(queue_rule_packets "$dir/ruleset.before")" ]; then
+        log "  phase $name: the flood never reached the queue rule — nothing was tested"
+        RUN_FAILED=1
+      fi
+      ;;
+  esac
 }
 
 run_exhaust() {
@@ -837,8 +952,8 @@ run_exhaust() {
   daemon_stop
   if daemon_start 1024; then
     local pos neg
-    pos=$(timeout 30 bash -c "$(declare -f ctl_positive); ctl_positive 4" 2>/dev/null || echo 0)
-    read -r negv negms <<<"$(timeout 30 bash -c "$(declare -f ctl_negative); ctl_negative 4" 2>/dev/null || echo "0 0")"
+    pos=$(bounded 30 ctl_positive 4 || echo 0)
+    read -r negv negms <<<"$(bounded 30 ctl_negative 4 || echo "0 0")"
     mkdir -p "$OUT/exhaust/recovery"
     {
       echo "phase=recovery"
