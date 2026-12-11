@@ -82,15 +82,33 @@ made explicit. The tests above become the regression suite for either.
 
 ### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
 
-**What the code does.** `watchQueueOverflow` returns on *any* read error — both
-the initial read (`app.go:86`) and every tick (`app.go:107`) — so a single
-transient failure stops overflow collection for the rest of the process's life.
-Both exits are logged at **Debug** only, i.e. invisible at the default `info`
-level. Nothing exports "monitoring is off", so "no drops" and "not measuring"
-look identical to an operator.
+**What the code did.** `watchQueueOverflow` returned on *any* read error — both
+the initial read and every tick — so a single transient failure stopped overflow
+collection for the rest of the process's life, logged at **Debug** only and with
+nothing exported to say monitoring was off.
 
-**Reproduced** by the committed characterization tests
-(`internal/app/queue_overflow_read_error_test.go`, three tests):
+**Reproduced**, then **remediated** (production change in its own PR, awaiting
+approval; the characterization tests were replaced by the recovery tests it
+required):
+
+| requirement | implementation |
+|---|---|
+| recover from transient read failures | never exits on a read error; retries on the watcher loop |
+| bounded retry + rate-limited logging | 1 s doubling to 30 s, reset on success; one WARN per 30 s (`queueStatsReadLogEvery`), visible at the default level |
+| missing queues vs unreadable statistics | a readable file without the owned queues is not a failure (no counter, gauge stays 1); only an unreadable file counts |
+| no fabricated increments or double counting | per-queue baselines are dropped on a gap, so the unobserved window is undercounted and the first readable sample is a fresh baseline |
+| stale baselines handled conservatively | the same rule, plus the existing "queue absent → drop its baseline" |
+| independent IPv4/IPv6 accounting | per-queue baselines and per-queue delta accumulation unchanged |
+| stop promptly on cancellation | the backoff wait is a timer in the same `select` as `ctx.Done` (test bounds it at 500 ms) |
+| independent of enforcement and readiness | the watcher only reads and writes metrics; the tests assert readiness is untouched |
+
+New observability: `goshisen_queue_stats_available` (1/0) and
+`goshisen_queue_stats_read_errors_total{phase="initial"|"poll"}`, mirroring the
+existing `goshisen_flowtable_hits_available` convention. Enforcement is never
+touched, and no readiness component is read or written.
+
+The original characterization tests
+(`internal/app/queue_overflow_read_error_test.go`, three tests) recorded:
 
 | test | pins |
 |---|---|
@@ -98,18 +116,11 @@ look identical to an operator.
 | `…DisabledWhenStatsUnavailable` | a startup read failure never starts monitoring and exports no series |
 | `…VisibleOnlyAtDebug` | the only record is a Debug line; at the default level nothing is logged |
 
-**Enforcement is not at risk** (the watcher only reads `/proc` and writes
+**Enforcement was never at risk** (the watcher only reads `/proc` and writes
 metrics; it has no path to the queue, verdicts or readiness — asserted by the
-first test). The loss is observability of the fail-closed property.
-
-**Proposed remediation (minimal, bounded):** do not exit on a read error; skip
-the tick, reset the per-queue baselines so the first sample after the gap is a
-fresh baseline (never a fabricated delta, never a double count — the rules
-already implemented in `watchQueueOverflow`), rate-limit the log (one WARN on
-entering the failed state, Debug afterwards), and export
-`goshisen_queue_stats_read_errors_total` plus a `…_available` gauge mirroring
-the existing `goshisen_flowtable_hits_available` convention
-(`internal/metrics/metrics.go:88`).
+tests). The loss was observability of the fail-closed property, and it is now
+closed by the metrics above: an operator can tell "no drops" from "not
+measuring".
 
 ### F3 — Readiness backend-exit window: narrowed, not closed; not reproduced (medium, medium confidence)
 
@@ -233,7 +244,7 @@ the R1 fix lands, not before.
 | 5 | both receivers fail | same aggregation path as row 4 (`Backend.Run` collects both, `capture.go:480-495`); no separate test | cheap variant with both fakes dead (L) | no half-open enforcement |
 | 6 | queue exhaustion / netlink pressure | Phase 3 exhaust phases (P) | reuse | `queue_dropped` vs `queue_user_dropped` attribution |
 | 7 | API / metrics listener failure | covered: `api_listen_test.go:41` (busy metrics port does not stop enforcement, is reported, `MetricsAddr()` stays empty) and `:101` (the API never claims to listen when the bind fails) (L) | nothing to add locally; the privileged run only repeats it | management-plane failure ≠ enforcement failure |
-| 8 | transient / permanent stats read failure | **F2 tests (L, committed)** | after remediation: retry, metric, gauge | collection recovers; no fabricated deltas |
+| 8 | transient / permanent stats read failure | **remediated and covered** (`internal/app/queue_overflow_recovery_test.go`, `TestWatchQueueOverflowUnavailable`): retry, counter, gauge, rate-limited WARN, no fabricated deltas | done locally; the privileged soak re-runs it under load | collection recovers; the unobserved window is never invented |
 | 9 | invalid policy reload | api/app tests | inject mid-traffic; assert old policy stays live and readiness unchanged | invalid update cannot replace the active policy |
 | 10 | concurrent publication | `recovery_test.go:509` | add N writers + reader loop on `/v1/policy`; assert single winner per base_version | no lost update, no divergence |
 | 11 | disk full / permission | read/status permission only (`status_test.go:199`); **no write-path injection** | `syncDirFunc` injection for `WritePolicy` (L); chmod 0500 store dir then publish (L); tiny tmpfs (P) | publish fails closed, previous live+durable policy stays |
@@ -293,7 +304,7 @@ them, not a second lab implementation. Environment manifests reuse
 | id | risk | status | owner |
 |---|---|---|---|
 | R1 | readiness backend-exit window | **not reproduced**; structurally narrowed; fix proposed (F3) | Phase 4 follow-up |
-| R2 | queue-stats watcher permanent stop, silent | **reproduced**; characterization tests committed; recovery proposed (F2) | Phase 4 follow-up |
+| R2 | queue-stats watcher permanent stop, silent | **remediated** (F2 PR: bounded retry, gauge + counter, rate-limited WARN, conservative baseline reset, missing-queue ≠ failure); awaiting merge approval | Phase 4 follow-up |
 | R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
 | R4 | post-rename fsync window | documented + tested for the pointer; version-file path untested (F5) | docs + test follow-up |
 | **R5 (new)** | **hook drift invisible while running** | **reproduced** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); remediation options in §2/F1, not implemented | Phase 4 follow-up |

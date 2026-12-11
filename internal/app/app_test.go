@@ -382,6 +382,12 @@ func TestWatchQueueOverflow(t *testing.T) {
 // not expose queue stats (proc file missing), the watcher exits quietly
 // without error.
 func TestWatchQueueOverflowUnavailable(t *testing.T) {
+	// An unreadable proc file is a monitoring failure, not a reason to stop
+	// monitoring for the rest of the process's life: the watcher keeps retrying
+	// (with a bounded backoff), reports the degraded state and stops only when
+	// its context is cancelled. See queue_overflow_recovery_test.go for the
+	// recovery, logging and backoff contract.
+	withQueueStatsIntervals(t, 10*time.Millisecond, 20*time.Millisecond, time.Hour)
 	opts := testOptions(t)
 	d, err := New(opts)
 	if err != nil {
@@ -399,8 +405,20 @@ func TestWatchQueueOverflowUnavailable(t *testing.T) {
 	}()
 	select {
 	case <-done:
+		t.Fatal("watcher exited on an unreadable stats file; it must keep retrying")
+	case <-time.After(200 * time.Millisecond):
+	}
+	if got := statsAvailable(d); got != "0" {
+		t.Fatalf("queue statistics availability = %q, want 0 while unreadable", got)
+	}
+	if got := statsReadErrors(d, "initial"); got == "" || got == "0" {
+		t.Fatalf("initial read errors = %q, want a count", got)
+	}
+	cancel()
+	select {
+	case <-done:
 	case <-time.After(2 * time.Second):
-		t.Fatal("watcher did not exit when stats unavailable")
+		t.Fatal("watcher did not exit after cancel")
 	}
 }
 
