@@ -1,0 +1,25 @@
+File: packet.test
+Build ID: 56d0bec8d5ee8de1977ebe778948a4fbe08a2c50
+Type: alloc_objects
+Time: 2026-12-11 04:00:31 UTC
+Showing nodes accounting for 5, 100% of 5 total
+      flat  flat%   sum%        cum   cum%
+         2 40.00% 40.00%          2 40.00%  compress/flate.(*fastGen).addBlock
+         2 40.00% 80.00%          2 40.00%  compress/flate.NewWriter (inline)
+         1 20.00%   100%          1 20.00%  runtime/pprof.StartCPUProfile
+         0     0%   100%          2 40.00%  compress/flate.(*Writer).Close (inline)
+         0     0%   100%          2 40.00%  compress/flate.(*compressor).close
+         0     0%   100%          2 40.00%  compress/flate.(*compressor).deflateFast
+         0     0%   100%          2 40.00%  compress/flate.(*fastEncL1).encode
+         0     0%   100%          2 40.00%  compress/gzip.(*Writer).Close
+         0     0%   100%          2 40.00%  compress/gzip.(*Writer).Write
+         0     0%   100%          1 20.00%  main.main
+         0     0%   100%          1 20.00%  runtime.main
+         0     0%   100%          2 40.00%  runtime/pprof.(*profileBuilder).appendLocsForStack
+         0     0%   100%          4 80.00%  runtime/pprof.(*profileBuilder).build
+         0     0%   100%          2 40.00%  runtime/pprof.(*profileBuilder).emitLocation
+         0     0%   100%          2 40.00%  runtime/pprof.(*profileBuilder).flush
+         0     0%   100%          4 80.00%  runtime/pprof.profileWriter
+         0     0%   100%          1 20.00%  testing.(*M).Run
+         0     0%   100%          1 20.00%  testing.(*M).before
+         0     0%   100%          1 20.00%  testing/internal/testdeps.TestDeps.StartCPUProfile

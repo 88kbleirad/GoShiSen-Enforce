@@ -1,0 +1,66 @@
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkDecideSmallPolicyNew   	14151532	        26.69 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	11461801	        27.24 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	14299135	        26.51 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	11815238	        27.02 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3304320	       106.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3140140	       112.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3379470	       106.8 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3344586	       109.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5225151	        65.95 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5135754	        66.89 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5702935	        67.21 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5728623	        65.65 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94078244	         4.059 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94183981	         4.108 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94582994	         4.127 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94009357	         4.169 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	5.824s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkDecideSmallPolicyNew   	14104262	        26.46 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	13524832	        26.86 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	14413920	        26.91 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	14431321	        26.61 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3420672	       105.9 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3175936	       109.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3389017	       108.6 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3237795	       109.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 4999130	        70.34 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5727726	        66.25 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5132356	        67.75 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5273414	        65.48 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94620333	         4.057 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94363237	         4.057 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	92801658	         4.075 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94425709	         4.078 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	5.899s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkDecideSmallPolicyNew   	14096989	        26.96 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	14323162	        25.98 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	11448157	        26.63 ns/op	       0 B/op	       0 allocs/op
+BenchmarkDecideSmallPolicyNew   	13447386	        26.95 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3374631	       109.7 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3279385	       120.1 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 1789694	       168.5 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessNewAccept   	 3072507	       112.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5161894	        68.92 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5749242	        68.14 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5752868	        68.70 ns/op	       0 B/op	       0 allocs/op
+BenchmarkKingProcessEstablished 	 5746880	        65.46 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	94025833	         4.133 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	93997305	         4.139 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	91870928	         4.190 ns/op	       0 B/op	       0 allocs/op
+BenchmarkTupleKey               	93653443	         4.136 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	5.905s

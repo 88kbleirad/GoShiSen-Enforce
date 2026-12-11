@@ -1,0 +1,22 @@
+date: 2026-12-11T03:54:40+00:00
+label: main-aa392e3
+tree: /data/home/GoShiSen-Enforce
+commit: aa392e306d790c1a19a77dfe2a485910447542f1
+commit_short: aa392e3
+describe: v0.3.1-11-gaa392e3-dirty
+branch: main
+worktree_dirty: yes
+go: go version go1.27.4 linux/amd64
+goos/goarch: linux/amd64
+gomaxprocs_default: 4
+kernel: Linux 6.18.60-instabox x86_64
+cpu_model: AMD EPYC
+cpus: 4
+mem_total: 8155548 kB
+loadavg_before: 0.10 0.05 0.01 1/337 1901011
+pin_cpu: 2
+count: 7
+benchtime: 1s
+bench_regex: .
+pkgs: ./internal/packet ./internal/policy
+loadavg_after: 0.97 0.73 0.35 1/325 1901867

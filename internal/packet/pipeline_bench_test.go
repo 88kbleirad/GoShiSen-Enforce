@@ -2,12 +2,14 @@ package packet
 
 import (
 	"encoding/binary"
+	"fmt"
 	"sort"
 	"testing"
 	"time"
 
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/metrics"
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/policy"
+	"github.com/mdlayher/netlink"
 )
 
 // synthMsg frames one queued packet the way the kernel does:
@@ -223,4 +225,81 @@ func BenchmarkPipelineLatencyPercentiles(b *testing.B) {
 	b.ReportMetric(pct(50), "p50-us")
 	b.ReportMetric(pct(95), "p95-us")
 	b.ReportMetric(pct(99), "p99-us")
+}
+
+// benchPolicyScale is benchPolicy scaled to n per-service ACCEPT rules plus a
+// tail DROP rule, so the pipeline can be measured with a large policy.
+func benchPolicyScale(n int) *policy.Snapshot {
+	rules := []policy.Rule{
+		{ID: "drop-invalid", Action: policy.ActionDrop, StateMask: mask(policy.StateInvalid)},
+		{ID: "allow-established", Action: policy.ActionAccept, StateMask: mask(policy.StateEstablished, policy.StateRelated)},
+	}
+	for i := range n {
+		port := uint16(1024 + i)
+		rules = append(rules, policy.Rule{
+			ID: fmt.Sprintf("allow-%d", i), Action: policy.ActionAccept, Protocol: policy.ProtoTCP,
+			DstPort: policy.PortRange{Lo: port, Hi: port}, HasDstPort: true, StateMask: mask(policy.StateNew),
+		})
+	}
+	return policy.NewSnapshot(policy.ActionDrop, rules)
+}
+
+// BenchmarkPipelineIPv6NewAccept is the IPv6 twin of BenchmarkPipelineNewAccept:
+// the same stages (attribute decode, IPv6 parse, conntrack state, decide,
+// metrics, verdict) for a queued IPv6 packet.
+func BenchmarkPipelineIPv6NewAccept(b *testing.B) {
+	king := policy.NewKing()
+	king.Replace(benchPolicy())
+	reg := metrics.New()
+	be := newPipelineBackend(king, reg)
+	msg := synthMsg(1, buildIPv6(20, 6, "fd00::1", "fd00::2", tcp4(12345, 80, 0x02)), ipCTNew, true, true)
+	var sink int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, n := processOne(be, msg, reg)
+		sink += n
+	}
+	b.ReportMetric(float64(sink), "verdicts")
+}
+
+// BenchmarkPipelineLargePolicyNewAccept measures the pipeline with a
+// 1000-rule policy and a packet matching the last rule: the worst-case rule
+// walk inside the full per-packet path.
+func BenchmarkPipelineLargePolicyNewAccept(b *testing.B) {
+	king := policy.NewKing()
+	king.Replace(benchPolicyScale(1000))
+	reg := metrics.New()
+	be := newPipelineBackend(king, reg)
+	msg := synthMsg(1, buildIPv4(0, 6, "10.0.0.1", "10.0.0.2", 0, 0, 5, tcp4(12345, 2023, 0x02)), ipCTNew, true, true)
+	var sink int64
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		_, n := processOne(be, msg, reg)
+		sink += n
+	}
+	b.ReportMetric(float64(sink), "verdicts")
+}
+
+// BenchmarkHandlePacketNewAccept covers the stage the pipeline benchmarks
+// skip: the receive loop's per-packet bookkeeping (PacketsSeen,
+// VerdictsAttempted, VerdictsSent/SendErrors, Accepted/Dropped) plus the
+// verdict message build. The socket is the in-test fake, so no syscall is
+// included: this isolates the accounting the v0.3.1..main changes added
+// (VerdictsAttempted and the delivered-only VerdictsSent).
+func BenchmarkHandlePacketNewAccept(b *testing.B) {
+	king := policy.NewKing()
+	king.Replace(benchPolicy())
+	reg := metrics.New()
+	be := newPipelineBackend(king, reg)
+	sock := &scriptedSocket{}
+	be.conn = sock
+	be.conn6 = sock
+	msg := netlink.Message{Data: synthMsg(1, buildIPv4(0, 6, "10.0.0.1", "10.0.0.2", 0, 0, 5, tcp4(12345, 80, 0x02)), ipCTNew, true, true)}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		be.handlePacket(afInet, msg)
+	}
 }

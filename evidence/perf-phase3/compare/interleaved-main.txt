@@ -1,0 +1,30 @@
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept 	 1441832	       249.5 ns/op	1039440479028 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1446822	       248.8 ns/op	1046647673253 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1445670	       248.9 ns/op	1044981597285 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1446678	       253.2 ns/op	1046439341181 verdicts	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	1.449s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept 	 1353730	       265.1 ns/op	916293133315 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1365236	       263.5 ns/op	931935350466 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1351226	       267.3 ns/op	912906527151 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1361708	       260.2 ns/op	927125019486 verdicts	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	1.444s
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/packet
+cpu: AMD EPYC
+BenchmarkPipelineNewAccept 	 1346492	       267.8 ns/op	906521026278 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1386210	       260.7 ns/op	960789775155 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1354518	       266.0 ns/op	917360183421 verdicts	       0 B/op	       0 allocs/op
+BenchmarkPipelineNewAccept 	 1371368	       262.0 ns/op	940325781396 verdicts	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/packet	1.445s

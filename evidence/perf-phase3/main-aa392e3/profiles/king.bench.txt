@@ -1,0 +1,7 @@
+goos: linux
+goarch: amd64
+pkg: github.com/88kbleirad/GoShiSen-Enforce/internal/policy
+cpu: AMD EPYC
+BenchmarkKingProcessNewAccept 	22347001	       106.3 ns/op	       0 B/op	       0 allocs/op
+PASS
+ok  	github.com/88kbleirad/GoShiSen-Enforce/internal/policy	2.380s

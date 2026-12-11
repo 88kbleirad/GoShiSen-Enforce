@@ -1,0 +1,22 @@
+date: 2026-12-11T04:06:34+00:00
+label: v0.3.1
+tree: /tmp/p3-v031
+commit: 13f930c2c035ef07528d22b753b52a52cf4c8302
+commit_short: 13f930c
+describe: v0.3.1
+branch: HEAD
+worktree_dirty: no
+go: go version go1.27.4 linux/amd64
+goos/goarch: linux/amd64
+gomaxprocs_default: 4
+kernel: Linux 6.18.60-instabox x86_64
+cpu_model: AMD EPYC
+cpus: 4
+mem_total: 8155548 kB
+loadavg_before: 1.02 0.97 0.59 1/325 1902233
+pin_cpu: 2
+count: 7
+benchtime: 1s
+bench_regex: .
+pkgs: ./internal/packet ./internal/policy
+loadavg_after: 1.03 1.00 0.65 1/330 1902345
