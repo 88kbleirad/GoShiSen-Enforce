@@ -13,13 +13,13 @@ on:
     inputs:
       reps:
         description: "repetitions per point"
-        default: "5"
+        default: "1"
       points:
         description: "comma list of point sets: core,qlen,sat,ctl (qlen/sat are added for enforce paths)"
         default: "core,ctl"
       udp_rates:
         description: "offered UDP rates in Mbit/s"
-        default: "10,50,100,250,500,1000"
+        default: "10,100"
       sat_rates:
         description: "saturation UDP rates in Mbit/s"
         default: "2000,4000"
@@ -100,9 +100,9 @@ jobs:
             --path "${{ matrix.path }}" \
             ${bin:+--bin "$bin"} \
             --out "$out" \
-            --reps "${{ inputs.reps || '5' }}" \
+            --reps "${{ inputs.reps || '1' }}" \
             --points "$points" \
-            --udp-rates "${{ inputs.udp_rates || '10,50,100,250,500,1000' }}" \
+            --udp-rates "${{ inputs.udp_rates || '10,100' }}" \
             --sat-rates "${{ inputs.sat_rates || '2000,4000' }}" \
             --label "github-actions ubuntu-24.04 run ${{ github.run_id }}"
           sudo chown -R "$(id -u):$(id -g)" "$out"
