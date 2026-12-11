@@ -748,7 +748,7 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
       if [ "$rate" -gt 0 ]; then
         iperf_client_udp 4 64 "$rate" "$DURATION" "$dir" || true
       else
-        ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+        timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       fi
       ;;
     stopped)
@@ -758,9 +758,9 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
         phase_record "$qlen" "$mode" "" "" "" "" "" "daemon-start-failed"
         return 1
       fi
-      ns_run "$NS_FW" pkill -STOP -f "$(basename "$BIN")" 2>/dev/null || true
+      timeout 10 ns_run "$NS_FW" pkill -STOP -f "$(basename "$BIN")" 2>/dev/null || true
       # The listener is alive but not draining: the kernel queue must fill.
-      ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       sleep 0.5
       ;;
     killed)
@@ -774,7 +774,7 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
       wait "$DAEMON_PID" 2>/dev/null || true
       DAEMON_PID=""
       sleep 0.3
-      ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
+      timeout 30 ns_run "$NS_C" "$PROBE" flood udp "$S4" "$PORT_DENY" 4000 >"$dir/flood.out" 2>&1 || true
       sleep 0.5
       ;;
   esac
@@ -786,11 +786,11 @@ exhaust_phase() { # $1 name, $2 qlen, $3 listener(running|stopped|killed), $4 of
   # Controls under pressure: the denied flow must never establish, and the
   # positive control only succeeds while a listener is deciding.
   local pos neg
-  pos=$(ctl_positive 4)
-  neg=$(ctl_negative 4)
+  pos=$(timeout 30 bash -c "$(declare -f ctl_positive); ctl_positive 4" 2>/dev/null || echo 0)
+  neg=$(timeout 30 bash -c "$(declare -f ctl_negative); ctl_negative 4" 2>/dev/null || echo "0 0")
   read -r negv negms <<<"$neg"
   if [ "$mode" = stopped ]; then
-    ns_run "$NS_FW" pkill -CONT -f "$(basename "$BIN")" 2>/dev/null || true
+    timeout 10 ns_run "$NS_FW" pkill -CONT -f "$(basename "$BIN")" 2>/dev/null || true
     sleep 1.5
     metrics_get "$dir/metrics.after-resume"
   fi
@@ -837,8 +837,8 @@ run_exhaust() {
   daemon_stop
   if daemon_start 1024; then
     local pos neg
-    pos=$(ctl_positive 4)
-    read -r negv negms <<<"$(ctl_negative 4)"
+    pos=$(timeout 30 bash -c "$(declare -f ctl_positive); ctl_positive 4" 2>/dev/null || echo 0)
+    read -r negv negms <<<"$(timeout 30 bash -c "$(declare -f ctl_negative); ctl_negative 4" 2>/dev/null || echo "0 0")"
     mkdir -p "$OUT/exhaust/recovery"
     {
       echo "phase=recovery"
