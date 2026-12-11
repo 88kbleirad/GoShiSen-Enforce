@@ -7,6 +7,11 @@ and what it cannot prove. The plan is
 `docs/design/performance-phase3-layer-d.md`; the raw evidence is under
 `evidence/perf-phase3/layer-d/runner-48741656478/`.
 
+Three quantities are never conflated below: the **offered** rate (the `-b`
+target), the **sent** rate (what the generator actually pushed), and the
+**received** rate (what the peer got). "Achieved" in the evidence always means
+*received*.
+
 ## 0. Why this is not acceptance evidence
 
 §6 of the plan forbids presenting numbers from a shared CI runner as production
@@ -16,9 +21,12 @@ D at all (kernel built without `CONFIG_NETFILTER_NETLINK_QUEUE`), so this run
 uses the free stock-kernel GitHub runner as the only available environment with
 a real NFQUEUE. It is **shared and virtualised**: the absolute numbers below are
 relative-only and must be re-measured on a dedicated host before any of them is
-quoted as a product claim. Everything factual about *mechanism* (drop causes,
-queue occupancy, control behaviour, invariance of the bottleneck to queue
-length) is unaffected by that caveat, because those are counter-derived.
+quoted as a product claim.
+
+Counter-derived facts (drop causes, queue occupancy, control behaviour,
+invariance of the outcome to queue length *in this environment*) stand on their
+own; every such statement below is scoped to this environment and these offered
+loads.
 
 ## 1. Environment and provenance
 
@@ -32,12 +40,19 @@ length) is unaffected by that caveat, because those are counter-derived.
 | revisions | both built from their own commits with go1.27.5; binary SHA-256 in each `manifest.txt` |
 | load | iperf3; UDP offered rates 10/50/100/250/500/1000 Mbit/s (absolute), TCP unlimited; `-w 2M --pacing-timer 100` |
 | repetitions | 5 per point; forwarder pinned to one core (`taskset -c 3`) |
-| points per enforce shard | 300 repetitions (TCP 30, UDP core 180, queue-length 30, saturation 60) |
+| points per enforce shard | 60 × 5 = 300 repetitions (native, nft: 42 × 5 = 210) |
 
 Measurement hygiene that is part of the method, not a detail: without `-w 2M`
 and `--pacing-timer 100`, iperf3 itself drops 13–24 % of 64-byte datagrams on
 *any* path (measured on loopback) and emits ~200-datagram bursts; both would
 otherwise be misread as path loss.
+
+Two further generator facts matter for reading §4: at 64-byte payloads this
+client/server pair cannot push more than ≈206 Mbit/s (native) / ≈174 Mbit/s
+(nft), so high "offered" rates are unattainable and are reported as `sent <
+offered`; and the daemon's metrics window spans the whole run (warm-up
+included), so per-second rates are computed over the sampler window, not over
+iperf3's reported test window.
 
 ## 2. Controls — the gate that had to pass before any number is read
 
@@ -52,48 +67,58 @@ listener, and a policy DROP is separated from a TCP RST by the elapsed time
 (≥1 s = drop, milliseconds = reset). Recovery: 210/210 (native, nft) and 300/300
 (`v031`, `main`) repetitions completed an allowed flow after the load stopped.
 
-**Fail-closed under saturation** (`main` and `v031`, 60 saturation repetitions
-each, UDP 64 B at 2000/4000 Mbit/s offered): the denied flow was refused under
-load in **60/60** repetitions (≥8.0 s each = DROP), the positive flow completed
-under load in 60/60, kernel `queue_dropped` = **0**, and the daemon's
-`goshisen_queue_overflow_total{cause="user_drop"}` accounted for the loss. No
-verdict was ever emitted for the denied flow.
+**Load-pressure controls** (`main` and `v031`, 60 load-pressure repetitions
+each, UDP 64 B at 2000/4000 Mbit/s offered): the denied flow was refused in
+**60/60** repetitions (≥8.0 s each = DROP), the positive flow completed in 60/60,
+and the daemon's `goshisen_queue_overflow_total{cause="user_drop"}` accounted for
+the loss.
+
+**What was NOT exercised:** `queue_dropped` (the kernel's own queue-full counter)
+stayed **0 in every repetition**, and queue occupancy peaked at ≈165 of the
+configured 256/1024/4096. This run therefore says nothing about kernel
+queue-exhaustion behaviour; it exercises the *userspace-backlog* limit
+(`queue_user_dropped`) only. An experiment that does produce `queue_dropped > 0`
+is a separate deliverable, reported with its own evidence (§8).
 
 ## 3. TCP through the daemon
 
-Median of 5, Mbit/s; `-l` sets the write size, so the packet rate is MSS-bound
-(the estimate column of `summary.txt`).
+Received throughput, median of 5, Mbit/s; `-l` sets the write size, so the packet
+rate is MSS-bound (the estimate column of `summary.txt`).
 
 | path | v4 64 B | v4 512 B | v4 1514 B | v6 64 B | v6 512 B | v6 1514 B |
 |---|---:|---:|---:|---:|---:|---:|
 | native | 666.1 | 4 762.8 | 9 886.3 | 668.1 | 4 873.0 | 11 104.8 |
 | nft (equivalent ruleset) | 687.2 | 4 645.4 | 2 591.2 | 655.3 | 4 727.3 | 10 832.8 |
 | `goshisen` v0.3.1 | 560.1 | 752.5 | 765.0 | 566.0 | 712.5 | 716.4 |
-| `goshisen` main | 565.1 | 748.5 | 765.1 | 570.7 | 744.6 | 747.3 |
+| `goshisen` main | 565.1 | 748.4 | 765.1 | 570.7 | 744.6 | 747.3 |
 
-Daemon CPU: 78–89 % of the single core it is pinned to; RSS ≈ 15.5 MiB
-(flat across loads); kernel queue drops 0 and per-run user drops ≤ 1.2 % (the
-daemon keeps up with TCP at these rates).
+Daemon CPU: 78–89 % of the single core it is pinned to, i.e. ≈9.1 µs of
+window-averaged CPU per accepted packet (main; v0.3.1 9.3 µs); RSS ≈ 15.5 MiB
+(flat across loads); `queue_dropped` 0 and per-run `queue_user_dropped` ≤ 1.2 %
+(here the daemon keeps up with TCP).
 
-## 4. UDP — the userspace path saturates, and the queue is not the reason
+## 4. UDP 64 B — userspace delivery, not the queue
 
-UDP 64 B, IPv4, median of 5; cell = achieved Mbit/s / client-reported loss.
+IPv4, median of 5. Cell: `sent / received` Mbit/s and the client-reported loss.
 
 | offered Mbit/s | native | nft | v0.3.1 | main |
 |---:|---|---|---|---|
-| 10 | 10.0 / 0.00 % | 10.0 / 0.00 % | 10.0 / 0.00 % | 10.0 / 0.00 % |
-| 50 | 50.0 / 0.00 % | 50.0 / 0.00 % | 50.0 / 2.45 % | 50.0 / 2.50 % |
-| 100 | 100.0 / 0.00 % | 100.0 / 0.00 % | 100.0 / 45.26 % | 100.0 / 45.52 % |
-| 250 | 204.5 / 0.00 % | 174.5 / 0.00 % | 160.1 / 64.81 % | 160.3 / 65.48 % |
-| 500 | 206.5 / 0.00 % | 173.2 / 0.00 % | 160.7 / 64.72 % | 160.4 / 64.83 % |
-| 1000 | 206.3 / 0.00 % | 173.6 / 0.00 % | 158.9 / 64.22 % | 161.2 / 65.25 % |
+| 10 | 10.0 / 10.0, 0.00 % | 10.0 / 10.0, 0.00 % | 10.0 / 10.0, 0.00 % | 10.0 / 10.0, 0.00 % |
+| 50 | 50.0 / 50.0, 0.00 % | 50.0 / 50.0, 0.00 % | 50.0 / 48.8, 2.45 % | 50.0 / 48.8, 2.50 % |
+| 100 | 100.0 / 100.0, 0.00 % | 100.0 / 100.0, 0.00 % | 100.0 / 52.7, 45.26 % | 100.0 / 54.3, 45.52 % |
+| 250 | 204.5 / 204.5, 0.00 % | 174.5 / 174.5, 0.00 % | 160.1 / 56.4, 64.81 % | 160.3 / 54.3, 65.48 % |
+| 500 | 206.5 / 206.5, 0.00 % | 173.2 / 173.2, 0.00 % | 160.7 / 53.9, 64.72 % | 160.4 / 54.3, 64.83 % |
+| 1000 | 206.3 / 205.6, 0.00 % | 173.6 / 173.6, 0.00 % | 158.9 / 56.4, 64.22 % | 161.2 / 55.4, 65.25 % |
 
-The daemon's ceiling is ≈160 Mbit/s ≈ 305 kpps achieved (≈96 % of its pinned
-core); v0.3.1 and main are the same ceiling. The client is the limit on the
-kernel-only paths (206 Mbit/s native, 174 Mbit/s nft — the nft figure includes
-the `ct state` lookup).
+Through the daemon, **delivered** throughput saturates at ≈54–56 Mbit/s
+(≈106–110 kpps of the ≈300 kpps offered; the rest is lost in kernel
+backlog-to-userspace drops, §5) at 95–98 % of the pinned core — that is ≈8.7–9.1 µs
+of window-averaged CPU per accepted packet. Kernel-only paths carry the same
+offered load with zero loss, limited only by the generator. v0.3.1 and main are
+the same ceiling.
 
-**Derived loss knee** (highest offered rate with median loss < 1 %):
+**Derived loss knee** (highest offered rate with median loss < 1 %; the offered
+ladder is coarse, so the knee is a bound, not an optimum):
 
 | path | 64 B | 512 B | 1514 B |
 |---|---|---|---|
@@ -102,82 +127,91 @@ the `ct state` lookup).
 | v0.3.1 | 10 | 100 | 250 |
 | main | 10 | 100 | 250 |
 
-## 5. Where the packets are lost: `user_drop`, not the queue
+## 5. Where the packets are lost: `queue_user_dropped`, not `queue_dropped`
 
-| point (`main`) | achieved Mbit/s | loss % | occupancy max | kernel `queue_dropped` | kernel `queue_user_dropped` | daemon `{cause="user_drop"}` |
+| point (`main`) | received Mbit/s | loss % | occupancy max | kernel `queue_dropped` | kernel `queue_user_dropped` | daemon `{cause="user_drop"}` |
 |---|---:|---:|---:|---:|---:|---:|
-| f4 UDP 64 B q256 @2000 | 162.4 | 65.57 | 164 | 0 | 1 456 337 | 1 378 698 |
-| f4 UDP 64 B q1024 @2000 | 159.5 | 65.20 | 165 | 0 | 1 423 144 | 1 326 753 |
-| f4 UDP 64 B q4096 @2000 | 162.2 | 65.43 | 166 | 0 | 1 433 230 | 1 366 432 |
-| f6 UDP 64 B q256 @2000 | 165.0 | 65.66 | 165 | 0 | 1 476 138 | 0 |
-| f6 UDP 64 B q1024 @2000 | 163.7 | 65.56 | 163 | 0 | 1 461 726 | 0 |
-| f6 UDP 64 B q4096 @2000 | 165.7 | 66.21 | 161 | 0 | 1 483 192 | 0 |
+| f4 UDP 64 B q256 @2000 | 54.1 | 65.57 | 164 | 0 | 1 456 337 | 1 378 698 |
+| f4 UDP 64 B q1024 @2000 | 55.4 | 65.20 | 165 | 0 | 1 423 144 | 1 326 753 |
+| f4 UDP 64 B q4096 @2000 | 54.6 | 65.43 | 166 | 0 | 1 433 230 | 1 366 432 |
+| f6 UDP 64 B q256 @2000 | 54.5 | 65.66 | 165 | 0 | 1 476 138 | 0 |
+| f6 UDP 64 B q1024 @2000 | 53.7 | 65.56 | 163 | 0 | 1 461 726 | 0 |
+| f6 UDP 64 B q4096 @2000 | 55.2 | 66.21 | 161 | 0 | 1 483 192 | 0 |
 
-Three conclusions, all counter-derived:
+Three conclusions, all counter-derived and all scoped to this environment:
 
-1. **The kernel queue never fills.** Occupancy saturates at ≈165 of 256/1024/4096
-   and `queue_dropped` is 0 at every queue length: growing `queue_maxlen` cannot
-   help, because the drops happen in the kernel's backlog *toward userspace*
-   (`queue_user_dropped`, and the daemon's own `cause="user_drop"`), i.e. the
-   listener cannot drain the queue fast enough. The queue-length axis is
-   therefore not a tuning lever for this workload.
-2. The daemon's counter and the kernel's counter agree on IPv4 (1.33–1.38 M vs
-   1.42–1.46 M: the kernel also counts drops of packets it never queued to the
-   listener socket; same order, same sign) — attribution works.
-3. **Observability gap found:** on IPv6 the kernel recorded ≈1.46–1.48 M
-   user-drops on **queue 1** while `goshisen_queue_overflow_total{cause="user_drop"}`
-   did not move at all (delta 0 in every IPv6 run; on IPv4 the same counter
-   reports ≈1.42 M). The daemon's overflow watcher appears to read only its
-   first queue, so v6 overflow is invisible to the metrics endpoint. Enforcement
-   is unaffected (fail-closed holds, §2); the *observability* contract of
-   `goshisen_queue_overflow_total` is not met for IPv6.
+1. **The kernel queue never filled here.** Occupancy saturated at ≈165 of
+   256/1024/4096 and `queue_dropped` was 0 at every queue length, at every
+   offered load in this matrix: the losses are the kernel's backlog *toward
+   userspace* (`queue_user_dropped`), i.e. the listener could not drain the
+   queue fast enough. Within this environment, at these loads, growing
+   `queue_maxlen` cannot recover those packets — but this does **not** generalize
+   to kernel queue exhaustion, which was never reached (§2) and is a separate
+   experiment (§8).
+2. The daemon's counter and the kernel's partly agree on IPv4 (1.33–1.38 M vs
+   1.42–1.46 M: the kernel also counts datagrams it dropped before queuing them
+   to the listener socket; same order, same sign) — attribution works.
+3. **Observability gap:** on IPv6 the kernel recorded ≈1.46–1.48 M user-drops on
+   **queue 1** while `goshisen_queue_overflow_total{cause="user_drop"}` did not
+   move at all (delta 0 in every IPv6 run; on IPv4 the same counter reports
+   ≈1.33–1.38 M). The daemon's overflow accounting clearly does not cover the
+   IPv6 queue. Enforcement is unaffected (fail-closed holds, §2); the *metric*
+   is. Tracked and fixed separately (correctness PR).
 
 ## 6. v0.3.1 vs main
 
-`main/compare.txt` holds the full table (bootstrap CI of the median difference,
-pre-declared ±3 % margin; only a CI entirely inside the margin is `equivalent`).
-No row is a regression:
+`main/compare.txt` holds the full table (bootstrap CI of the median difference of
+**received** throughput, pre-declared ±3 % margin; only a CI entirely inside the
+margin is `equivalent`). No row is a regression:
 
 | point | v0.3.1 | main | Δ | 95 % CI | call |
 |---|---:|---:|---:|---|---|
 | f4 TCP 64 B | 560.1 | 565.1 | +0.9 % | [−1.2, +2.2] | equivalent |
-| f4 TCP 512 B | 752.5 | 748.5 | +0.5 % | [−6.4, +1.3] | inconclusive |
-| f4 TCP 1514 B | 765.0 | 765.0 | −0.0 % | [−7.6, +6.7] | inconclusive |
+| f4 TCP 512 B | 752.5 | 748.4 | +0.5 % | [−6.4, +1.3] | inconclusive |
+| f4 TCP 1514 B | 765.0 | 765.1 | −0.0 % | [−7.6, +6.7] | inconclusive |
 | f6 TCP 64 B | 566.0 | 570.7 | −0.8 % | [−3.0, +2.2] | equivalent |
-| f4 UDP 64 B @100 | 100.0 | 100.0 | −0.0 % | [−0.0, +0.0] | equivalent |
-| f4 UDP 64 B @1000 | 158.9 | 161.2 | −1.4 % | [−3.8, +1.1] | inconclusive |
-| qlen f4 q256 @2000 | 160.2 | 162.4 | −1.3 % | [−2.9, +0.0] | equivalent |
+| f4 UDP 64 B @100 | 52.7 | 54.3 | +3.0 % | [−4.0, +4.5] | inconclusive |
+| f4 UDP 64 B @1000 | 56.4 | 55.4 | −1.8 % | [−3.2, +6.7] | inconclusive |
+| qlen f4 q256 @2000 | 55.1 | 54.1 | +1.8 % | [−2.4, +5.9] | inconclusive |
 
 With 5 repetitions most ±3 % calls are `inconclusive`, exactly as the Phase 3
 discipline predicts: this design cannot demonstrate ±3 % equivalence at that
 margin — it can only show that nothing moved beyond the margin. **No regression
 was detected; equivalence is claimed only where the interval is inside the
-margin.**
+margin** (2 rows here), and `inconclusive` is never reported as equivalence.
 
 ## 7. Ranked bottlenecks (mechanism, not absolute numbers)
 
-1. **Userspace drain of the NFQUEUE** — the dominant limiter. It caps 64-byte
-   UDP at ≈160 Mbit/s/≈305 kpps and TCP at ≈0.57–0.77 Gbit/s (single pinned
-   core, ≈78–96 % CPU) against 9.9–11.1 Gbit/s for the kernel-only path.
-   Small packets cost the most; the CPU is the constraint, not the kernel queue.
-2. **Per-packet cost grows as the payload shrinks** — 64 B UDP costs ≈2.6 µs of
-   daemon CPU per packet at the ceiling (1 core / 305 kpps), whereas TCP's
-   MSS-sized segments keep the same byte rate far cheaper.
-3. **IPv6 overflow accounting** — not a throughput bottleneck, but the metric
-   that operators would alert on is silent for IPv6 (§5).
-4. Not observed as limits here: `queue_maxlen` (no effect, §5), memory (RSS flat
-   at ≈15.5 MiB), conntrack state table (no errors in the metrics).
+1. **Userspace drain of the NFQUEUE** dominates in this environment: 64-byte UDP
+   is delivered at ≈54–56 Mbit/s (≈106–110 kpps) while the kernel-only paths
+   carry the same offered load loss-free, and the daemon sits at 95–98 % of its
+   pinned core. The drops are `queue_user_dropped` (kernel backlog toward
+   userspace), not `queue_dropped`.
+2. **Per-packet cost ≈8.7–9.3 µs, and it is the payload that costs, not the
+   bytes**: 64-byte UDP pays ≈9 µs of window-averaged CPU per accepted packet
+   while TCP's MSS-sized segments carry ≈0.75 Gbit/s for the same ≈9 µs per
+   packet. This is a *coarse, unprofiled* figure: no `perf`/pprof was available,
+   so it does **not** separate netlink receive cost from verdict-engine cost —
+   profiling is required before naming either as the cause.
+3. **Generator ceiling**: at 64-byte payloads the client cannot push past
+   ≈206 Mbit/s (native) / ≈174 Mbit/s (nft), so the highest offered rates are
+   unattainable and are reported as `sent < offered`; a stronger generator is
+   needed to probe the kernel-only paths.
+4. **IPv6 overflow accounting** (§5.3): the metric an operator would alert on is
+   silent for IPv6.
+5. Not observed as limits here: `queue_maxlen` (no effect in this environment),
+   memory (RSS flat at ≈15.5 MiB), conntrack state table (no errors in the
+   metrics), kernel queue exhaustion (`queue_dropped` 0 everywhere).
 
-## 8. What the dedicated run must still do
+## 8. What still has to be done
 
-Unchanged from the plan's §1/§4/§5, now with a baseline to compare against:
-
-- run on a dedicated, idle host with a NIC in the path (T2) as well as T1, with
-  `perf` counters available;
-- sweep the offered load around the *measured* knee (the plan's 10/25/50/100 %,
-  then 150/200 % for saturation) instead of this run's fixed ladder;
-- re-measure the curves in §3–§4 there; the rank order of §7 is the hypothesis
-  to confirm or falsify;
-- treat §5's `user_drop` finding and the IPv6 accounting gap as candidates for a
-  follow-up engineering issue — **no production optimization was implemented in
-  this phase**.
+- **Task 2 (separate PR):** account for both configured NFQUEUE instances so the
+  IPv6 queue's overflow reaches `goshisen_queue_overflow_total`.
+- **Task 3 (separate experiment):** produce `queue_dropped > 0` on purpose (e.g.
+  stop the listener) and separate kernel queue exhaustion from netlink delivery
+  failure, userspace processing saturation and generator limits, with the
+  enforcement and recovery checks repeated.
+- **Dedicated host:** re-measure §3–§4 on an idle host with a NIC in the path
+  (T2), `perf` counters, and a load sweep around the *measured* knee instead of
+  this fixed ladder; then re-rank §7.
+- No production optimization was implemented in this phase.

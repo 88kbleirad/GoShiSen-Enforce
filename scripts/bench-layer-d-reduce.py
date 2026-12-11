@@ -127,7 +127,7 @@ def hist_quantiles(before, after):
 
 
 def read_cpu_rss(path):
-    """-> (cpu_pct_of_one_core, rss_max_kib) from a sampler series."""
+    """-> (cpu_pct_of_one_core, rss_max_kib, window_seconds) from a sampler series."""
     rows = []
     try:
         with open(path) as fh:
@@ -139,16 +139,16 @@ def read_cpu_rss(path):
                     except ValueError:
                         pass
     except OSError:
-        return None, None
+        return None, None, None
     if len(rows) < 2:
-        return None, (max((r[2] for r in rows), default=None))
+        return None, (max((r[2] for r in rows), default=None)), None
     (t0, j0, _), (t1, j1, _) = rows[0], rows[-1]
     rss_max = max(r[2] for r in rows)
     wall = t1 - t0
     if wall <= 0:
-        return None, rss_max
+        return None, rss_max, None
     cpu = (j1 - j0) / 100.0 / wall * 100.0  # kernels report USER_HZ = 100
-    return round(cpu, 2), rss_max
+    return round(cpu, 2), rss_max, round(wall, 3)
 
 
 def read_queue(path_sum, path_after):
@@ -207,15 +207,27 @@ def read_rep(point_dir, point, rep):
         "error": iperf.get("error"),
     }
     if proto == "udp":
+        # iperf3's `sum` is the *sender's* summary (== sum_sent) with the
+        # receiver's loss report attached; the successfully received rate is
+        # `sum_received`. `offered_mbit` is only the -b target: at 64-byte
+        # payloads the generator cannot reach it, so sent < offered.
+        sent = end.get("sum_sent") or end.get("sum") or {}
+        recv = end.get("sum_received") or {}
         s = end.get("sum") or {}
         row.update({
-            "achieved_mbit": (s.get("bits_per_second") or 0) / 1e6 if s else None,
-            "pps": (s.get("packets") or 0) / s["seconds"] if s and s.get("seconds") else None,
+            "sent_mbit": (sent.get("bits_per_second") or 0) / 1e6 if sent else None,
+            "received_mbit": (recv.get("bits_per_second") or 0) / 1e6 if recv else None,
+            "sent_pps": (sent.get("packets") or 0) / sent["seconds"] if sent and sent.get("seconds") else None,
+            # iperf3's `packets` field counts expected datagrams, not delivered
+            # ones, so the delivered rate is derived from the sent rate and the
+            # loss report instead.
+            "received_pps": ((sent.get("packets") or 0) / sent["seconds"] * (1 - (s.get("lost_percent") or 0) / 100.0))
+            if sent and sent.get("seconds") else None,
             "loss_pct": s.get("lost_percent"),
             "lost_packets": s.get("lost_packets"),
             "jitter_ms": s.get("jitter_ms"),
         })
-        ach, off = row.get("achieved_mbit"), row.get("offered_mbit")
+        ach, off = row.get("received_mbit"), row.get("offered_mbit")
         # The iperf3 UDP sender is pps-limited at small payloads: an unattained
         # offered rate with no loss is a sender limit, not a path measurement.
         row["sender_limited"] = 1 if (off and ach and loss_ok(row)) else 0
@@ -223,14 +235,21 @@ def read_rep(point_dir, point, rep):
         s = end.get("sum_received") or end.get("sum_sent") or {}
         sent = end.get("sum_sent") or {}
         row.update({
-            "achieved_mbit": (s.get("bits_per_second") or 0) / 1e6 if s else None,
+            "sent_mbit": (sent.get("bits_per_second") or 0) / 1e6 if sent else None,
+            "received_mbit": (s.get("bits_per_second") or 0) / 1e6 if s else None,
             "pps_est_mss": ((s.get("bits_per_second") or 0) / ((1440 if row["family"] == 6 else 1460) * 8)) if s else None,
             "retransmits": sent.get("retransmits"),
             "bytes": s.get("bytes"),
         })
-    cpu, rss = read_cpu_rss(os.path.join(d, "cpu.sum"))
+    cpu, rss, window = read_cpu_rss(os.path.join(d, "cpu.sum"))
+    # "achieved" always means successfully received throughput.
+    row["achieved_mbit"] = row.get("received_mbit")
+    row["pps"] = row.get("received_pps")
     row["daemon_cpu_pct"] = cpu
     row["daemon_rss_kib"] = rss
+    # The metrics window is the whole run (warm-up included), so per-second
+    # figures must use the sampler window, not iperf3's reported test window.
+    row["sampler_seconds"] = window
     row.update(read_queue(os.path.join(d, "q.sum"), os.path.join(d, "q.after")))
     mb = parse_metrics(os.path.join(d, "metrics.before"))
     ma = parse_metrics(os.path.join(d, "metrics.after"))
@@ -242,6 +261,13 @@ def read_rep(point_dir, point, rep):
     row["overflow_kernel_drops"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="kernel_drop"}') or 0.0
     row["overflow_user_drops"] = counter_delta(mb, ma, 'goshisen_queue_overflow_total{cause="user_drop"}') or 0.0
     row["flow_offload_state"] = ma["gauges"].get("goshisen_flow_offload_state")
+    if window and row.get("verdicts_accept") is not None:
+        row["processed_pps"] = row["verdicts_accept"] / window
+        row["cpu_us_per_accepted_packet"] = (row["daemon_cpu_pct"] / 100.0 * window / row["verdicts_accept"] * 1e6) \
+            if row["verdicts_accept"] else None
+    else:
+        row["processed_pps"] = None
+        row["cpu_us_per_accepted_packet"] = None
     row.update(hist_quantiles(mb, ma))
     rec = kv_read(os.path.join(d, "recovery.kv"))
     row["recovery_positive"] = rec.get("recovery_positive")
@@ -334,14 +360,17 @@ def write_summary(dirpath, rows):
     path = manifest.get("path", label)
     lines.append(f"## Points (path={path}, median over {manifest.get('reps', '?')} repetitions)")
     lines.append("")
-    lines.append("| point | family | proto | payload B | qlen | offered Mbit/s | achieved Mbit/s | σ | loss % | pps | daemon cpu % | RSS KiB | queue occ | kernel drops | user drops | verdict latency p50/p95/p99 µs |")
-    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+    lines.append("| point | family | proto | payload B | qlen | offered Mbit/s | sent Mbit/s | received Mbit/s | σ | loss % | processed pps | recv pps | daemon cpu % | µs/pkt | queue occ | kernel drops | user drops | verdict latency p50/p95/p99 µs |")
+    lines.append("|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|")
     for key in sorted(group(rows)):
         grows = group(rows)[key]
         name = grows[0]["point"]
-        ach = metrics_of(grows, "achieved_mbit")
+        ach = metrics_of(grows, "received_mbit")
+        sn = metrics_of(grows, "sent_mbit")
         loss = metrics_of(grows, "loss_pct")
-        pps = metrics_of(grows, "pps") + metrics_of(grows, "pps_est_mss")
+        pps = metrics_of(grows, "received_pps") + metrics_of(grows, "pps_est_mss")
+        spps = metrics_of(grows, "processed_pps")
+        cupp = metrics_of(grows, "cpu_us_per_accepted_packet")
         ud = metrics_of(grows, "queue_user_drops")
         cpu = metrics_of(grows, "daemon_cpu_pct")
         rss = metrics_of(grows, "daemon_rss_kib")
@@ -357,16 +386,18 @@ def write_summary(dirpath, rows):
         def bound(v):
             return "—" if v is None else "≤" + f"{v:,.1f}"
 
-        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} |".format(
-            name, key[1], key[2], key[3], key[4], key[5], fmt(median(ach)), fmt(pstdev(ach)),
-            fmt(median(loss)), fmt(median(pps), 0), fmt(median(cpu)), fmt(median(rss), 0),
+        lines.append("| {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {}/{}/{} |".format(
+            name, key[1], key[2], key[3], key[4], key[5], fmt(median(sn)), fmt(median(ach)), fmt(pstdev(ach)),
+            fmt(median(loss)), fmt(median(spps), 0), fmt(median(pps), 0), fmt(median(cpu)), fmt(median(cupp), 2),
             fmt(median(occ), 0), fmt(median(kd), 0), fmt(median(ud), 0),
             bound(median(p50)), bound(median(p95)), bound(median(p99))))
     lines.append("")
-    lines.append("pps: UDP is the datagram rate from the report; TCP is an estimate from the wire MSS")
-    lines.append("(1460/1440 B), never the 64-byte nominal payload. Verdict latency cells are the")
-    lines.append("bucket edge containing the quantile (the daemon's histogram buckets are coarse),")
-    lines.append("so they read as upper bounds.")
+    lines.append("offered = the -b target; sent = what the generator actually pushed (at 64-byte payloads")
+    lines.append('it cannot reach the target); received = what the peer got, i.e. what "achieved" means here.')
+    lines.append("processed pps = verdicts the daemon handled per sampler second; recv pps = delivered")
+    lines.append("datagrams per second (UDP) or an MSS estimate (TCP, never the nominal -l payload).")
+    lines.append("µs/pkt = window-averaged daemon CPU per accepted packet (no profiler was available).")
+    lines.append("Verdict latency cells are bucket edges (the daemon's histogram is coarse): upper bounds.")
     lines.append("")
     lines.append("## Derived UDP loss knee (highest offered rate with median loss < 1 %)")
     lines.append("")
