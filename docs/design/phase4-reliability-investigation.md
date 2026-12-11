@@ -1,0 +1,283 @@
+# Phase 4 — Runtime reliability: investigation report and experimental plan
+
+**Status: investigation complete, experiments proposed. Nothing here is a
+change to production code; the only committed artifact is the R2 characterization
+test.** Baseline: `main` @ `213afc6`, release `v0.3.1`.
+
+**Environment note (design §7 of the Phase 4 brief):** this development container
+has no `nfnetlink_queue` (verified: `scripts/bench-layer-d-preflight.sh` →
+BLOCKED). Everything below marked *local* was measured or reproduced here
+unprivileged; everything marked *privileged* needs a runner or a dedicated host
+and is marked NOT RUN.
+
+## 1. Method
+
+1. Read the lifecycle of every package named in the brief, plus the OpenWrt
+   service definition and the documented residual risks.
+2. Reproduce what can be reproduced deterministically, locally and without
+   privileges (unit seams, fake queues, injected readers).
+3. Rank findings by severity × confidence. A structural gap that has not been
+   reproduced is recorded as such, never as a confirmed defect.
+4. Stop before soak testing and before any production change.
+
+## 2. Confirmed findings
+
+### F1 — Hook drift is invisible at runtime (high severity, high confidence, structural)
+
+**What the code does.** The ruleset is installed exactly once
+(`internal/app/app.go:694`, `installHook`); `hook.Verify` is reachable only from
+the CLI (`cmd/goshisen/main.go:82`), and `readyBackend` is set once after the
+queue binds (`app.go:726-727`) and cleared only on shutdown (`app.go:812,823`).
+No watcher reads the application-owned table after startup.
+
+**Why it matters.** If `table inet goshisen` is removed or flushed while the
+daemon runs (an operator `nft delete table`, a `nft flush ruleset`, an
+aggressive firewall reload), the queue rule disappears: packets are no longer
+queued, so the daemon's policy stops applying and forwarding falls back to
+whatever the host's own policy is. The daemon keeps reporting
+`/readyz` 200 (its "hook installed AND queue bound" fact is stale), no metric
+moves, and there is no warning. The documented fail-closed claim
+(`architecture.md` §6.5, `user-guide.md`) relies on the rule remaining
+installed, which is exactly what nothing checks.
+
+**Why the fix is cheap.** The 10 s offload watcher already runs
+`nft -a list ruleset` (`internal/hook/offload.go:202`) and parses the output
+(`offload.go:97`); a "is `table inet goshisen` present with a queue rule" fact
+needs no extra syscall. It also fits the one-owner-per-component model
+(`architecture.md:260`): a new `readyHook` component owned by that watcher,
+composed into `Ready()`, set true by `Run` after install.
+
+**Not reproduced end to end here** (needs `nft` + NFQUEUE): the experiment is in
+the matrix below (§4.12) and is cheap to run on the privileged runner.
+
+### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
+
+**What the code does.** `watchQueueOverflow` returns on *any* read error — both
+the initial read (`app.go:86`) and every tick (`app.go:107`) — so a single
+transient failure stops overflow collection for the rest of the process's life.
+Both exits are logged at **Debug** only, i.e. invisible at the default `info`
+level. Nothing exports "monitoring is off", so "no drops" and "not measuring"
+look identical to an operator.
+
+**Reproduced** by the committed characterization tests
+(`internal/app/queue_overflow_read_error_test.go`, three tests):
+
+| test | pins |
+|---|---|
+| `…StopsOnReadError` | one transient error ends collection: the watcher goroutine exits, later successful reads are never collected (`kernel_drop` frozen), and `readyBackend` is unchanged — monitoring failure ≠ enforcement failure |
+| `…DisabledWhenStatsUnavailable` | a startup read failure never starts monitoring and exports no series |
+| `…VisibleOnlyAtDebug` | the only record is a Debug line; at the default level nothing is logged |
+
+**Enforcement is not at risk** (the watcher only reads `/proc` and writes
+metrics; it has no path to the queue, verdicts or readiness — asserted by the
+first test). The loss is observability of the fail-closed property.
+
+**Proposed remediation (minimal, bounded):** do not exit on a read error; skip
+the tick, reset the per-queue baselines so the first sample after the gap is a
+fresh baseline (never a fabricated delta, never a double count — the rules
+already implemented in `watchQueueOverflow`), rate-limit the log (one WARN on
+entering the failed state, Debug afterwards), and export
+`goshisen_queue_stats_read_errors_total` plus a `…_available` gauge mirroring
+the existing `goshisen_flowtable_hits_available` convention
+(`internal/metrics/metrics.go:88`).
+
+### F3 — Readiness backend-exit window: narrowed, not closed; not reproduced (medium, medium confidence)
+
+The composed model (Phase 2) closes the class "a watcher clears or restores a
+component it does not own": `watchFlowOffload` writes only `readyOffload`
+(`app.go:281-286`), and tests pin that it never touches the backend or recovery
+components (`offload_readiness_test.go:152-235`). Shutdown is closed
+structurally: `readyBackend` is cleared before `<-done` and before `qCancel`
+(`app.go:812,823` vs `737`).
+
+What remains is the window the doc names
+(`docs/design/offload-disable.md:145-176`): the backend goroutine publishes its
+exit (`go func() { done <- be.Run(ctx) }()`, `app.go:807`) and `Run`'s `select`
+observes it later (`app.go:813`); during that gap `readyBackend` is still true.
+With `warn`/`refuse` (where `readyOffload` is true and never touched) no watcher
+tick is even needed.
+
+**Local probe (throwaway, deleted):** a fake `Queue` whose `Run` sets an exit
+flag and returns; a spinning probe sampled `d.Ready()` in the tightest window
+it could reach. Result: `Ready()` true after the flag in **279/300** iterations,
+but the probe cannot distinguish "the backend is about to return" (a legitimate
+state) from "the exit was published and not yet observed" — so this is **not a
+reproduction**, and the doc's classification (unreproduced, window unmeasured)
+stands.
+
+**Proposed remediation:** clear `readyBackend` inside the backend-exit goroutine
+*before* publishing to `done` (one line). That makes the window zero by
+construction and the property deterministically testable.
+**Doc drift to correct:** §8 quotes `defer d.ready.Store(false)` and a
+`ctx.Err() == nil` guard; neither exists in the current code.
+
+### F4 — Flow-audit gate: bounded memory, but an O(max) eviction scan under one mutex (low, high confidence, measured locally)
+
+`internal/app/logaudit.go`: a single `sync.Mutex` + `map[flowKey]time.Time`,
+`maxAuditedFlows = 4096`, TTL 5 min. It is consulted only for packets whose
+verdict carries `Log` (a `log: true` rule, `app.go:786`). At the bound, every
+*new* flow runs a full-map scan under the lock (`evictLocked`).
+
+Measured here (4 vCPU container, `-benchmem`, `-cpu=1,4`; the repo already ships
+these benchmarks in `logaudit_bench_test.go`):
+
+| benchmark | result |
+|---|---|
+| hit, already-audited flow | **69.7–72.0 ns/op**, 0 allocs |
+| new flow, table full, max=256 | 11.1 µs/op |
+| new flow, table full, max=1024 | 42.9–52.6 µs/op |
+| new flow, table full, **max=4096** | **162–183 µs/op** |
+| concurrent (2–4 goroutines, max=4096) | **155–276 µs/op** — no scaling |
+| hit cardinality 1 → 4096 hot keys | 122–160 ns/op (map lookup unaffected) |
+| memory at the bound (throwaway measurement) | **4096 entries ≈ 768.5 KiB heap, 192 B/entry**, 0 allocs/op steady state |
+
+Interpretation: memory is bounded and intentional (not a leak); the cost is a
+serialization point — with a `log: true` rule and sustained new-flow cardinality
+above ≈1/170 µs ≈ 5.8 k new flows/s, every logged packet (including
+already-audited flows) queues behind a 4096-entry scan. Phase 3's
+microbenchmarks measured the policy engine, not this gate, so they neither
+confirm nor dismiss it.
+
+**Proposal (defer until a soak shows it matters):** incremental eviction
+(insertion-order ring or two-generation maps) keeping the same bounds and TTL
+semantics; no change to the audit policy.
+
+### F5 — R4 durability: the post-rename fsync window is documented and tested for the pointer, untested for the version file (low, high confidence)
+
+The publish order is `WritePolicy` (version file: temp → fsync → rename → dir
+fsync, `store.go:101-137`) then `SetActive` (pointer, `store.go:152-175`), then
+the snapshot swap (`internal/api/server.go:751-770`). `atomicWrite` returns a
+`durabilityWarning` when the rename landed but the directory fsync failed
+(`store.go:305-310`) and `SetActive` reconciles by re-reading the pointer
+(`store.go:166-171`); the documented S9 case and its residual window
+(`policy-recovery.md:54,215-225,307-315`) describe exactly that, and
+`status_test.go:295-330` injects the failure via the `syncDirFunc` seam and
+asserts the warning + the visible pointer.
+
+Two gaps:
+1. `WritePolicy` *returns an error* for the same post-rename fsync failure
+   (`store.go:135`), unlike `atomicWrite`/`SetActive`. No divergence results
+   (the caller aborts before the pointer moves, and an orphan version file is
+   skipped by `NextVersion`), but the error text ("fsync dir") describes an
+   operation whose bytes are already visible, and the asymmetry is undocumented.
+2. No test injects `syncDirFunc` for `WritePolicy` (the only injection site is
+   `status_test.go` via `SetActive`). A *read* permission failure is covered
+   (`status_test.go:199-217`, unreadable store dir → `StatusPointer`, never
+   "empty"), but no test makes the store unwritable and then publishes: the
+   write-permission and disk-full paths are not injected anywhere.
+
+**Proposal:** document the asymmetry (§9 of `policy-recovery.md`) and add the
+missing injection test; changing `WritePolicy`'s return contract is a maintainer
+decision, not a Phase 4 requirement.
+
+### F6 — Documented-claim drift (informational)
+
+`offload-disable.md` §8 quotes symbols that no longer exist (`d.ready`,
+`ctx.Err()`); `SECURITY.md:82-86` repeats the stale text. Correct the prose when
+the R1 fix lands, not before.
+
+## 3. Existing coverage that Phase 4 should reuse
+
+| area | existing evidence |
+|---|---|
+| readiness composition, startup/shutdown, offload gate | `app_test.go:225-700`, `offload_readiness_test.go`, `offload_signal_test.go`, `recovery_test.go:245-560`, `api/server_test.go:576` |
+| SIGTERM/SIGKILL, fail-closed, restart recovery | `tests/integration/crash_test.go` (root-gated), `app_test.go` signal path |
+| queue overflow / netlink pressure | `tests/integration/overflow_test.go` (root), Phase 3 overload validation (`.github/workflows/bench-layer-d.yml`, `--points exhaust`) |
+| receiver give-up (one family) | `internal/packet/capture_test.go:552-620` — injects `maxConsecutiveRecvErrors`/backoff, unprivileged |
+| policy validation, invalid reload, concurrent publish | `api/server_test.go`, `app_test.go` reload tests, `recovery_test.go:509` (`TestConcurrentReloadDuringRecoveryIsRaceSafe`) |
+| corrupted / unusable store state | `internal/store/*_test.go`, `app/recovery_test.go` (deny-first) |
+| offload transitions | `offload_readiness_test.go`, `offload_signal_test.go` |
+| audit gate cost | `logaudit_bench_test.go` (5 benchmarks) |
+| IPv4/IPv6 queue accounting | `tests/integration/queue_metric_test.go` (root), Phase 4 F2 tests |
+
+## 4. Fault-injection matrix — gaps and planned experiments
+
+`L` = local/unprivileged, `P` = privileged runner (bounded), `D` = dedicated host.
+
+| # | scenario | coverage today | experiment | expected invariant |
+|---|---|---|---|---|
+| 1 | SIGTERM | shutdown is unit-tested with a cancelled context (`app_test.go:169`); **no integration test sends the real signal under traffic** | send SIGTERM with traffic in flight (P); time readiness 503 → exit | readiness false before exit; hook left installed; packets drain fail-closed |
+| 2 | SIGKILL | `crash_test.go:20` kills mid-traffic, proves traffic stops, restarts and proves recovery (P) | repeat ×10 with traffic; measure restart → first verdict | fail-closed during the gap; deny-first never bypassed |
+| 3 | SIGSTOP / SIGCONT | `queue_metric_test.go` stops and resumes the daemon under a flood (P, Phase 3); no daemon-lifecycle test of what readiness and the verdicts do | stop 5 s under load, resume, measure verdicts resume + readiness unchanged | readiness is a report, not a gate; drops during the stop are kernel-side |
+| 4 | one receiver gives up | covered: socket level `capture_test.go:552`, and `run_failure_test.go:64` (`Run` returns the dead socket's error instead of blocking on the healthy sibling) (L) | nothing to add for the single-family case; optionally assert the app exits non-zero | whole daemon stops rather than half-enforcing |
+| 5 | both receivers fail | same aggregation path as row 4 (`Backend.Run` collects both, `capture.go:480-495`); no separate test | cheap variant with both fakes dead (L) | no half-open enforcement |
+| 6 | queue exhaustion / netlink pressure | Phase 3 exhaust phases (P) | reuse | `queue_dropped` vs `queue_user_dropped` attribution |
+| 7 | API / metrics listener failure | covered: `api_listen_test.go:41` (busy metrics port does not stop enforcement, is reported, `MetricsAddr()` stays empty) and `:101` (the API never claims to listen when the bind fails) (L) | nothing to add locally; the privileged run only repeats it | management-plane failure ≠ enforcement failure |
+| 8 | transient / permanent stats read failure | **F2 tests (L, committed)** | after remediation: retry, metric, gauge | collection recovers; no fabricated deltas |
+| 9 | invalid policy reload | api/app tests | inject mid-traffic; assert old policy stays live and readiness unchanged | invalid update cannot replace the active policy |
+| 10 | concurrent publication | `recovery_test.go:509` | add N writers + reader loop on `/v1/policy`; assert single winner per base_version | no lost update, no divergence |
+| 11 | disk full / permission | read/status permission only (`status_test.go:199`); **no write-path injection** | `syncDirFunc` injection for `WritePolicy` (L); chmod 0500 store dir then publish (L); tiny tmpfs (P) | publish fails closed, previous live+durable policy stays |
+| 12 | **hook / table disappears** | **none — F1** | delete `table inet goshisen` while running (P); step allowed + denied flows; watch readiness, metrics, queue counters | enforcement must not silently stop; readiness must drop; recovery must be named |
+| 13 | flow-offload toggles | offload tests (L) | toggle under traffic (P) | documented bypass limits; readiness follows the contract |
+| 14 | repeated restart cycles | one cycle (crash test) | 20 cycles with traffic; check FDs/goroutines/store growth | no leak, bounded store, stable restart time |
+
+## 5. Soak plan (approval required before any of it runs)
+
+Stages, with what each can and cannot prove:
+
+| stage | duration | environment | may claim |
+|---|---|---|---|
+| S0 smoke | 15 min | privileged runner | the harness works, counters move, no crash — **no** resource claims |
+| S1 intermediate | 1 h | privileged runner (dispatch) | relative stability only, per design §6 |
+| S2 sustained | 6 h | dedicated idle host | leak/growth analysis, recovery times |
+| S3 extended | 24 h | dedicated idle host | same, overnight — needs host availability approval |
+
+Load profile per window (repeating 10 min): stable TCP/UDP v4+v6 → high
+cardinality (many short flows, one `log: true` rule) → policy reload → concurrent
+API reads + one mutation → metrics scrape throughout → normal/saturated
+alternation. Positive and negative controls every window, with packet-level
+attribution (verdict counters + kernel queue rows), so "enforcement held" is
+never inferred from a closed port.
+
+Sampled every 10 s, written as JSONL: RSS and Go heap (`runtime.ReadMemStats`
+via a small sampler or `/proc/<pid>/status`), goroutines, open FDs
+(`/proc/<pid>/fd`), CPU (`/proc/<pid>/stat`), GC (`/debug/pprof` or memstats),
+store bytes per version file and pointer, NFQUEUE rows, backend errors,
+readiness transitions (`/readyz` polled), packet counters/actions, and the audit
+table size if a gauge is added (today it is not exported — a candidate metric
+for the test-infrastructure PR).
+
+Distinguishing leaks from intentional growth: an *intentional* structure has a
+documented bound (audit 4096 entries; store grows one immutable file per
+published version — delete policy is operator-owned); anything else that grows
+monotonically with time after the workload is removed is a finding.
+
+Harness reuse: the lab (`scripts/lab.sh`) and the probe already provide the
+topology and the controls; the soak runner should be a thin script that drives
+them, not a second lab implementation. Environment manifests reuse
+`scripts/e2e-env-manifest.sh` and the `bench-layer-d` manifest shape.
+
+## 6. Proposed remediation order (each as its own PR after approval)
+
+1. **F2** queue-stats watcher recovery (small, testable locally, no behavioural
+   risk to enforcement) + the metrics/gauge it needs.
+2. **F1** hook-presence component (needs a privileged reproduction first; the
+   remediation is a readiness fact + re-install policy decision).
+3. **F3** one-line readiness clear-before-publish + the deterministic test, and
+   the doc correction.
+4. **F5** documentation + the missing injection test (no contract change).
+5. **F4** only if a soak shows the audit gate in the latency path.
+
+## 7. Residual-risk register (updated)
+
+| id | risk | status | owner |
+|---|---|---|---|
+| R1 | readiness backend-exit window | **not reproduced**; structurally narrowed; fix proposed (F3) | Phase 4 follow-up |
+| R2 | queue-stats watcher permanent stop, silent | **reproduced**; characterization tests committed; recovery proposed (F2) | Phase 4 follow-up |
+| R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
+| R4 | post-rename fsync window | documented + tested for the pointer; version-file path untested (F5) | docs + test follow-up |
+| **R5 (new)** | **hook drift invisible while running** | **confirmed structurally**, reproduction scheduled (F1) | Phase 4 follow-up |
+| R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
+
+## 8. Approval gates
+
+Nothing below starts without an explicit maintainer decision:
+
+1. the test-infrastructure PR (soak harness + the F2 characterization tests,
+   which are already written);
+2. the F2 remediation PR (production change);
+3. the F1 reproduction (privileged runner) and its remediation;
+4. the F3 one-line change + doc correction;
+5. S0/S1 soak on the privileged runner; S2/S3 need a dedicated host.
+
+No production performance optimization is proposed anywhere in this phase.
