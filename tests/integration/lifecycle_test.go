@@ -540,7 +540,9 @@ table inet gsh_offload {
 		t.Fatal("readyz stopped answering 200 under the default (warn) offload policy")
 	}
 
-	run(t, "delete", "table inet gsh_offload\n")
+	// A bare `table inet gsh_offload` header is a no-op for nft (verified: it
+	// parses, applies nothing and exits 0), so the delete must be stated.
+	run(t, "delete", "delete table inet gsh_offload\n")
 	waitFlowOffloadState(t, 0, 25*time.Second)
 
 	if err := d.signal(t, syscall.SIGTERM, 10*time.Second); err != nil {
