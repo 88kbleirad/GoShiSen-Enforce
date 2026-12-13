@@ -317,9 +317,10 @@ func TestWatchQueueOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Log to a buffer so we can assert warning content.
-	var logBuf bytes.Buffer
-	d.log = newLoggerTo(&logBuf, opts)
+	// Log to a mutex-guarded buffer so we can assert warning content: the
+	// watcher goroutine logs while this test reads it.
+	logBuf := &syncWriter{}
+	d.log = newLoggerTo(logBuf, opts)
 
 	stats := []map[int]packet.QueueStats{
 		{0: {QueueNum: 0, Total: 5, Dropped: 0, UserDropped: 0, Sequence: 100}},
