@@ -159,8 +159,11 @@ that was measured, so the numbers above stay reproducible.
    run's total (S1: 2,543 in the manifest vs 74,386 in `workload.jsonl`). The
    per-window records carry the truth; the manifest line should accumulate.
 5. **The F2 gauge is absent from this revision** (`stats_available=-1` in every
-   sample): the queue-stats watcher remediation is proposed, not implemented, so
-   `queue_stats_read_errors_total` and the availability gauge cannot be observed.
+   sample): the queue-stats watcher remediation was proposed at measurement time
+   and has since been implemented (a separate PR) — the harness already samples
+   `goshisen_queue_stats_available` / `..._read_errors_total`, so the next run
+   reports them, and the absence was reported explicitly rather than read as
+   "monitoring is off".
 6. **No idle tail** in the load profile, which is why §4.2 cannot separate a leak
    from a heap watermark.
 
@@ -169,7 +172,7 @@ that was measured, so the numbers above stay reproducible.
 | item | status |
 |---|---|
 | F1 hook drift | **reproduced** (#269, privileged run 48848334700): the table can vanish while `/readyz` stays 200; remediation options in §2/F1, none implemented |
-| F2 queue-stats watcher | characterization tests merged (#268); **remediation not implemented** — one read error still ends collection permanently, at Debug level, with no gauge |
+| F2 queue-stats watcher | characterization tests merged (#268); **remediation implemented** (separate PR): the watcher survives a read error, re-baselines conservatively, logs the state change once and exports `goshisen_queue_stats_available` / `..._read_errors_total` |
 | F3 readiness backend-exit window | narrowed, **not reproduced**; the one-line clear-before-publish fix is proposed, not implemented |
 | F4 audit gate eviction cost | measured (162–183 µs/op at the 4096 bound); the churn window pushed 74,386 flows through the gate in S1 (64,482 audited `log: true` lines) with no readiness or enforcement impact and no verdict-counter stall — no latency claim is made |
 | F5 publication fault injection | write-path/disk-full injection **still missing**; only the read-permission path is covered |

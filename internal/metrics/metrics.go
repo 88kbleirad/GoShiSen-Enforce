@@ -87,6 +87,10 @@ func New() *Registry {
 		"Cumulative packets offloaded by the nftables flowtable (bypass evidence; monotonic). -1 when counters are unavailable.")
 	r.gauges["goshisen_flowtable_hits_available"] = newGauge("goshisen_flowtable_hits_available",
 		"1 when flowtable hit counters could be read (measurement supported), 0 otherwise.")
+	r.gauges["goshisen_queue_stats_available"] = newGauge("goshisen_queue_stats_available",
+		"1 when the kernel queue statistics could be read on the last attempt (overflow monitoring is collecting), 0 when it failed (drops are not being measured). Monitoring is best-effort and never gates enforcement.")
+	r.counters["goshisen_queue_stats_read_errors_total"] = newCounter("goshisen_queue_stats_read_errors_total",
+		"Kernel queue-statistics read failures. A failure costs a sample, not the monitoring: collection resumes on the next successful read.")
 	r.counters["goshisen_flow_offload_disables_total"] = newCounter("goshisen_flow_offload_disables_total",
 		"Flow-offload disable attempts and their outcome (bounded, by result).", "result")
 	r.histogram = newHistogram("goshisen_packet_verdict_latency_seconds",
@@ -186,6 +190,28 @@ func (r *Registry) SetActivePolicyVersion(version int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gauges["goshisen_active_policy_version"].value = version
+}
+
+// SetQueueStatsAvailable records whether the last queue-stats read
+// succeeded (1 collecting, 0 not measuring). It exists so a scrape can
+// tell "no drops" apart from "not measuring" (Phase 4 R2).
+func (r *Registry) SetQueueStatsAvailable(available bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v := int64(0)
+	if available {
+		v = 1
+	}
+	r.gauges["goshisen_queue_stats_available"].value = v
+}
+
+// ObserveQueueStatsReadError counts one failed queue-stats read. The
+// watcher retries on the next tick; this counter is how often it was
+// interrupted, not how often it stopped.
+func (r *Registry) ObserveQueueStatsReadError() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.counters["goshisen_queue_stats_read_errors_total"].values[""]++
 }
 
 // SetFlowOffloadActive records the result of the flow-offload

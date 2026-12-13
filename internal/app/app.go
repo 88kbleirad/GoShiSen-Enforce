@@ -66,85 +66,102 @@ func newQueueStatsReader(path string) queueStatsReader {
 }
 
 // watchQueueOverflow polls the kernel queue stats and records overflow
-// (packets the kernel dropped before they reached the daemon) as
-// bounded metrics and rate-limited warning logs. It stops when ctx is
-// cancelled. It is best-effort: if the kernel does not support the
-// proc file, it logs once at debug level and stops.
+// (packets the kernel dropped before they reached the daemon) as bounded
+// metrics and rate-limited warning logs.
 //
 // Both NFQUEUE instances the daemon binds are accounted: queue N (IPv4) and
-// queue N+1 (IPv6). Counters are tracked per queue so that an independent
-// reset (the queue was re-bound) is treated as a new baseline instead of a
-// fabricated delta (`delta32`), a queue that disappears from the proc file is
-// simply dropped from the accounting, and each queue contributes to the
-// aggregate exactly once.
+// queue N+1 (IPv6). Counters are tracked per queue so that an independent reset
+// (the queue was re-bound) is treated as a new baseline instead of a fabricated
+// delta (`delta32`), a queue that disappears from the proc file is simply
+// dropped from the accounting, and each queue contributes to the aggregate
+// exactly once.
+//
+// Monitoring is best-effort and must never gate enforcement or readiness
+// (Phase 4 R2, docs/design/phase4-reliability-investigation.md §2/F2): a failed
+// read is treated as transient, because the stats file is rebuilt whenever a
+// queue is rebound. The failure therefore costs a tick, not the process's
+// monitoring: every per-queue baseline is dropped so the next successful read
+// starts from a fresh snapshot (never a delta against a stale one, never a
+// double count), the failure is exported through
+// goshisen_queue_stats_available / ..._read_errors_total so "no drops" can be
+// told apart from "not measuring", and the log records the state change only.
 func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) {
 	owned := []int{d.opts.QueueNum, d.opts.QueueNum + 1}
 	prev := map[int]packet.QueueStats{}
 
-	cur, err := read()
-	if err != nil {
-		d.log.Debug("queue stats unavailable; overflow monitoring disabled", "error", err)
-		return
-	}
-	for _, q := range owned {
-		if st, ok := cur[q]; ok {
-			prev[q] = st
-		}
-	}
-
-	var lastLog time.Time
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
+
+	var lastLog time.Time
+	degraded := false
 	for {
+		// The first pass seeds the baselines; every later pass diffs against
+		// the previous snapshot.
+		cur, err := read()
+		if err != nil {
+			// The queue may have been rebound, which restarts its kernel
+			// counters: the snapshot from before the error must not be diffed
+			// against the one from after it.
+			clear(prev)
+			d.metrics.ObserveQueueStatsReadError()
+			d.metrics.SetQueueStatsAvailable(false)
+			if !degraded {
+				degraded = true
+				d.log.Warn("queue statistics read failed; overflow monitoring degraded", "error", err)
+			} else {
+				d.log.Debug("queue statistics read failed again", "error", err)
+			}
+		} else {
+			if degraded {
+				degraded = false
+				d.log.Info("queue statistics collection recovered")
+			}
+			d.metrics.SetQueueStatsAvailable(true)
+
+			var kernelDrop, userDrop uint32
+			seen := 0
+			for _, q := range owned {
+				st, ok := cur[q]
+				if !ok {
+					// The queue is not bound (or vanished): forget its baseline so a
+					// later reappearance starts from scratch instead of producing a
+					// bogus delta against a stale snapshot.
+					delete(prev, q)
+					continue
+				}
+				seen++
+				last, had := prev[q]
+				prev[q] = st
+				if !had {
+					continue // first observation of this queue is the baseline
+				}
+				kernelDrop += delta32(st.Dropped, last.Dropped)
+				userDrop += delta32(st.UserDropped, last.UserDropped)
+			}
+			if seen > 0 {
+				if kernelDrop > 0 {
+					d.metrics.ObserveQueueOverflow(metrics.OverflowKernelDrop, uint64(kernelDrop))
+				}
+				if userDrop > 0 {
+					d.metrics.ObserveQueueOverflow(metrics.OverflowUserDrop, uint64(userDrop))
+				}
+				if (kernelDrop > 0 || userDrop > 0) && time.Since(lastLog) >= 10*time.Second {
+					lastLog = time.Now()
+					d.log.Warn("kernel queue dropped packets before userspace (fail-closed)",
+						"kernel_dropped", kernelDrop,
+						"user_dropped", userDrop,
+						"queues", owned,
+						"queue_maxlen", d.opts.QueueMaxlen,
+					)
+				}
+			}
+		}
+
+		// Cancellation returns here, without waiting for another tick.
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-		}
-
-		cur, err := read()
-		if err != nil {
-			d.log.Debug("queue stats read failed; overflow monitoring suspended", "error", err)
-			return
-		}
-
-		var kernelDrop, userDrop uint32
-		seen := 0
-		for _, q := range owned {
-			st, ok := cur[q]
-			if !ok {
-				// The queue is not bound (or vanished): forget its baseline so a
-				// later reappearance starts from scratch instead of producing a
-				// bogus delta against a stale snapshot.
-				delete(prev, q)
-				continue
-			}
-			seen++
-			last, had := prev[q]
-			prev[q] = st
-			if !had {
-				continue // first observation of this queue is the baseline
-			}
-			kernelDrop += delta32(st.Dropped, last.Dropped)
-			userDrop += delta32(st.UserDropped, last.UserDropped)
-		}
-		if seen == 0 {
-			continue // neither configured queue is bound in this namespace
-		}
-		if kernelDrop > 0 {
-			d.metrics.ObserveQueueOverflow(metrics.OverflowKernelDrop, uint64(kernelDrop))
-		}
-		if userDrop > 0 {
-			d.metrics.ObserveQueueOverflow(metrics.OverflowUserDrop, uint64(userDrop))
-		}
-		if (kernelDrop > 0 || userDrop > 0) && time.Since(lastLog) >= 10*time.Second {
-			lastLog = time.Now()
-			d.log.Warn("kernel queue dropped packets before userspace (fail-closed)",
-				"kernel_dropped", kernelDrop,
-				"user_dropped", userDrop,
-				"queues", owned,
-				"queue_maxlen", d.opts.QueueMaxlen,
-			)
 		}
 	}
 }

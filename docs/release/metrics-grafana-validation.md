@@ -22,6 +22,8 @@ requires bearer token, never scraped).
 | `goshisen_packet_verdict_latency_seconds` | histogram | buckets 0.0001..1 + +Inf |
 | `goshisen_backend_errors_total` | counter | kind=receive\|send\|parse\|panic |
 | `goshisen_queue_overflow_total` | counter | cause=kernel_drop\|user_drop |
+| `goshisen_queue_stats_available` | gauge | 0/1: 1 = the last queue-statistics read succeeded (collection is live), 0 = it failed (drops are not being measured) |
+| `goshisen_queue_stats_read_errors_total` | counter | — (failed reads; collection resumes on the next successful read) |
 | `goshisen_policy_updates_total` | counter | outcome=success\|failure\|conflict |
 | `goshisen_active_policy_version` | gauge | — |
 | `goshisen_flow_offload_active` | gauge | — |

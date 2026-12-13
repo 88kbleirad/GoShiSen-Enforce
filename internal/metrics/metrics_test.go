@@ -140,6 +140,39 @@ func TestRegistryQueueOverflow(t *testing.T) {
 	}
 }
 
+func TestQueueStatsObservabilitySeries(t *testing.T) {
+	r := New()
+	var buf bytes.Buffer
+	r.WritePrometheus(&buf)
+	// The gauge is exported from the start, at 0: a scrape must be able to
+	// tell "no drops" from "not measuring" even before the first read.
+	if !strings.Contains(buf.String(), "goshisen_queue_stats_available 0") {
+		t.Fatalf("availability gauge missing at startup:\n%s", buf.String())
+	}
+	// A counter that has never moved gets no value line (the registry's rule),
+	// though its HELP/TYPE are always present.
+	if strings.Contains(buf.String(), "goshisen_queue_stats_read_errors_total{} ") {
+		t.Fatalf("read-error counter has a value before the first failure:\n%s", buf.String())
+	}
+
+	r.SetQueueStatsAvailable(true)
+	r.ObserveQueueStatsReadError()
+	r.ObserveQueueStatsReadError()
+	buf.Reset()
+	r.WritePrometheus(&buf)
+	out := buf.String()
+	if !strings.Contains(out, "goshisen_queue_stats_available 1") {
+		t.Errorf("availability gauge did not flip to 1:\n%s", out)
+	}
+	if !strings.Contains(out, "goshisen_queue_stats_read_errors_total{} 2") {
+		t.Errorf("read-error counter = missing or wrong:\n%s", out)
+	}
+	// Both failures are one read each: no other series may move with them.
+	if strings.Contains(out, `goshisen_queue_overflow_total{`) {
+		t.Errorf("a read failure fabricated an overflow increment:\n%s", out)
+	}
+}
+
 func TestFlowOffloadStateMetrics(t *testing.T) {
 	r := New()
 	r.SetFlowOffloadState(1) // enabled

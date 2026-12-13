@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -375,32 +374,6 @@ func TestWatchQueueOverflow(t *testing.T) {
 	}
 	if !strings.Contains(logBuf.String(), "kernel queue dropped packets before userspace") {
 		t.Errorf("expected warning log, got:\n%s", logBuf.String())
-	}
-}
-
-// TestWatchQueueOverflowUnavailable verifies that when the kernel does
-// not expose queue stats (proc file missing), the watcher exits quietly
-// without error.
-func TestWatchQueueOverflowUnavailable(t *testing.T) {
-	opts := testOptions(t)
-	d, err := New(opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	read := func() (map[int]packet.QueueStats, error) {
-		return nil, errors.New("no such file")
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		d.watchQueueOverflow(ctx, read)
-	}()
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("watcher did not exit when stats unavailable")
 	}
 }
 
