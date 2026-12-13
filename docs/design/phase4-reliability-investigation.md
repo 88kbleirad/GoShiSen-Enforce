@@ -1,11 +1,11 @@
 # Phase 4 — Runtime reliability: investigation report and experimental plan
 
-**Status: investigation complete, experiments proposed. Nothing here is a
-change to production code; the committed artifacts are the R2 characterization
-tests (#268) and the F1 hook-drift reproduction (#269), and the soak harness
-below (test infrastructure, not production code) is written on
-`test/phase4-soak`, not yet run.** Baseline: `main` @ `213afc6`, release
-`v0.3.1`.
+**Status: investigation complete, experiments proposed, S0/S1 soak executed.
+Nothing here is a change to production code; the committed artifacts are the R2
+characterization tests (#268), the F1 hook-drift reproduction (#269) and the soak
+harness (test infrastructure), whose S0/S1 results are in
+[`phase4-soak-results.md`](phase4-soak-results.md).** Baseline: `main` @ `213afc6`,
+release `v0.3.1`.
 
 **Environment note (design §7 of the Phase 4 brief):** this development container
 has no `nfnetlink_queue` (verified: `scripts/bench-layer-d-preflight.sh` →
@@ -280,7 +280,7 @@ documented bound (audit 4096 entries; store grows one immutable file per
 published version — delete policy is operator-owned); anything else that grows
 monotonically with time after the workload is removed is a finding.
 
-### 5.1 The harness (written, not run)
+### 5.1 The harness (executed: S0/S1)
 
 A thin driver over the lab and the probe, not a second lab implementation:
 
@@ -310,9 +310,14 @@ performance numbers (runner-grade, design §6).
 
 `scripts/lab.sh` is IPv4-only, so the harness adds the v6 addresses, forwarding
 and routes itself (the topology of `scripts/bench-layer-d.sh`); that is the one
-place it extends the lab rather than reusing it. **Not run yet:** this container
-has no `nfnetlink_queue`, so S0/S1 wait for the privileged runner (approval gate
-5). Environment manifests reuse the `bench-layer-d` manifest shape.
+place it extends the lab rather than reusing it. Environment manifests reuse the
+`bench-layer-d` manifest shape.
+
+**Executed:** S0 (15 min) and S1 (60 min, dispatched) on the GitHub-hosted
+`ubuntu-24.04` runner, plus two re-runs the staged process needed — results,
+generator accounting and the open RSS finding are in
+[`phase4-soak-results.md`](phase4-soak-results.md). S2/S3 still wait for a
+dedicated idle host (approval gate 5).
 
 ## 6. Proposed remediation order (each as its own PR after approval)
 
@@ -340,11 +345,12 @@ has no `nfnetlink_queue`, so S0/S1 wait for the privileged runner (approval gate
 
 Nothing below starts without an explicit maintainer decision:
 
-1. the test-infrastructure PR (soak harness — written on `test/phase4-soak`,
-   not yet run; the F2 characterization tests, merged in #268);
+1. the test-infrastructure PR (soak harness — S0/S1 executed, results in
+   [`phase4-soak-results.md`](phase4-soak-results.md); the F2 characterization
+   tests, merged in #268);
 2. the F2 remediation PR (production change);
 3. the F1 remediation (its privileged reproduction is merged in #269);
 4. the F3 one-line change + doc correction;
-5. S0/S1 soak on the privileged runner; S2/S3 need a dedicated host.
+5. S2/S3 soak (6 h/24 h) on a dedicated idle host — S0/S1 are done.
 
 No production performance optimization is proposed anywhere in this phase.

@@ -1,0 +1,78 @@
+# Soak summary — /home/runner/work/GoShiSen-Enforce/GoShiSen-Enforce/evidence/perf-phase4/soak/runner-49064486149-15
+
+samples: 90 (every sample is one JSONL row in timeseries.jsonl)
+
+window: 2026-12-13T04:02:33Z .. 2026-12-13T04:17:26Z
+
+| quantity | first | last | delta |
+|---|---:|---:|---:|
+| RSS KiB | 10580 | 16612 | 6032 |
+| open FDs | 9 | 9 | 0 |
+| CPU jiffies | 1 | 37059 | 37058 |
+| verdicts (packets decided) | 284 | 23249285 | 23249001 |
+| accepted | 277 | 23189944 | 23189667 |
+| dropped | 7 | 59341 | 59334 |
+| kernel queue drops | 0 | 0 | 0 |
+| userspace-backlog drops | 0 | 27143456 | 27143456 |
+| backend errors | 2 | 51561 | 51559 |
+| queue-stats read errors | 0 | 0 | 0 |
+| policy store bytes | 0 | 17883 | 17883 |
+| queue instances | 2 | 2 | 0 |
+
+readiness samples not 200: 0
+readiness transitions during the run: 0
+samples with queue statistics unavailable: 0
+samples with the statistics gauge not exported: 90 (a pre-F2 build: goshisen_queue_stats_available is absent, so 'unavailable' above is 0 for real)
+
+Intentional growth: the policy store holds one immutable file per published version (operator-owned cleanup); the audit table is bounded at 4096 entries. Any other monotonic growth after the workload stops would be a leak.
+
+controls recorded: 35
+- 2026-12-13T04:02:33Z baseline: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:03:41Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:04:09Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:04:38Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:05:03Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:05:28Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:05:41Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:05:54Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:06:07Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:06:20Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:06:33Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:07:46Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:08:14Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:08:42Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:09:08Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:09:33Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:09:46Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:09:59Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:10:12Z window-3: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:10:25Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:10:38Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:11:51Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:12:19Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:12:47Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:13:12Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:13:37Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:13:50Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:14:03Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:14:16Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:14:29Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T04:15:42Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:16:10Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:16:38Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:17:03Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:17:28Z window-2: allowed=1 denied_refused=1 (8011 ms)
+
+workload records: 54
+| generator | unit | runs | failed | sent | recv |
+|---|---|---:|---:|---:|---:|
+| api-reads | requests | 14 | 0 | 560 | 560 |
+| churn-connect-echo | connections | 8 | 0 | 25647 | 25647 |
+| flood-deny-udp | packets | 8 | 0 | 160000 | 0 |
+| sat-udp4 | bytes | 8 | 0 | 2433331712 | 712477952 |
+| tcp4 | bytes | 4 | 0 | 4449894400 | 4447666176 |
+| tcp6 | bytes | 4 | 0 | 4294180864 | 4291035136 |
+| udp4 | bytes | 4 | 0 | 749959680 | 749938176 |
+| udp6 | bytes | 4 | 0 | 749959168 | 749956096 |
+
+Runner-grade: these numbers are relative to the host that produced them and are not production performance evidence (design §6).

@@ -1,0 +1,67 @@
+# Soak summary — /home/runner/work/GoShiSen-Enforce/GoShiSen-Enforce/evidence/perf-phase4/soak/runner-49059704829-15
+
+samples: 92 (every sample is one JSONL row in timeseries.jsonl)
+
+window: 2026-12-13T03:06:11Z .. 2026-12-13T03:21:26Z
+
+| quantity | first | last | delta |
+|---|---:|---:|---:|
+| RSS KiB | 10680 | 16244 | 5564 |
+| open FDs | 9 | 9 | 0 |
+| CPU jiffies | 1 | 36596 | 36595 |
+| verdicts (packets decided) | 263 | 12660771 | 12660508 |
+| accepted | 256 | 12570002 | 12569746 |
+| dropped | 7 | 90769 | 90762 |
+| kernel queue drops | 0 | 0 | 0 |
+| userspace-backlog drops | 0 | 6301648 | 6301648 |
+| backend errors | 0 | 3386 | 3386 |
+| queue-stats read errors | 0 | 0 | 0 |
+| policy store bytes | 0 | 15335 | 15335 |
+| queue instances | 2 | 2 | 0 |
+
+readiness samples not 200: 0
+readiness transitions during the run: 0
+samples with queue statistics unavailable: 0
+samples with the statistics gauge not exported: 92 (a pre-F2 build: goshisen_queue_stats_available is absent, so 'unavailable' above is 0 for real)
+
+Intentional growth: the policy store holds one immutable file per published version (operator-owned cleanup); the audit table is bounded at 4096 entries. Any other monotonic growth after the workload stops would be a leak.
+
+controls recorded: 36
+- 2026-12-13T03:06:11Z baseline: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:07:04Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:08:02Z window-0: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T03:08:30Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:08:55Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:09:20Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:09:33Z window-3: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T03:09:46Z window-3: allowed=1 denied_refused=1 (8008 ms)
+- 2026-12-13T03:09:59Z window-3: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T03:10:12Z window-3: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T03:11:10Z window-0: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T03:11:38Z window-1: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T03:12:07Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:12:32Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:12:57Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:13:22Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:13:35Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:13:48Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T03:14:01Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:14:14Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:15:12Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:15:40Z window-1: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T03:16:08Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:16:34Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:16:59Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:17:24Z window-2: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T03:17:37Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:17:50Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:18:03Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:18:16Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:19:14Z window-0: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:19:42Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:20:10Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:20:35Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:21:00Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T03:21:25Z window-2: allowed=1 denied_refused=1 (8012 ms)
+
+Runner-grade: these numbers are relative to the host that produced them and are not production performance evidence (design §6).
