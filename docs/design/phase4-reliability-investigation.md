@@ -287,10 +287,11 @@ jiffies (`/proc/<pid>/stat`), NFQUEUE rows
 (`/proc/net/netfilter/nfnetlink_queue`), verdict counters by action,
 `goshisen_queue_overflow_total` per cause, backend errors, the queue-stats
 availability gauge and read-error counter, `/readyz` status, and the policy
-store's byte size. Go heap, goroutines and GC counts are **not** sampled (a
-candidate for a later revision); the audit table size is not exported by the
-daemon at all, so it cannot be sampled (a gauge remains a candidate metric for
-the test-infrastructure PR).
+store's byte size. Go heap, goroutines and GC counts are **not** sampled by the
+S0/S1 revision; the v2 harness adds them (`goshisen_runtime_*`,
+[`phase4-soak-v2.md`](phase4-soak-v2.md)), prepared and not yet executed. The
+audit table size is not exported by the daemon at all, so it cannot be sampled (a
+gauge remains a candidate metric for the test-infrastructure PR).
 
 Distinguishing leaks from intentional growth: an *intentional* structure has a
 documented bound (audit 4096 entries; store grows one immutable file per
@@ -334,7 +335,10 @@ place it extends the lab rather than reusing it. Environment manifests reuse the
 `ubuntu-24.04` runner, plus two re-runs the staged process needed — results,
 generator accounting and the open RSS finding are in
 [`phase4-soak-results.md`](phase4-soak-results.md). S2/S3 still wait for a
-dedicated idle host (approval gate 5).
+dedicated idle host (approval gate 5); the harness revision prepared for them
+(idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases,
+cumulative churn, completeness gates) is
+[`phase4-soak-v2.md`](phase4-soak-v2.md), not yet executed.
 
 ## 6. Proposed remediation order (each as its own PR after approval)
 

@@ -165,7 +165,10 @@ that was measured, so the numbers above stay reproducible.
    reports them, and the absence was reported explicitly rather than read as
    "monitoring is off".
 6. **No idle tail** in the load profile, which is why §4.2 cannot separate a leak
-   from a heap watermark.
+   from a heap watermark — and no Go heap/goroutine samples, for the same reason.
+   Both are addressed by the S2/S3 harness revision
+   ([`phase4-soak-v2.md`](phase4-soak-v2.md)), which is prepared and **not
+   executed**.
 
 ## 7. Status of the other Phase 4 items (unchanged by this run)
 
@@ -184,7 +187,6 @@ that was measured, so the numbers above stay reproducible.
 2. F1 remediation (production change) — approval gate 3, after the reproduction merged.
 3. F3 one-line fix + doc correction — approval gate 4.
 4. F5 documentation + injection test.
-5. S2 (6 h) and S3 (24 h) on a dedicated idle host, with the §4.2 follow-ups — approval gate 5's second half; not started.
-6. This harness's §6 follow-ups (phase rotation, per-kind errors, heap/goroutines, churn total, idle tail).
+5. S2 (6 h) and S3 (24 h) on a dedicated idle host — approval gate 5's second half; not started. The harness revision for it (idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases, cumulative churn, completeness gates) is prepared in [`phase4-soak-v2.md`](phase4-soak-v2.md).
 
 S0/S1 are runner-grade smoke/stability evidence and never a merge gate.
