@@ -275,11 +275,11 @@ ctl_result() { # $1 name -> appends a control line and returns 0 when it held
 # generator can never abort the run through `set -e`; it fails the run only at
 # the end, visibly, with its record in the evidence.
 
-workload_record() { # window label rc sent recv seconds error failed
+workload_record() { # window label rc sent recv seconds error failed unit
   local err
   err=$(printf '%s' "$6" | tr -d '"\\' | tr -s ' \t\n' '_' | cut -c1-120)
-  printf '{"ts":"%s","window":%s,"label":"%s","rc":%s,"sent_bytes":%s,"recv_bytes":%s,"seconds":%s,"error":"%s","failed":%s}\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WSEQ" "$1" "$2" "$3" "$4" "$5" "${err:--}" "$7" >>"$WORKLOAD_FILE"
+  printf '{"ts":"%s","window":%s,"label":"%s","unit":"%s","rc":%s,"sent":%s,"recv":%s,"seconds":%s,"error":"%s","failed":%s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WSEQ" "$1" "${8:-bytes}" "$2" "$3" "$4" "$5" "${err:--}" "$7" >>"$WORKLOAD_FILE"
 }
 
 # iperf_summary prints "sent recv seconds error" for the last run in $1. The
@@ -312,7 +312,9 @@ if not objs:
     sys.exit(0)
 
 end = objs[-1].get("end") or {}
-sent = end.get("sum") or {}
+# iperf3 writes end.sum_sent/end.sum_received for TCP and additionally end.sum
+# for UDP; reading only end.sum reports 0 bytes for every TCP run.
+sent = end.get("sum_sent") or end.get("sum") or {}
 recv = end.get("sum_received") or {}
 error = str(objs[-1].get("error", "")).replace(" ", "_").replace('"', "") or "-"
 print(f"{int(sent.get('bytes', 0))} {int(recv.get('bytes', 0))} {float(sent.get('seconds', 0)):.3f} {error}")
@@ -320,13 +322,14 @@ PYEOF
 }
 
 iperf_run() { # $1 label, $2 seconds, rest: iperf3 client args
-  local label=$1 secs=$2 rc=0 sent recv dur err failed=0
+  local label=$1 secs=$2 rc=0 sent recv dur err moved failed=0
   shift 2
   local log="$IPERF_DIR/w-$(printf '%03d' "$WSEQ")-$label.json"
   ns "$NS_C" timeout $((secs + 10)) iperf3 -J --logfile "$log" "$@" >/dev/null 2>&1 || rc=$?
   read -r sent recv dur err < <(iperf_summary "$log")
-  if [ "$rc" != 0 ] || [ "${err:-X}" != "-" ] || [ "${sent:-0}" -le 0 ]; then failed=1; fi
-  workload_record "$label" "$rc" "${sent:-0}" "${recv:-0}" "${dur:-0}" "${err:-unknown}" "$failed"
+  moved=$(( ${sent:-0} + ${recv:-0} ))
+  if [ "$rc" != 0 ] || [ "${err:-X}" != "-" ] || [ "$moved" -le 0 ]; then failed=1; fi
+  workload_record "$label" "$rc" "${sent:-0}" "${recv:-0}" "${dur:-0}" "${err:-unknown}" "$failed" bytes
   [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
 }
 
@@ -346,7 +349,7 @@ window_saturated() { # saturated UDP + denied-port flood for $1 seconds
   out=$(ns "$NS_C" timeout $((secs + 10)) "$PROBE" flood udp "$S4" "$PORT_DENY" 20000 2>&1) || rc=$?
   sent=$(printf '%s\n' "$out" | awk '/^FLOODED/ {print $2}')
   if [ "$rc" != 0 ] || [ -z "$sent" ] || [ "$sent" -le 0 ]; then failed=1; fi
-  workload_record flood-deny-udp "$rc" "${sent:-0}" 0 "$secs" "${out:-no-output}" "$failed"
+  workload_record flood-deny-udp "$rc" "${sent:-0}" 0 "$secs" "${out:-no-output}" "$failed" packets
   [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
 }
 
@@ -364,7 +367,7 @@ window_churn() { # high-cardinality accepted flows through the log:true rule
   done
   printf '%s\n' "$i" >"$OUT/churn.count"
   [ "$refused" = 0 ] || failed=1
-  workload_record churn-connect-echo 0 "$i" "$ok" "$secs" "refused:$refused" "$failed"
+  workload_record churn-connect-echo 0 "$i" "$ok" "$secs" "refused:$refused" "$failed" connections
   [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
 }
 
@@ -381,7 +384,7 @@ window_api() { # bursts of concurrent API reads plus one policy reload
   # the status code is asserted by the per-window readiness check in the loop.
   for p in ${reads[@]+"${reads[@]}"}; do wait "$p" 2>/dev/null && ok=$((ok + 1)); done
   [ "$ok" = "${#reads[@]}" ] || failed=1
-  workload_record api-reads 0 "${#reads[@]}" "$ok" 0 "transport-failures:$(( ${#reads[@]} - ok ))" "$failed"
+  workload_record api-reads 0 "${#reads[@]}" "$ok" 0 "transport-failures:$(( ${#reads[@]} - ok ))" "$failed" requests
   [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
   # SIGHUP is the documented file-reload pipeline: the same policy is compiled
   # and swapped, and enforcement must continue across it.

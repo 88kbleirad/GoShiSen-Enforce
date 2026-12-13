@@ -101,22 +101,22 @@ def main():
         if workload:
             by_label = {}
             for w in workload:
-                run = by_label.setdefault(w.get("label"), [0, 0, 0, 0])
+                run = by_label.setdefault(w.get("label"), [0, 0, 0, 0, w.get("unit", "bytes")])
                 run[0] += 1
                 run[1] += 1 if w.get("failed") else 0
-                run[2] += int(w.get("sent_bytes") or 0)
-                run[3] += int(w.get("recv_bytes") or 0)
-            fh.write("| generator | runs | failed | sent bytes | recv bytes |\n|---|---:|---:|---:|---:|\n")
+                run[2] += int(w.get("sent") or 0)
+                run[3] += int(w.get("recv") or 0)
+            fh.write("| generator | unit | runs | failed | sent | recv |\n|---|---|---:|---:|---:|---:|\n")
             for label in sorted(by_label):
-                runs, failed, sent, recv = by_label[label]
-                fh.write(f"| {label} | {runs} | {failed} | {sent} | {recv} |\n")
+                runs, failed, sent, recv, unit = by_label[label]
+                fh.write(f"| {label} | {unit} | {runs} | {failed} | {sent} | {recv} |\n")
             failed = [w for w in workload if w.get("failed")]
             if failed:
                 fh.write(f"\nfailed generators ({len(failed)}):\n")
                 for w in failed:
                     fh.write(
                         f"- window {w.get('window')} {w.get('label')}: rc={w.get('rc')} "
-                        f"sent={w.get('sent_bytes')} error={w.get('error')}\n"
+                        f"sent={w.get('sent')} recv={w.get('recv')} error={w.get('error')}\n"
                     )
         fh.write(
             "\nRunner-grade: these numbers are relative to the host that produced them "
