@@ -31,6 +31,17 @@ requires bearer token, never scraped).
 | `goshisen_flow_offload_disables_total` | counter | result=success\|failed |
 | `goshisen_flowtable_hits_packets` | gauge | cumulative; -1 unavailable |
 | `goshisen_flowtable_hits_available` | gauge | 0/1 |
+| `goshisen_runtime_goroutines` | gauge | — (live goroutines) |
+| `goshisen_runtime_heap_alloc_bytes` | gauge | — (allocated heap objects) |
+| `goshisen_runtime_heap_inuse_bytes` | gauge | — (in-use heap spans) |
+| `goshisen_runtime_heap_sys_bytes` | gauge | — (heap obtained from the OS) |
+| `goshisen_runtime_gc_cycles_total` | counter | — (completed GC cycles) |
+| `goshisen_runtime_gc_pause_millis_total` | counter | — (cumulative STW pause, milliseconds) |
+
+The `goshisen_runtime_*` series are sampled from the Go runtime on scrape
+(`runtime.ReadMemStats`, throttled to once per second so a scrape storm cannot
+become a GC-pause storm) and exist so the soak harness can separate a memory
+retention trend from a GC heap watermark without any profiling endpoint.
 
 **Gap (documented):** no daemon `up`/uptime metric exists. Availability
 signals used: Prometheus synthetic `up{job="goshisen"}` +
