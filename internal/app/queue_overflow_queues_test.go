@@ -50,8 +50,9 @@ func TestQueueOverflowAccountsForEveryQueue(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logBuf bytes.Buffer
-	d.log = newLoggerTo(&logBuf, opts)
+	// Mutex-guarded: the watcher goroutine logs into it while this test reads it.
+	logBuf := &syncWriter{}
+	d.log = newLoggerTo(logBuf, opts)
 
 	write(0, 0, 0, 0)
 
