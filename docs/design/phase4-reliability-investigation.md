@@ -83,6 +83,12 @@ Recommendation: (1) first (smallest, no behavioural risk, closes the lying
 readiness), then (2) as a separate decision with the deletion-intent trade-off
 made explicit. The tests above become the regression suite for either.
 
+**Status: awaiting a maintainer decision — the strategies are compared, the
+detection-vs-prevention distinction and a proposed security contract (invariants,
+thresholds, observable surface, ownership, recovery) are in
+[`phase4-f1-contract.md`](phase4-f1-contract.md). No production change is made
+until that decision lands; R5 stays reproduced, not remediated.**
+
 ### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
 
 **What the code does.** `watchQueueOverflow` returns on *any* read error — both
