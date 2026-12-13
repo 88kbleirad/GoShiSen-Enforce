@@ -74,6 +74,10 @@ func TestQueueOverflowMetricCountsBothQueueFamilies(t *testing.T) {
 	}
 	t.Logf("kernel queues: 0 peer=%s 1 peer=%s", stats[0].peer, stats[1].peer)
 
+	// Phase 4 F2: on a real kernel the watcher must be collecting, and it must
+	// say so — the gauge is what separates "no drops" from "not measuring".
+	requireStatsCollecting(t, "after the queue was bound")
+
 	before := queueOverflowTotal(t)
 	if before != 0 {
 		t.Logf("note: overflow counters start at %d (a previous run in this namespace?)", before)
@@ -142,6 +146,9 @@ func TestQueueOverflowMetricCountsBothQueueFamilies(t *testing.T) {
 	if !strings.Contains(mustReadLog(fp.logPath), "kernel queue dropped packets before userspace") {
 		t.Errorf("daemon log missing the overflow warning:\n%s", mustReadLog(fp.logPath))
 	}
+	// The overload must not have cost the monitoring: still collecting, still no
+	// failed reads (F2: a failure costs a tick, not the process's monitoring).
+	requireStatsCollecting(t, "after the overflow pressure")
 }
 
 // stopFloodResume stops the listener (SIGSTOP: the socket stays open but stops
@@ -214,15 +221,63 @@ func kernelDrops(t *testing.T, queue int) int64 {
 	return st.dropped + st.userDropped
 }
 
-// queueOverflowTotal scrapes the daemon's metrics from inside the router
-// namespace and returns the sum of both overflow causes (the watcher records
-// kernel queue-full drops and userspace-backlog drops under the same metric).
-func queueOverflowTotal(t *testing.T) int64 {
+// scrapeMetrics fetches the daemon's metrics text from inside the router
+// namespace (the metrics listener is loopback-only).
+func scrapeMetrics(t *testing.T) string {
 	t.Helper()
 	body, err := runNs(t, "gsh_fw", probeBin, "httpget", "tcp", "127.0.0.1", queueMetricsPort, "/metrics")
 	if err != nil {
 		t.Fatalf("scrape /metrics: %v\n%s", err, body)
 	}
+	return body
+}
+
+// metricLine returns the first exposition line that starts with prefix ("" when
+// the series has no value line yet).
+func metricLine(body, prefix string) string {
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			return line
+		}
+	}
+	return ""
+}
+
+// requireStatsCollecting asserts the F2 observability contract against a real
+// kernel: the watcher is collecting (the gauge is 1) and no read has failed.
+// The negative half of the contract — the gauge dropping to 0 when a read fails
+// and collection resuming afterwards — is only reachable by injecting a read
+// failure, which is covered deterministically in
+// internal/app/queue_overflow_recovery_test.go.
+func requireStatsCollecting(t *testing.T, when string) {
+	t.Helper()
+	// One second of watch ticks is enough for the first successful read; poll
+	// rather than assume the scrape happens after it.
+	deadline := time.Now().Add(5 * time.Second)
+	body := ""
+	for {
+		body = scrapeMetrics(t)
+		if metricLine(body, "goshisen_queue_stats_available ") == "goshisen_queue_stats_available 1" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%s: queue-statistics gauge never read 1 (the watcher is not collecting)\n%s", when, body)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	// Only failed reads are counted; on a healthy kernel no phase has a value
+	// line yet (the registry emits a counter's line only after it moves).
+	if got := metricLine(body, "goshisen_queue_stats_read_errors_total{"); got != "" {
+		t.Fatalf("%s: unexpected failed queue-statistics reads on a healthy kernel: %q", when, got)
+	}
+}
+
+// queueOverflowTotal scrapes the daemon's metrics from inside the router
+// namespace and returns the sum of both overflow causes (the watcher records
+// kernel queue-full drops and userspace-backlog drops under the same metric).
+func queueOverflowTotal(t *testing.T) int64 {
+	t.Helper()
+	body := scrapeMetrics(t)
 	var total int64
 	for _, line := range strings.Split(body, "\n") {
 		if !strings.HasPrefix(line, "goshisen_queue_overflow_total{") {
