@@ -5,7 +5,9 @@
 # daemon, cycling normal and saturated load, high-cardinality connection churn
 # (one `log: true` rule, so the audit gate is exercised), periodic SIGHUP policy
 # reloads and bursts of concurrent API reads, while sampling the daemon's
-# process and metric state into a JSONL time series.
+# process and metric state into a JSONL time series and recording what every
+# traffic generator actually moved (workload.jsonl); nothing about a generator
+# is inferred, and one that produces nothing fails the run.
 #
 # Runner-grade only: per §6 of docs/design/performance-phase3-layer-d.md a shared
 # runner's resource numbers are relative to that runner, never performance
@@ -14,9 +16,11 @@
 # Usage:
 #   sudo -E bash scripts/soak-layer4.sh --duration-minutes 15 --out DIR [--label TEXT]
 #
-# Exit status: 0 = the soak ran to completion with every control passing and
-#              readiness never false; 1 = a control failed or a security invariant
-#              broke (the run is still archived); 2 = usage/setup error.
+# Exit status: 0 = the soak ran to completion with every control passing, every
+#              traffic generator producing traffic, and readiness never false;
+#              1 = a control failed, a traffic generator produced nothing, or
+#              readiness dropped (the run is still archived and the failing
+#              generator is named in workload.jsonl); 2 = usage/setup error.
 #
 # Touches only: the lab namespaces gsh_{fw,client,server}, their veth pairs, the
 # nftables table inside gsh_fw, and --out.
@@ -140,6 +144,8 @@ DAEMON_PID=""
 SAMPLER_PID=""
 SERVER_PIDS=()
 LISTENER_PIDS=()
+WSEQ=0             # window sequence; makes every per-window artifact unique
+WORKLOAD_FAILURES=0
 
 cleanup() {
   set +e
@@ -260,35 +266,110 @@ ctl_result() { # $1 name -> appends a control line and returns 0 when it held
   [ "$pos" = 1 ] && [ "$neg_rc" = 1 ] && [ "$neg_ms" -ge 1000 ]
 }
 
+# ------------------------------------------------------------- generators ---
+
+# Every traffic generator is accounted for: its exit status and what it actually
+# moved are parsed out of iperf3's own JSON (and the probe's own report) into
+# workload.jsonl, and a generator that produced nothing is counted in
+# WORKLOAD_FAILURES. The window functions never return nonzero, so a failed
+# generator can never abort the run through `set -e`; it fails the run only at
+# the end, visibly, with its record in the evidence.
+
+workload_record() { # window label rc sent recv seconds error failed
+  local err
+  err=$(printf '%s' "$6" | tr -d '"\\' | tr -s ' \t\n' '_' | cut -c1-120)
+  printf '{"ts":"%s","window":%s,"label":"%s","rc":%s,"sent_bytes":%s,"recv_bytes":%s,"seconds":%s,"error":"%s","failed":%s}\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WSEQ" "$1" "$2" "$3" "$4" "$5" "${err:--}" "$7" >>"$WORKLOAD_FILE"
+}
+
+# iperf_summary prints "sent recv seconds error" for the last run in $1. The
+# generator must finish on its own (iperf_run's timeout is seconds+10), otherwise
+# the JSON is truncated and the server's report is lost.
+iperf_summary() { # $1 logfile
+  python3 - "$1" <<'PYEOF'
+import json
+import sys
+
+try:
+    txt = open(sys.argv[1]).read()
+except OSError:
+    print("0 0 0 missing-logfile")
+    sys.exit(0)
+
+objs, i = [], 0
+while i < len(txt):
+    while i < len(txt) and txt[i] in " \t\r\n":
+        i += 1
+    if i >= len(txt):
+        break
+    try:
+        obj, i = dec = json.JSONDecoder().raw_decode(txt, i)
+    except ValueError:
+        break
+    objs.append(obj)
+if not objs:
+    print("0 0 0 unparsable-logfile")
+    sys.exit(0)
+
+end = objs[-1].get("end") or {}
+sent = end.get("sum") or {}
+recv = end.get("sum_received") or {}
+error = str(objs[-1].get("error", "")).replace(" ", "_").replace('"', "") or "-"
+print(f"{int(sent.get('bytes', 0))} {int(recv.get('bytes', 0))} {float(sent.get('seconds', 0)):.3f} {error}")
+PYEOF
+}
+
+iperf_run() { # $1 label, $2 seconds, rest: iperf3 client args
+  local label=$1 secs=$2 rc=0 sent recv dur err failed=0
+  shift 2
+  local log="$IPERF_DIR/w-$(printf '%03d' "$WSEQ")-$label.json"
+  ns "$NS_C" timeout $((secs + 10)) iperf3 -J --logfile "$log" "$@" >/dev/null 2>&1 || rc=$?
+  read -r sent recv dur err < <(iperf_summary "$log")
+  if [ "$rc" != 0 ] || [ "${err:-X}" != "-" ] || [ "${sent:-0}" -le 0 ]; then failed=1; fi
+  workload_record "$label" "$rc" "${sent:-0}" "${recv:-0}" "${dur:-0}" "${err:-unknown}" "$failed"
+  [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
+}
+
 # --------------------------------------------------------------- workload ---
 
 window_stable() { # stable TCP+UDP v4+v6 for $1 seconds, bounded
   local secs=$1
-  ns "$NS_C" timeout "$secs" iperf3 -c "$S4" -4 -t "$secs" -p "$PORT_MEASURE" -J --logfile "$OUT/w-tcp4.json" >/dev/null 2>&1 || true
-  ns "$NS_C" timeout "$secs" iperf3 -c "$S4" -6 -t "$secs" -p "$PORT_MEASURE" -J --logfile "$OUT/w-tcp6.json" >/dev/null 2>&1 || true
-  ns "$NS_C" timeout "$secs" iperf3 -c "$S4" -4 -u -b 100M -l 512 -t "$secs" -p "$PORT_MEASURE" -w 2M -J --logfile "$OUT/w-udp4.json" >/dev/null 2>&1 || true
-  ns "$NS_C" timeout "$secs" iperf3 -c "$S6" -6 -u -b 100M -l 512 -t "$secs" -p "$PORT_MEASURE" -w 2M -J --logfile "$OUT/w-udp6.json" >/dev/null 2>&1 || true
+  iperf_run tcp4 "$secs" -c "$S4" -4 -t "$secs" -p "$PORT_MEASURE"
+  iperf_run tcp6 "$secs" -c "$S6" -6 -t "$secs" -p "$PORT_MEASURE"
+  iperf_run udp4 "$secs" -c "$S4" -4 -u -b 100M -l 512 -t "$secs" -p "$PORT_MEASURE" -w 2M
+  iperf_run udp6 "$secs" -c "$S6" -6 -u -b 100M -l 512 -t "$secs" -p "$PORT_MEASURE" -w 2M
 }
 
 window_saturated() { # saturated UDP + denied-port flood for $1 seconds
-  local secs=$1
-  ns "$NS_C" timeout "$secs" iperf3 -c "$S4" -4 -u -b 1000M -l 64 -t "$secs" -p "$PORT_MEASURE" -w 2M -J --logfile "$OUT/w-sat4.json" >/dev/null 2>&1 || true
-  ns "$NS_C" timeout "$secs" "$PROBE" flood udp "$S4" "$PORT_DENY" 20000 >/dev/null 2>&1 || true
+  local secs=$1 rc=0 sent=0 out failed=0
+  iperf_run sat-udp4 "$secs" -c "$S4" -4 -u -b 1000M -l 64 -t "$secs" -p "$PORT_MEASURE" -w 2M
+  out=$(ns "$NS_C" timeout $((secs + 10)) "$PROBE" flood udp "$S4" "$PORT_DENY" 20000 2>&1) || rc=$?
+  sent=$(printf '%s\n' "$out" | awk '/^FLOODED/ {print $2}')
+  if [ "$rc" != 0 ] || [ -z "$sent" ] || [ "$sent" -le 0 ]; then failed=1; fi
+  workload_record flood-deny-udp "$rc" "${sent:-0}" 0 "$secs" "${out:-no-output}" "$failed"
+  [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
 }
 
 window_churn() { # high-cardinality accepted flows through the log:true rule
-  local secs=$1 i=0
+  local secs=$1 i=0 ok=0 refused=0 failed=0
   local deadline=$((SECONDS + secs))
   while [ $SECONDS -lt $deadline ]; do
-    ns "$NS_C" timeout 3 "$PROBE" connect-echo tcp "$S4" "$PORT_CHURN" >/dev/null 2>&1 || true
+    if ns "$NS_C" timeout 3 "$PROBE" connect-echo tcp "$S4" "$PORT_CHURN" >/dev/null 2>&1; then
+      ok=$((ok + 1))
+    else
+      refused=$((refused + 1))
+    fi
     i=$((i + 1))
     [ $((i % 50)) -eq 0 ] && printf '%s\n' "$i" >"$OUT/churn.count"
   done
   printf '%s\n' "$i" >"$OUT/churn.count"
+  [ "$refused" = 0 ] || failed=1
+  workload_record churn-connect-echo 0 "$i" "$ok" "$secs" "refused:$refused" "$failed"
+  [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
 }
 
 window_api() { # bursts of concurrent API reads plus one policy reload
-  local i before after
+  local i before after ok=0 failed=0
   local reads=()
   for i in $(seq 1 20); do
     ns "$NS_FW" "$PROBE" httpget tcp 127.0.0.1 "$API_PORT" /healthz >/dev/null 2>&1 &
@@ -296,7 +377,12 @@ window_api() { # bursts of concurrent API reads plus one policy reload
     ns "$NS_FW" "$PROBE" httpget tcp 127.0.0.1 "$API_PORT" /readyz >/dev/null 2>&1 &
     reads+=("$!")
   done
-  wait ${reads[@]+"${reads[@]}"} 2>/dev/null || true
+  # Transport-level success only (the probe exits nonzero on a transport error);
+  # the status code is asserted by the per-window readiness check in the loop.
+  for p in ${reads[@]+"${reads[@]}"}; do wait "$p" 2>/dev/null && ok=$((ok + 1)); done
+  [ "$ok" = "${#reads[@]}" ] || failed=1
+  workload_record api-reads 0 "${#reads[@]}" "$ok" 0 "transport-failures:$(( ${#reads[@]} - ok ))" "$failed"
+  [ "$failed" = 0 ] || WORKLOAD_FAILURES=$((WORKLOAD_FAILURES + 1))
   # SIGHUP is the documented file-reload pipeline: the same policy is compiled
   # and swapped, and enforcement must continue across it.
   before=$(grep -c 'policy reload requested' "$OUT/daemon.log" 2>/dev/null || true)
@@ -312,7 +398,6 @@ window_api() { # bursts of concurrent API reads plus one policy reload
     sleep 0.2
   done
   RELOAD_FAILURES=$((RELOAD_FAILURES + 1))
-  return 1
 }
 
 # ------------------------------------------------------------------- main ---
@@ -332,8 +417,12 @@ fi
 DAEMON_BIN=$(readlink -f "$DAEMON_BIN")
 
 mkdir -p "$OUT"
+WORKLOAD_FILE="$OUT/workload.jsonl"
+IPERF_DIR="$OUT/iperf"
+mkdir -p "$IPERF_DIR"
 : >"$OUT/timeseries.jsonl"
 : >"$OUT/controls.jsonl"
+: >"$OUT/workload.jsonl"
 : >"$OUT/daemon.log"
 
 log "soak: ${DURATION_MIN}m out=$OUT label=${LABEL:-none}"
@@ -375,11 +464,12 @@ START=$(date +%s)
 WINDOW=60
 while [ $(( $(date +%s) - START )) -lt "$DURATION_S" ]; do
   phase=$(( ( $(date +%s) - START ) / WINDOW % 4 ))
+  WSEQ=$((WSEQ + 1))
   case "$phase" in
     0) log "window: stable";      window_stable 15 ;;
     1) log "window: saturated";   window_saturated 15 ;;
     2) log "window: churn";       window_churn 12 ;;
-    3) log "window: api+reload";  window_api || true ;; # a missed reload is counted in RELOAD_FAILURES, not fatal
+    3) log "window: api+reload";  window_api ;;
   esac
   ctl_result "window-$phase" || CONTROL_FAILURES=$((CONTROL_FAILURES + 1))
   # Readiness must never be false while the queue is bound.
@@ -412,11 +502,13 @@ SAMPLER_PID=""
   echo "policy_reloads: $RELOADS"
   echo "policy_reload_failures: $RELOAD_FAILURES"
   echo "churn_connections: $(cat "$OUT/churn.count" 2>/dev/null || echo 0)"
+  echo "workload_records: $(wc -l <"$WORKLOAD_FILE" 2>/dev/null || echo 0)"
+  echo "workload_failures: $WORKLOAD_FAILURES"
   echo "runner_grade: relative to this host only; not production evidence"
 } >"$OUT/manifest.txt"
 
 python3 "$ROOT/scripts/soak-layer4-summarize.py" "$OUT" || true
 
-log "soak done: out=$OUT control_failures=$CONTROL_FAILURES readiness_false=$READY_FALSE"
-[ "$CONTROL_FAILURES" = 0 ] && [ "$READY_FALSE" = 0 ] && [ "$RELOAD_FAILURES" = 0 ] || exit 1
+log "soak done: out=$OUT control_failures=$CONTROL_FAILURES readiness_false=$READY_FALSE reload_failures=$RELOAD_FAILURES workload_failures=$WORKLOAD_FAILURES"
+[ "$CONTROL_FAILURES" = 0 ] && [ "$READY_FALSE" = 0 ] && [ "$RELOAD_FAILURES" = 0 ] && [ "$WORKLOAD_FAILURES" = 0 ] || exit 1
 exit 0

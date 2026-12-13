@@ -287,16 +287,24 @@ A thin driver over the lab and the probe, not a second lab implementation:
 | artifact | role |
 |---|---|
 | `scripts/soak-layer4.sh` | S0/S1 driver: repeating windows of stable load (iperf3 tcp+udp over v4+v6), saturated load (UDP flood plus a flood at a denied port), high-cardinality churn through one `log: true` rule, and concurrent API reads plus a SIGHUP reload; a positive and a negative control every window |
-| `scripts/soak-layer4-summarize.py` | reduces `timeseries.jsonl` + `controls.jsonl` into `summary.txt` (growth trends, readiness transitions, control outcomes) |
+| `scripts/soak-layer4-summarize.py` | reduces `timeseries.jsonl` + `controls.jsonl` + `workload.jsonl` into `summary.txt` (growth trends, readiness transitions, control and generator outcomes) |
 | `.github/workflows/soak.yml` | `workflow_dispatch` (S0 15 min / S1 60 min) plus a push trigger on the development branch; ubuntu-24.04, preflight-gated, evidence uploaded as an artifact |
 
 Evidence lands in `evidence/perf-phase4/soak/runner-<run>-<minutes>/`:
-`timeseries.jsonl`, `controls.jsonl`, `manifest.txt`, `summary.txt`,
-`daemon.log` and the per-window iperf3 JSON. Controls are packet-level (verdict
-counters and kernel queue rows, plus the latency of a refusal at a port that has
-a live listener), so "enforcement held" is never inferred from a closed port.
-Exit status: 0 = ran to completion with every control holding and readiness
-never false; 1 = a control failed or readiness dropped (evidence still
+`timeseries.jsonl`, `controls.jsonl`, `workload.jsonl`, `manifest.txt`,
+`summary.txt`, `daemon.log`, `iperf/` (one unique iperf3 JSON per generator run,
+written by the client that finished on its own) and the policy store. Controls are
+packet-level (verdict counters and kernel queue rows, plus the latency of a
+refusal at a port that has a live listener), so "enforcement held" is never
+inferred from a closed port.
+
+No generator is taken on trust: `workload.jsonl` records, per generator run, the
+exit status, the bytes iperf3 itself reported (sent and received, so the server's
+report and the UDP loss are present) and the failing error string, and
+`manifest.txt` carries `workload_records` / `workload_failures`. Exit status:
+0 = ran to completion with every control holding, every generator producing
+traffic and readiness never false; 1 = a control failed, a generator produced
+nothing (named in `workload.jsonl`) or readiness dropped (evidence still
 archived); 2 = usage/setup error. It is not a merge gate and claims no
 performance numbers (runner-grade, design §6).
 

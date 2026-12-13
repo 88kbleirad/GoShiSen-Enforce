@@ -42,6 +42,7 @@ def main():
     out = sys.argv[1]
     series = load(os.path.join(out, "timeseries.jsonl"))
     controls = load(os.path.join(out, "controls.jsonl"))
+    workload = load(os.path.join(out, "workload.jsonl"))
 
     with open(os.path.join(out, "summary.txt"), "w") as fh:
         fh.write(f"# Soak summary — {out}\n\n")
@@ -96,6 +97,27 @@ def main():
                 f"- {c.get('ts')} {c.get('control')}: allowed={c.get('allowed')} "
                 f"denied_refused={c.get('denied_refused')} ({c.get('denied_ms')} ms)\n"
             )
+        fh.write(f"\nworkload records: {len(workload)}\n")
+        if workload:
+            by_label = {}
+            for w in workload:
+                run = by_label.setdefault(w.get("label"), [0, 0, 0, 0])
+                run[0] += 1
+                run[1] += 1 if w.get("failed") else 0
+                run[2] += int(w.get("sent_bytes") or 0)
+                run[3] += int(w.get("recv_bytes") or 0)
+            fh.write("| generator | runs | failed | sent bytes | recv bytes |\n|---|---:|---:|---:|---:|\n")
+            for label in sorted(by_label):
+                runs, failed, sent, recv = by_label[label]
+                fh.write(f"| {label} | {runs} | {failed} | {sent} | {recv} |\n")
+            failed = [w for w in workload if w.get("failed")]
+            if failed:
+                fh.write(f"\nfailed generators ({len(failed)}):\n")
+                for w in failed:
+                    fh.write(
+                        f"- window {w.get('window')} {w.get('label')}: rc={w.get('rc')} "
+                        f"sent={w.get('sent_bytes')} error={w.get('error')}\n"
+                    )
         fh.write(
             "\nRunner-grade: these numbers are relative to the host that produced them "
             "and are not production performance evidence (design §6).\n"
