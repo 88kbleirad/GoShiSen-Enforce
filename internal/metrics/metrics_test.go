@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"bytes"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -187,4 +188,60 @@ func TestFlowTableHitsMetrics(t *testing.T) {
 	if !strings.Contains(out, "goshisen_flowtable_hits_available 0") {
 		t.Errorf("missing hits unavailable gauge:\n%s", out)
 	}
+}
+
+// TestRuntimeSamplesExported pins the Go-runtime health series the S2/S3 soak
+// harness measures: heap bytes, goroutines, and the two cumulative GC counters.
+// They must be readable from a plain scrape (no profiling endpoint) and the
+// counters must be monotonic across scrapes.
+func TestRuntimeSamplesExported(t *testing.T) {
+	r := New()
+	r.runtimeInterval = 0 // every scrape samples; the throttle is not the subject
+	runtime.GC()          // guarantee at least one completed cycle
+
+	var buf bytes.Buffer
+	r.WritePrometheus(&buf)
+	out := buf.String()
+	for _, line := range []string{"goshisen_runtime_goroutines ", "goshisen_runtime_heap_alloc_bytes ",
+		"goshisen_runtime_heap_inuse_bytes ", "goshisen_runtime_heap_sys_bytes "} {
+		if !strings.Contains(out, line) {
+			t.Errorf("missing runtime gauge %q:\n%s", line, out)
+		}
+	}
+	if !strings.Contains(out, "goshisen_runtime_gc_cycles_total{} ") {
+		t.Errorf("missing completed-GC counter:\n%s", out)
+	}
+	if strings.Contains(out, "goshisen_runtime_heap_alloc_bytes 0") {
+		t.Errorf("heap_alloc reported as zero in a live process:\n%s", out)
+	}
+
+	first := runtimeCounter(t, out, "goshisen_runtime_gc_cycles_total{} ")
+	runtime.GC()
+	buf.Reset()
+	r.WritePrometheus(&buf)
+	second := runtimeCounter(t, buf.String(), "goshisen_runtime_gc_cycles_total{} ")
+	if second < first {
+		t.Errorf("gc cycles went backwards: %d then %d", first, second)
+	}
+	if second == first {
+		t.Errorf("gc cycles did not move after an explicit runtime.GC(): %d", first)
+	}
+	if !strings.Contains(buf.String(), "goshisen_runtime_gc_pause_millis_total{} ") {
+		t.Errorf("missing cumulative GC pause counter:\n%s", buf.String())
+	}
+}
+
+func runtimeCounter(t *testing.T, body, prefix string) int64 {
+	t.Helper()
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			n, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, prefix)), 10, 64)
+			if err != nil {
+				t.Fatalf("parse %q: %v", line, err)
+			}
+			return n
+		}
+	}
+	t.Fatalf("series %q not exported:\n%s", prefix, body)
+	return 0
 }
