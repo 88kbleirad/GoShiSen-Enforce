@@ -393,14 +393,14 @@ cumulative churn, completeness gates) is
 
 ## 8. Approval gates
 
-Nothing below starts without an explicit maintainer decision:
+Nothing below started without an explicit maintainer decision. State after Phase 4:
 
-1. the test-infrastructure PR (soak harness — S0/S1 executed, results in
-   [`phase4-soak-results.md`](phase4-soak-results.md); the F2 characterization
-   tests, merged in #268);
-2. the F2 remediation PR (production change);
-3. the F1 remediation (its privileged reproduction is merged in #269);
-4. the F3 one-line change + doc correction;
-5. S2/S3 soak (6 h/24 h) on a dedicated idle host — S0/S1 are done.
+| gate | state |
+|---|---|
+| 1 test-infrastructure PR (soak harness S0/S1, #271) | **merged** (9f74058); its S2/S3 revision merged in ee05440 and smoke-tested (S0, run 49137512065, green) |
+| 2 F2 remediation (production change, #270) | **merged** (a672e64) with the privileged kernel-counter assertions from the superseded variant; the variant is closed (#272) |
+| 3 F1 remediation | **awaiting approval** — direction detect-and-reconcile under verified ownership boundaries; contract, ownership mechanism and implementation plan in [`phase4-f1-contract.md`](phase4-f1-contract.md); reproduction merged (#269), **no production change yet** |
+| 4 F3 one-line change + doc correction | **not applied** — retained as a documented residual risk (Phase 4 decision, §2/F3) |
+| 5 S2/S3 soak (6 h/24 h) on a dedicated idle host | **not started** — S0/S1 done, the v2 harness (idle tail, runtime samples, explicit profile) is prepared and smoke-tested; S2/S3 must be run directly on that host (the workflow covers S0/S1 only) |
 
 No production performance optimization is proposed anywhere in this phase.
