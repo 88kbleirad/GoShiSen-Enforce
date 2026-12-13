@@ -1,0 +1,53 @@
+version: 1
+default_action: DROP
+rules:
+  - id: soak-allow-http
+    action: ACCEPT
+    protocol: tcp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 8080
+    state: [NEW]
+  - id: soak-audit-churn
+    action: ACCEPT
+    protocol: tcp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 8081
+    state: [NEW]
+    log: true
+  # The measurement port carries both L4 protocols and both families (the
+  # stable window runs iperf3 over tcp+udp and v4+v6); no state clause, so the
+  # rules match NEW and ESTABLISHED alike, as in scripts/bench-layer-d.sh.
+  - id: soak-allow-measure-udp4
+    action: ACCEPT
+    protocol: udp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 9001
+  - id: soak-allow-measure-tcp4
+    action: ACCEPT
+    protocol: tcp
+    src: 10.99.0.0/24
+    dst: 10.99.1.0/24
+    dst_port: 9001
+  - id: soak-allow-measure-udp6
+    action: ACCEPT
+    protocol: udp
+    src: fd00:99::/64
+    dst: fd00:99:1::/64
+    dst_port: 9001
+  - id: soak-allow-measure-tcp6
+    action: ACCEPT
+    protocol: tcp
+    src: fd00:99::/64
+    dst: fd00:99:1::/64
+    dst_port: 9001
+  - id: soak-allow-estab
+    action: ACCEPT
+    protocol: tcp
+    state: [ESTABLISHED]
+  - id: soak-allow-estab-udp
+    action: ACCEPT
+    protocol: udp
+    state: [ESTABLISHED]

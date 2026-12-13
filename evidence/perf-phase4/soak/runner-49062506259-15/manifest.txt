@@ -1,0 +1,21 @@
+label: github-actions ubuntu-24.04 soak run 49062506259 (branch push)
+date: 2026-12-13T03:54:03+00:00
+duration_minutes: 15
+sample_seconds: 10
+host: Linux 7.0.0-1018-aws x86_64
+kernel_release: 7.0.0-1018-aws
+kernel_nfqueue: 1
+cpus: 4
+memory_kib: 16078392
+uid: 0
+git_head: 6097a9d67e64b6978974b7a073cb0d4f0c5e8795
+daemon_sha256: 2e0f407e8151a1be9daf130c5a9452513234cd395f53e9bcd18475d0e32b339e
+probe_sha256: d38e85cbcf6e1a75eaf156ff2b900bb968b8053fbf4dd2d44492420ae323b3ce
+control_failures: 0
+readiness_false_samples: 0
+policy_reloads: 14
+policy_reload_failures: 0
+churn_connections: 3311
+workload_records: 54
+workload_failures: 8
+runner_grade: relative to this host only; not production evidence

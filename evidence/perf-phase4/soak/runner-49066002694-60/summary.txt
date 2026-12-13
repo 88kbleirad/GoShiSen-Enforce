@@ -1,0 +1,189 @@
+# Soak summary — /home/runner/work/GoShiSen-Enforce/GoShiSen-Enforce/evidence/perf-phase4/soak/runner-49066002694-60
+
+samples: 360 (every sample is one JSONL row in timeseries.jsonl)
+
+window: 2026-12-13T04:20:08Z .. 2026-12-13T05:20:18Z
+
+| quantity | first | last | delta |
+|---|---:|---:|---:|
+| RSS KiB | 10588 | 17300 | 6712 |
+| open FDs | 9 | 9 | 0 |
+| CPU jiffies | 1 | 159048 | 159047 |
+| verdicts (packets decided) | 217 | 56279674 | 56279457 |
+| accepted | 210 | 55846838 | 55846628 |
+| dropped | 7 | 432836 | 432829 |
+| kernel queue drops | 0 | 0 | 0 |
+| userspace-backlog drops | 0 | 25210342 | 25210342 |
+| backend errors | 0 | 14406 | 14406 |
+| queue-stats read errors | 0 | 0 | 0 |
+| policy store bytes | 0 | 89227 | 89227 |
+| queue instances | 2 | 2 | 0 |
+
+readiness samples not 200: 0
+readiness transitions during the run: 0
+samples with queue statistics unavailable: 0
+samples with the statistics gauge not exported: 360 (a pre-F2 build: goshisen_queue_stats_available is absent, so 'unavailable' above is 0 for real)
+
+Intentional growth: the policy store holds one immutable file per published version (operator-owned cleanup); the audit table is bounded at 4096 entries. Any other monotonic growth after the workload stops would be a leak.
+
+controls recorded: 146
+- 2026-12-13T04:20:08Z baseline: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:21:16Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:21:45Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:22:13Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:22:38Z window-2: allowed=1 denied_refused=1 (8008 ms)
+- 2026-12-13T04:23:03Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:23:16Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:23:29Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:23:42Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:23:55Z window-3: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T04:24:08Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:25:21Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:25:50Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:26:18Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:26:43Z window-2: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:27:08Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:27:21Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:27:34Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:27:47Z window-3: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:28:00Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:28:13Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:29:26Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:29:54Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:30:23Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:30:48Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:31:13Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:31:26Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:31:39Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:31:52Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:32:05Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:33:18Z window-0: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:33:46Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:34:15Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:34:40Z window-2: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:35:05Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:35:18Z window-3: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:35:31Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:35:44Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:35:57Z window-3: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T04:36:10Z window-3: allowed=1 denied_refused=1 (8008 ms)
+- 2026-12-13T04:37:23Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:37:52Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:38:20Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:38:45Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:39:10Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:39:23Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:39:36Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:39:49Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:40:02Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:40:15Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:41:28Z window-0: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:41:57Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:42:25Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:42:50Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:43:15Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:43:28Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:43:41Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:43:54Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:44:07Z window-3: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T04:45:20Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:45:49Z window-1: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:46:17Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:46:42Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:47:07Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:47:20Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:47:33Z window-3: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T04:47:46Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:47:59Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:48:12Z window-3: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T04:49:25Z window-0: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T04:49:54Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:50:22Z window-1: allowed=1 denied_refused=1 (8008 ms)
+- 2026-12-13T04:50:47Z window-2: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:51:12Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:51:25Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:51:38Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:51:51Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:52:04Z window-3: allowed=1 denied_refused=1 (8013 ms)
+- 2026-12-13T04:53:17Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:53:46Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:54:14Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:54:39Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:55:04Z window-2: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T04:55:17Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:55:30Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:55:43Z window-3: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T04:55:56Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:56:09Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:57:22Z window-0: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T04:57:51Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T04:58:19Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:58:44Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:59:09Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:59:22Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:59:35Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T04:59:48Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:00:01Z window-3: allowed=1 denied_refused=1 (8007 ms)
+- 2026-12-13T05:00:14Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:01:27Z window-0: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T05:01:56Z window-1: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T05:02:24Z window-1: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T05:02:49Z window-2: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T05:03:14Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:03:27Z window-3: allowed=1 denied_refused=1 (8006 ms)
+- 2026-12-13T05:03:40Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:03:53Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:04:06Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:05:19Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:05:47Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:06:16Z window-1: allowed=1 denied_refused=1 (8009 ms)
+- 2026-12-13T05:06:41Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:07:06Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:07:19Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:07:32Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:07:45Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:07:58Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:08:11Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:09:24Z window-0: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:09:53Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:10:21Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:10:46Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:11:11Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:11:24Z window-3: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:11:37Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:11:50Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:12:03Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:13:16Z window-0: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:13:45Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:14:13Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:14:38Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:15:03Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:15:16Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:15:29Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:15:42Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:15:55Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:16:08Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:17:21Z window-0: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:17:50Z window-1: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:18:18Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:18:43Z window-2: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:19:08Z window-2: allowed=1 denied_refused=1 (8005 ms)
+- 2026-12-13T05:19:21Z window-3: allowed=1 denied_refused=1 (8008 ms)
+- 2026-12-13T05:19:34Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T05:19:47Z window-3: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T05:20:00Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T05:20:13Z window-3: allowed=1 denied_refused=1 (8007 ms)
+
+workload records: 220
+| generator | unit | runs | failed | sent | recv |
+|---|---|---:|---:|---:|---:|
+| api-reads | requests | 70 | 0 | 2800 | 2800 |
+| churn-connect-echo | connections | 30 | 0 | 74386 | 74386 |
+| flood-deny-udp | packets | 30 | 0 | 600000 | 0 |
+| sat-udp4 | bytes | 30 | 0 | 3188516672 | 1589177472 |
+| tcp4 | bytes | 15 | 0 | 9346220032 | 9319874560 |
+| tcp6 | bytes | 15 | 0 | 9188802560 | 9164161024 |
+| udp4 | bytes | 15 | 0 | 2812376576 | 2812353024 |
+| udp6 | bytes | 15 | 0 | 2812374528 | 2812350976 |
+
+Runner-grade: these numbers are relative to the host that produced them and are not production performance evidence (design §6).

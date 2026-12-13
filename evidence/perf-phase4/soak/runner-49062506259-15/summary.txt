@@ -1,0 +1,88 @@
+# Soak summary — /home/runner/work/GoShiSen-Enforce/GoShiSen-Enforce/evidence/perf-phase4/soak/runner-49062506259-15
+
+samples: 90 (every sample is one JSONL row in timeseries.jsonl)
+
+window: 2026-12-13T03:39:03Z .. 2026-12-13T03:53:57Z
+
+| quantity | first | last | delta |
+|---|---:|---:|---:|
+| RSS KiB | 10700 | 16568 | 5868 |
+| open FDs | 9 | 9 | 0 |
+| CPU jiffies | 1 | 37045 | 37044 |
+| verdicts (packets decided) | 240 | 23399209 | 23398969 |
+| accepted | 233 | 23338795 | 23338562 |
+| dropped | 7 | 60414 | 60407 |
+| kernel queue drops | 0 | 0 | 0 |
+| userspace-backlog drops | 0 | 26799617 | 26799617 |
+| backend errors | 2 | 51950 | 51948 |
+| queue-stats read errors | 0 | 0 | 0 |
+| policy store bytes | 0 | 17883 | 17883 |
+| queue instances | 2 | 2 | 0 |
+
+readiness samples not 200: 0
+readiness transitions during the run: 0
+samples with queue statistics unavailable: 0
+samples with the statistics gauge not exported: 90 (a pre-F2 build: goshisen_queue_stats_available is absent, so 'unavailable' above is 0 for real)
+
+Intentional growth: the policy store holds one immutable file per published version (operator-owned cleanup); the audit table is bounded at 4096 entries. Any other monotonic growth after the workload stops would be a leak.
+
+controls recorded: 35
+- 2026-12-13T03:39:03Z baseline: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:40:11Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:40:40Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:41:08Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:41:33Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:41:58Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:42:11Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:42:24Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:42:37Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:42:50Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:43:03Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:44:16Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:44:44Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:45:13Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:45:38Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:46:03Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:46:16Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:46:29Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:46:42Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:46:55Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:47:08Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:48:21Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:48:49Z window-1: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:49:17Z window-1: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:49:42Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:50:07Z window-2: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:50:20Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:50:33Z window-3: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:50:46Z window-3: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:50:59Z window-3: allowed=1 denied_refused=1 (8010 ms)
+- 2026-12-13T03:52:12Z window-0: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:52:40Z window-1: allowed=1 denied_refused=1 (8004 ms)
+- 2026-12-13T03:53:08Z window-1: allowed=1 denied_refused=1 (8012 ms)
+- 2026-12-13T03:53:33Z window-2: allowed=1 denied_refused=1 (8011 ms)
+- 2026-12-13T03:53:58Z window-2: allowed=1 denied_refused=1 (8007 ms)
+
+workload records: 54
+| generator | runs | failed | sent bytes | recv bytes |
+|---|---:|---:|---:|---:|
+| api-reads | 14 | 0 | 560 | 560 |
+| churn-connect-echo | 8 | 0 | 25849 | 25849 |
+| flood-deny-udp | 8 | 0 | 160000 | 0 |
+| sat-udp4 | 8 | 0 | 2418830080 | 719595136 |
+| tcp4 | 4 | 4 | 0 | 4504289280 |
+| tcp6 | 4 | 4 | 0 | 4279762944 |
+| udp4 | 4 | 0 | 749960704 | 749958656 |
+| udp6 | 4 | 0 | 749959680 | 749948416 |
+
+failed generators (8):
+- window 1 tcp4: rc=0 sent=0 error=-
+- window 1 tcp6: rc=0 sent=0 error=-
+- window 11 tcp4: rc=0 sent=0 error=-
+- window 11 tcp6: rc=0 sent=0 error=-
+- window 21 tcp4: rc=0 sent=0 error=-
+- window 21 tcp6: rc=0 sent=0 error=-
+- window 30 tcp4: rc=0 sent=0 error=-
+- window 30 tcp6: rc=0 sent=0 error=-
+
+Runner-grade: these numbers are relative to the host that produced them and are not production performance evidence (design §6).
