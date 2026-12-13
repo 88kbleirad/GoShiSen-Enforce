@@ -316,6 +316,16 @@ what continues enforcing.
 - **Deny-all blackout** on the OpenWrt target after a bad flash (forwarded
   TCP/UDP drop until an operator acts) — the reason the original document
   considered a per-scope default; still an open question, see below.
+- **Version-file directory-fsync asymmetry (Phase 4 F5):** after the rename
+  lands, `SetActive` reports a failed directory fsync as a *warning* with a nil
+  error (the pointer is updated and visible), while `WritePolicy` reports the
+  same failure as an *error* — which reads as "the version was not written",
+  although its bytes are visible and complete. No divergence results from it:
+  the publish order aborts before the pointer moves, so live and durable still
+  agree, and the orphan version is never handed out again (a later
+  `NextVersion` skips it); the error text names the operation that failed
+  ("fsync dir"), not the visibility of the bytes. Covered by
+  `internal/store/store_fault_test.go`.
 - An operator who deletes `active.json` **and** every version file returns to
   first-boot semantics (the configured file decides); deleting only the pointer
   is corruption like any other (§5.2) and stays deny-first, which the procedure
