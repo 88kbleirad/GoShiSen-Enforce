@@ -61,6 +61,11 @@ done
 [ -n "$OUT" ] || die "--out is required"
 case "$DURATION_MIN" in ''|*[!0-9]*) die "--duration-minutes must be a positive integer" ;; esac
 [ "$DURATION_MIN" -ge 1 ] || die "--duration-minutes must be >= 1"
+# The completeness gate divides the elapsed span by the cadence, so an invalid
+# value must fail before a whole soak has run, not after it.
+case "$SAMPLE_SECONDS" in ''|*[!0-9]*) die "--sample-seconds must be a positive integer" ;; esac
+[ "$SAMPLE_SECONDS" -ge 1 ] || die "--sample-seconds must be >= 1"
+case "$IDLE_TAIL_MIN" in ''|*[!0-9]*) die "--idle-tail-minutes must be a non-negative integer" ;; esac
 [ "$(id -u)" = 0 ] || die "must run as root (CAP_NET_ADMIN)"
 for t in ip nft iperf3 curl python3; do command -v "$t" >/dev/null || die "required tool missing: $t"; done
 
@@ -262,16 +267,38 @@ sample_once() {
     }
     END{ for (i = 1; i <= 6; i++) printf "%s ", (i in v ? v[i] : -1) }')
   read -r goroutines heap_alloc heap_inuse heap_sys gc_cycles gc_pause_ms <<<"${runtime_vals:-1 1 1 1 1 1}"
+  # NFQUEUE rows: the kernel's own view of the bound queues (an S0/S1 series the
+  # runtime-sampling revision must not lose).
+  qrows=$(ns "$NS_FW" cat /proc/net/netfilter/nfnetlink_queue 2>/dev/null | awk 'NF>=7 {n++} END{print n+0}')
   qrows=${qrows:-0}
+  # The sampler runs in a background subshell forked before the load loop, so a
+  # variable the parent changes later is invisible here (bash copies at fork).
+  # The phase and the idle tail therefore come from the run-state file the parent
+  # rewrites whenever they change; the defaults cover the first sample.
+  local sample_phase sample_idle
+  sample_phase=0
+  sample_idle=0
+  if [ -r "$OUT/run-state" ]; then
+    read -r sample_phase sample_idle <"$OUT/run-state" || true
+  fi
+  sample_phase=${sample_phase:-0}
+  sample_idle=${sample_idle:-0}
   ready=$(ns "$NS_FW" "$PROBE" httpget tcp 127.0.0.1 "$API_PORT" /readyz 2>/dev/null | head -1 | awk '{print $2}')
   [ -n "$ready" ] || ready=0
   store_bytes=$(du -sb "$store" 2>/dev/null | awk '{print $1}')
   store_bytes=${store_bytes:-0}
   printf '{"ts":"%s","phase":%s,"idle":%s,"pid":%s,"rss_kib":%s,"fds":%s,"cpu_jiffies":%s,"goroutines":%s,"heap_alloc_bytes":%s,"heap_inuse_bytes":%s,"heap_sys_bytes":%s,"gc_cycles":%s,"gc_pause_ms":%s,"verdicts":%s,"accepted":%s,"dropped":%s,"overflow_kernel":%s,"overflow_user":%s,"backend_errors":%s,"backend_receive":%s,"backend_send":%s,"backend_parse":%s,"backend_panic":%s,"stats_available":%s,"stats_read_errors":%s,"queue_rows":%s,"ready":%s,"store_bytes":%s}\n' \
-    "$ts" "$CUR_PHASE" "$IDLE_TAIL_STARTED" "${pid:-0}" "${rss:-0}" "${fds:-0}" "${cpu:-0}" "${goroutines:-1}" "${heap_alloc:-1}" \
+    "$ts" "$sample_phase" "$sample_idle" "${pid:-0}" "${rss:-0}" "${fds:-0}" "${cpu:-0}" "${goroutines:-1}" "${heap_alloc:-1}" \
     "${heap_inuse:-1}" "${heap_sys:-1}" "${gc_cycles:-1}" "${gc_pause_ms:-1}" "${verdicts:-0}" "${accepted:-0}" "${dropped:-0}" \
     "${overflow_k:-0}" "${overflow_u:-0}" "${backend:-0}" "${backend_receive:-0}" "${backend_send:-0}" "${backend_parse:-0}" "${backend_panic:-0}" \
     "${stats_avail:-0}" "${stats_err:-0}" "${qrows:-0}" "${ready:-0}" "${store_bytes:-0}" >>"$outfile"
+}
+
+# write_run_state publishes the phase the parent is executing and whether the
+# idle tail is running, for the sampler (a forked subshell cannot see the
+# parent's later variable changes).
+write_run_state() {
+  printf '%s %s\n' "$CUR_PHASE" "$IDLE_TAIL_STARTED" >"$OUT/run-state"
 }
 
 # The sampler is best-effort telemetry: the controls decide the run's verdict,
@@ -519,6 +546,7 @@ READY_FALSE=0
 RELOADS=0
 RELOAD_FAILURES=0
 ctl_result baseline || CONTROL_FAILURES=$((CONTROL_FAILURES + 1))
+write_run_state
 sampler_start "$DAEMON_PID" "$STORE" "$OUT/timeseries.jsonl"
 
 START=$(date +%s)
@@ -529,6 +557,7 @@ LOAD_END=$((START + DURATION_S))
 PHASE=0
 while [ "$(date +%s)" -lt "$LOAD_END" ]; do
   CUR_PHASE=$PHASE
+  write_run_state
   WSEQ=$((WSEQ + 1))
   win_start=$(date +%s)
   win_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -555,6 +584,7 @@ done
 if [ "$IDLE_TAIL_MIN" -gt 0 ]; then
   IDLE_TAIL_STARTED=1
   CUR_PHASE=-1
+  write_run_state
   WSEQ=$((WSEQ + 1))
   win_start=$(date +%s)
   win_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -565,11 +595,38 @@ if [ "$IDLE_TAIL_MIN" -gt 0 ]; then
   done
   window_record -1 "idle" "$win_start" "$win_started_at"
   IDLE_TAIL_STARTED=0
+  write_run_state
 fi
 
 kill "$SAMPLER_PID" 2>/dev/null || true
 wait "$SAMPLER_PID" 2>/dev/null || true
 SAMPLER_PID=""
+
+# Completeness gates, computed BEFORE the manifest: the manifest records their
+# outcome, and under `set -u` reading a variable before its first assignment
+# aborts the whole run (which is what the first revision of this harness did).
+# These gates are what keep "the run completed" from being a statement about the
+# harness's intentions: the sample series must cover the elapsed time, every
+# phase must have run, every load window must have produced at least one
+# generator record, and the daemon must not have restarted (a restart would make
+# the resource trend two processes, not one).
+SPAN_S=$(( $(date +%s) - START ))
+SAMPLES=$(wc -l <"$OUT/timeseries.jsonl")
+EXPECTED_SAMPLES=$(( SPAN_S / SAMPLE_SECONDS ))
+DAEMON_STARTS=$(grep -c 'goshisen starting' "$OUT/daemon.log" 2>/dev/null || true)
+DAEMON_STARTS=${DAEMON_STARTS:-0}
+MISSING_PHASES=""
+for ph in 0 1 2 3; do
+  case " $PHASES_DONE " in
+    *" $ph "*) ;;
+    *) MISSING_PHASES="$MISSING_PHASES $ph" ;;
+  esac
+done
+GATE_FAILURES=0
+[ "$SAMPLES" -ge $(( EXPECTED_SAMPLES * 9 / 10 )) ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ -z "$MISSING_PHASES" ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ "$EMPTY_WINDOWS" = 0 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ "$DAEMON_STARTS" -le 1 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
 
 {
   echo "label: ${LABEL:-none}"
@@ -617,29 +674,6 @@ PY
   echo "completeness_gate_failures: $GATE_FAILURES"
   echo "runner_grade: relative to this host only; not production evidence"
 } >"$OUT/manifest.txt"
-
-# Completeness gates. These are what keep "the run completed" from being a
-# statement about the harness's intentions: the sample series must cover the
-# elapsed time, every phase must have run, every load window must have produced
-# at least one generator record, and the daemon must not have restarted (a
-# restart would make the resource trend two processes, not one).
-SPAN_S=$(( $(date +%s) - START ))
-SAMPLES=$(wc -l <"$OUT/timeseries.jsonl")
-EXPECTED_SAMPLES=$(( SPAN_S / SAMPLE_SECONDS ))
-DAEMON_STARTS=$(grep -c 'goshisen starting' "$OUT/daemon.log" 2>/dev/null || true)
-DAEMON_STARTS=${DAEMON_STARTS:-0}
-MISSING_PHASES=""
-for ph in 0 1 2 3; do
-  case " $PHASES_DONE " in
-    *" $ph "*) ;;
-    *) MISSING_PHASES="$MISSING_PHASES $ph" ;;
-  esac
-done
-GATE_FAILURES=0
-[ "$SAMPLES" -ge $(( EXPECTED_SAMPLES * 9 / 10 )) ] || GATE_FAILURES=$((GATE_FAILURES + 1))
-[ -z "$MISSING_PHASES" ] || GATE_FAILURES=$((GATE_FAILURES + 1))
-[ "$EMPTY_WINDOWS" = 0 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
-[ "$DAEMON_STARTS" -le 1 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
 
 python3 "$ROOT/scripts/soak-layer4-summarize.py" "$OUT" || true
 

@@ -7,9 +7,12 @@ name: Phase 4 soak
 # never blocks a merge. It runs on a shared GitHub-hosted runner, whose resource
 # numbers are relative to that host only — per §6 of the Layer D plan they are
 # never production performance evidence. S2 (6 h) and S3 (24 h) need a dedicated
-# idle host and stay deferred; when one exists, dispatch this workflow there with
-# duration_minutes=360 or 1440 and idle_tail_minutes=5 (the tail is what
-# separates a retention trend from a heap watermark — see docs/design/phase4-soak-v2.md).
+# idle host and stay deferred; this workflow is S0/S1 only (a hosted job is
+# capped at 6 h and its soak step at 2 h, so a 360/1440-minute dispatch would be
+# killed with truncated evidence). When a dedicated host exists, run
+# scripts/soak-layer4.sh there directly with --idle-tail-minutes 5 — the tail is
+# what separates a retention trend from a heap watermark
+# (docs/design/phase4-soak-v2.md).
 #
 # The push trigger exists so the stages can be run on their development branch;
 # workflow_dispatch is the durable entry point.
@@ -26,7 +29,7 @@ on:
         description: "free-form label recorded in the manifest"
         default: "manual"
       idle_tail_minutes:
-        description: "minutes of no load after the run (0 disables); S2/S3 use 5"
+        description: "minutes of no load after the run (0 disables); 5 is the recommended default"
         default: "5"
 
 permissions:

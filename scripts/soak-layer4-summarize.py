@@ -85,6 +85,19 @@ def read_manifest(path):
     return out
 
 
+def cadence_seconds(manifest):
+    """Sampling cadence from the manifest, defaulting to the harness default.
+
+    The harness records --sample-seconds; deriving the tail length and the
+    "last five minutes of load" window from a hardcoded 10 s would be wrong for
+    any other cadence (the option is supported).
+    """
+    try:
+        return max(1, int(manifest.get("sample_seconds") or 10))
+    except (TypeError, ValueError):
+        return 10
+
+
 def exported(rows, key):
     """Values of key that are not the -1 'not exported' sentinel."""
     return [r[key] for r in rows if r.get(key, -1) != -1]
@@ -114,6 +127,7 @@ def main():
     workload = load(os.path.join(out, "workload.jsonl"))
     windows = load(os.path.join(out, "windows.jsonl"))
     manifest = read_manifest(os.path.join(out, "manifest.txt"))
+    cadence = cadence_seconds(manifest)
     idle = [r for r in series if r.get("idle") == 1]
     load_rows = [r for r in series if r.get("idle") != 1]
 
@@ -127,7 +141,7 @@ def main():
         expected = manifest.get("expected_samples")
         fh.write("## Completeness\n\n")
         if expected:
-            fh.write(f"- samples: {len(series)} of an expected {expected} (10 s cadence over the run)\n")
+            fh.write(f"- samples: {len(series)} of an expected {expected} ({cadence} s cadence over the run)\n")
         fh.write(f"- load windows recorded: {len([w for w in windows if w.get('phase', 0) >= 0])}\n")
         fh.write(f"- phases executed:{manifest.get('phases_executed', ' (not recorded by this harness revision)')}\n")
         for key in ("missing_phases", "empty_windows", "daemon_starts", "completeness_gate_failures",
@@ -178,11 +192,12 @@ def main():
             fh.write("No idle tail in this run: a slow retention trend cannot be separated from a heap the "
                      "runtime has not returned yet. Re-run with `--idle-tail-minutes N` (S2/S3 default 5).\n")
         else:
-            tail_seconds = len(idle) * 10
+            tail_seconds = len(idle) * cadence
             fh.write(f"{len(idle)} samples (~{tail_seconds} s) with no workload after "
                      f"{len(load_rows)} under load.\n\n")
             # Last five minutes of load, for a like-for-like comparison.
-            recent = load_rows[-30:] if len(load_rows) > 30 else load_rows
+            five_minutes = max(1, 300 // cadence)
+            recent = load_rows[-five_minutes:] if len(load_rows) > five_minutes else load_rows
             fh.write("| quantity | last ~5 min of load (mean/min/max) | idle tail (mean/min/max) | tail mean − load mean |\n")
             fh.write("|---|---|---|---:|\n")
             for key, label in TAIL_METRICS:

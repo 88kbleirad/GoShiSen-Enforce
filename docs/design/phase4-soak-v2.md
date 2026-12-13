@@ -48,9 +48,12 @@ sudo -E bash scripts/soak-layer4.sh --duration-minutes 1440 --out /tmp/s3 --labe
 python3 scripts/soak-layer4-summarize.py /tmp/s2
 ```
 
-Through the workflow: `workflow_dispatch` with `duration_minutes=360` (or `1440`)
-and `idle_tail_minutes=5`. The workflow is unchanged by this revision apart from
-that input; it remains dispatch-first, non-blocking and never a merge gate.
+The `Phase 4 soak` workflow is **S0/S1 only**: its job is capped at 130 minutes
+and its soak step at 2 hours, and a hosted job cannot run 6 h or 24 h, so a
+360/1440-minute dispatch would be killed with truncated evidence. S2/S3 are run
+by invoking `scripts/soak-layer4.sh` directly on the dedicated idle host (above);
+the workflow's `idle_tail_minutes` input is for an S0/S1 run with a tail, and it
+remains dispatch-first, non-blocking and never a merge gate.
 
 ## What a v2 run may conclude, and what it may not
 
