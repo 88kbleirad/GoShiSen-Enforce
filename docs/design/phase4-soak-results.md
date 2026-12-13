@@ -176,7 +176,7 @@ that was measured, so the numbers above stay reproducible.
 | F3 readiness backend-exit window | narrowed, **not reproduced**; the one-line clear-before-publish fix is proposed, not implemented |
 | F4 audit gate eviction cost | measured (162–183 µs/op at the 4096 bound); the churn window pushed 74,386 flows through the gate in S1 (64,482 audited `log: true` lines) with no readiness or enforcement impact and no verdict-counter stall — no latency claim is made |
 | F5 publication fault injection | write-path/disk-full injection **still missing**; only the read-permission path is covered |
-| lifecycle tests still missing | SIGTERM under traffic (integration), 20× restart cycles with traffic, both-receivers-fail variant, offload toggles under traffic (privileged), disk-full store (privileged) |
+| lifecycle tests still missing | **done except**: goroutine counts across restarts (needs the runtime metrics of the S2/S3 harness, §6.3) and mid-drain readiness sampling (the SIGTERM 503 window is not reliably observable from outside; the ordered shutdown log and the post-exit endpoint state are). Covered now: SIGTERM under traffic, 20 restart cycles, both receivers failing, offload toggles under traffic, queue/socket/process cleanup after SIGTERM and SIGKILL (`tests/integration/lifecycle_test.go`, `internal/packet/run_failure_test.go`) |
 
 ## 8. Remaining Phase 4 acceptance gates
 
