@@ -1,8 +1,11 @@
 # Phase 4 — Runtime reliability: investigation report and experimental plan
 
-**Status: investigation complete, experiments proposed. Nothing here is a
-change to production code; the only committed artifact is the R2 characterization
-test.** Baseline: `main` @ `213afc6`, release `v0.3.1`.
+**Status: investigation complete, experiments proposed, S0/S1 soak executed.
+Nothing here is a change to production code; the committed artifacts are the R2
+characterization tests (#268), the F1 hook-drift reproduction (#269) and the soak
+harness (test infrastructure), whose S0/S1 results are in
+[`phase4-soak-results.md`](phase4-soak-results.md).** Baseline: `main` @ `213afc6`,
+release `v0.3.1`.
 
 **Environment note (design §7 of the Phase 4 brief):** this development container
 has no `nfnetlink_queue` (verified: `scripts/bench-layer-d-preflight.sh` →
@@ -109,7 +112,9 @@ already implemented in `watchQueueOverflow`), rate-limit the log (one WARN on
 entering the failed state, Debug afterwards), and export
 `goshisen_queue_stats_read_errors_total` plus a `…_available` gauge mirroring
 the existing `goshisen_flowtable_hits_available` convention
-(`internal/metrics/metrics.go:88`).
+(`internal/metrics/metrics.go:88`). The soak harness already samples both
+(`0` = the watcher is not collecting; `-1` = the running build does not export
+the gauge at all).
 
 ### F3 — Readiness backend-exit window: narrowed, not closed; not reproduced (medium, medium confidence)
 
@@ -253,29 +258,66 @@ Stages, with what each can and cannot prove:
 | S3 extended | 24 h | dedicated idle host | same, overnight — needs host availability approval |
 
 Load profile per window (repeating 10 min): stable TCP/UDP v4+v6 → high
-cardinality (many short flows, one `log: true` rule) → policy reload → concurrent
-API reads + one mutation → metrics scrape throughout → normal/saturated
+cardinality (many short flows, one `log: true` rule) → a SIGHUP policy reload →
+bursts of concurrent API reads → metrics scrape throughout → normal/saturated
 alternation. Positive and negative controls every window, with packet-level
 attribution (verdict counters + kernel queue rows), so "enforcement held" is
 never inferred from a closed port.
 
-Sampled every 10 s, written as JSONL: RSS and Go heap (`runtime.ReadMemStats`
-via a small sampler or `/proc/<pid>/status`), goroutines, open FDs
-(`/proc/<pid>/fd`), CPU (`/proc/<pid>/stat`), GC (`/debug/pprof` or memstats),
-store bytes per version file and pointer, NFQUEUE rows, backend errors,
-readiness transitions (`/readyz` polled), packet counters/actions, and the audit
-table size if a gauge is added (today it is not exported — a candidate metric
-for the test-infrastructure PR).
+Sampled every 10 s into `timeseries.jsonl` (one JSON row per sample), from the
+daemon's `/proc` and `/metrics`: RSS (`VmRSS`), open FDs (`/proc/<pid>/fd`), CPU
+jiffies (`/proc/<pid>/stat`), NFQUEUE rows
+(`/proc/net/netfilter/nfnetlink_queue`), verdict counters by action,
+`goshisen_queue_overflow_total` per cause, backend errors, the queue-stats
+availability gauge and read-error counter, `/readyz` status, and the policy
+store's byte size. Go heap, goroutines and GC counts are **not** sampled (a
+candidate for a later revision); the audit table size is not exported by the
+daemon at all, so it cannot be sampled (a gauge remains a candidate metric for
+the test-infrastructure PR).
 
 Distinguishing leaks from intentional growth: an *intentional* structure has a
 documented bound (audit 4096 entries; store grows one immutable file per
 published version — delete policy is operator-owned); anything else that grows
 monotonically with time after the workload is removed is a finding.
 
-Harness reuse: the lab (`scripts/lab.sh`) and the probe already provide the
-topology and the controls; the soak runner should be a thin script that drives
-them, not a second lab implementation. Environment manifests reuse
-`scripts/e2e-env-manifest.sh` and the `bench-layer-d` manifest shape.
+### 5.1 The harness (executed: S0/S1)
+
+A thin driver over the lab and the probe, not a second lab implementation:
+
+| artifact | role |
+|---|---|
+| `scripts/soak-layer4.sh` | S0/S1 driver: repeating windows of stable load (iperf3 tcp+udp over v4+v6), saturated load (UDP flood plus a flood at a denied port), high-cardinality churn through one `log: true` rule, and concurrent API reads plus a SIGHUP reload; a positive and a negative control every window |
+| `scripts/soak-layer4-summarize.py` | reduces `timeseries.jsonl` + `controls.jsonl` + `workload.jsonl` into `summary.txt` (growth trends, readiness transitions, control and generator outcomes) |
+| `.github/workflows/soak.yml` | `workflow_dispatch` (S0 15 min / S1 60 min) plus a push trigger on the development branch; ubuntu-24.04, preflight-gated, evidence uploaded as an artifact |
+
+Evidence lands in `evidence/perf-phase4/soak/runner-<run>-<minutes>/`:
+`timeseries.jsonl`, `controls.jsonl`, `workload.jsonl`, `manifest.txt`,
+`summary.txt`, `daemon.log`, `iperf/` (one unique iperf3 JSON per generator run,
+written by the client that finished on its own) and the policy store. Controls are
+packet-level (verdict counters and kernel queue rows, plus the latency of a
+refusal at a port that has a live listener), so "enforcement held" is never
+inferred from a closed port.
+
+No generator is taken on trust: `workload.jsonl` records, per generator run, the
+exit status, the bytes iperf3 itself reported (sent and received, so the server's
+report and the UDP loss are present) and the failing error string, and
+`manifest.txt` carries `workload_records` / `workload_failures`. Exit status:
+0 = ran to completion with every control holding, every generator producing
+traffic and readiness never false; 1 = a control failed, a generator produced
+nothing (named in `workload.jsonl`) or readiness dropped (evidence still
+archived); 2 = usage/setup error. It is not a merge gate and claims no
+performance numbers (runner-grade, design §6).
+
+`scripts/lab.sh` is IPv4-only, so the harness adds the v6 addresses, forwarding
+and routes itself (the topology of `scripts/bench-layer-d.sh`); that is the one
+place it extends the lab rather than reusing it. Environment manifests reuse the
+`bench-layer-d` manifest shape.
+
+**Executed:** S0 (15 min) and S1 (60 min, dispatched) on the GitHub-hosted
+`ubuntu-24.04` runner, plus two re-runs the staged process needed — results,
+generator accounting and the open RSS finding are in
+[`phase4-soak-results.md`](phase4-soak-results.md). S2/S3 still wait for a
+dedicated idle host (approval gate 5).
 
 ## 6. Proposed remediation order (each as its own PR after approval)
 
@@ -303,11 +345,12 @@ them, not a second lab implementation. Environment manifests reuse
 
 Nothing below starts without an explicit maintainer decision:
 
-1. the test-infrastructure PR (soak harness + the F2 characterization tests,
-   which are already written);
+1. the test-infrastructure PR (soak harness — S0/S1 executed, results in
+   [`phase4-soak-results.md`](phase4-soak-results.md); the F2 characterization
+   tests, merged in #268);
 2. the F2 remediation PR (production change);
-3. the F1 reproduction (privileged runner) and its remediation;
+3. the F1 remediation (its privileged reproduction is merged in #269);
 4. the F3 one-line change + doc correction;
-5. S0/S1 soak on the privileged runner; S2/S3 need a dedicated host.
+5. S2/S3 soak (6 h/24 h) on a dedicated idle host — S0/S1 are done.
 
 No production performance optimization is proposed anywhere in this phase.

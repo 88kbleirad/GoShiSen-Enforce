@@ -1,0 +1,21 @@
+label: github-actions ubuntu-24.04 soak run 49066002694 (S1 60m staged)
+date: 2026-12-13T05:20:18+00:00
+duration_minutes: 60
+sample_seconds: 10
+host: Linux 7.0.0-1020-azure x86_64
+kernel_release: 7.0.0-1020-azure
+kernel_nfqueue: 1
+cpus: 4
+memory_kib: 16367500
+uid: 0
+git_head: 2f653485483fe08da9d776d7ac76d0d635c2ef83
+daemon_sha256: d4cd0e41a272f71f4009772c2bd2eb0c15ac9388aa440fcad7aa10fdd964ba41
+probe_sha256: 6a2c58c1b03d6035337ad4df7ac67abb459da21e724b484b11cf2c18be5afd1d
+control_failures: 0
+readiness_false_samples: 0
+policy_reloads: 70
+policy_reload_failures: 0
+churn_connections: 2543
+workload_records: 220
+workload_failures: 0
+runner_grade: relative to this host only; not production evidence
