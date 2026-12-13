@@ -1,0 +1,106 @@
+name: Phase 4 soak
+
+# Runtime-reliability soak (Phase 4, S0/S1) — see
+# docs/design/phase4-reliability-investigation.md §5.
+#
+# NOT a security gate: this workflow measures resource behaviour over time and
+# never blocks a merge. It runs on a shared GitHub-hosted runner, whose resource
+# numbers are relative to that host only — per §6 of the Layer D plan they are
+# never production performance evidence. S2 (6 h) and S3 (24 h) need a dedicated
+# idle host and stay deferred.
+#
+# The push trigger exists so the stages can be run on their development branch;
+# workflow_dispatch is the durable entry point.
+
+on:
+  push:
+    branches: ["test/phase4-soak"]
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: "soak duration: S0=15, S1=60"
+        default: "15"
+      label:
+        description: "free-form label recorded in the manifest"
+        default: "manual"
+
+permissions:
+  contents: read
+
+env:
+  APT_BOUNDED: "-o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 -o Acquire::Retries=3"
+
+jobs:
+  soak:
+    name: soak validation
+    runs-on: ubuntu-24.04
+    # S1 is 60 minutes of measurement; the ceiling is generous, not an
+    # expectation, and a hung harness must fail with its log.
+    timeout-minutes: 130
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+      - name: Install lab tooling
+        run: |
+          sudo apt-get $APT_BOUNDED update
+          sudo apt-get $APT_BOUNDED install -y --no-install-recommends \
+            nftables iproute2 procps kmod iperf3 curl jq
+      - name: Kernel / NFQUEUE preflight (must pass)
+        run: |
+          set -e
+          uname -r
+          grep -E 'CONFIG_NETFILTER_NETLINK_QUEUE' /boot/config-$(uname -r) || true
+          sudo modprobe nfnetlink_queue nf_conntrack nf_conntrack_netlink
+          sudo -E env "PATH=$PATH" bash scripts/bench-layer-d-preflight.sh
+      - name: Build the daemon under test
+        run: |
+          set -e
+          mkdir -p /tmp/soak-bin
+          go build -o /tmp/soak-bin/goshisen ./cmd/goshisen
+          sha256sum /tmp/soak-bin/goshisen
+          go version -m /tmp/soak-bin/goshisen | head -3
+      - name: Soak
+        env:
+          # S-003: every context value goes through env, never interpolated into
+          # the shell body (scripts/check-release-workflow-structure.py scans
+          # this file too).
+          RUN_ID: ${{ github.run_id }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes || '15' }}
+          SOAK_LABEL: ${{ inputs.label || 'branch push' }}
+        run: |
+          out="evidence/perf-phase4/soak/runner-$RUN_ID-$DURATION_MINUTES"
+          rc=0
+          # Hard ceiling: a hung soak must fail the job with its evidence.
+          sudo -E env "PATH=$PATH" timeout 7200 bash scripts/soak-layer4.sh \
+            --duration-minutes "$DURATION_MINUTES" \
+            --out "$out" \
+            --label "github-actions ubuntu-24.04 soak run $RUN_ID ($SOAK_LABEL)" \
+            --bin /tmp/soak-bin/goshisen || rc=$?
+          sudo chown -R "$(id -u):$(id -g)" evidence/perf-phase4/soak
+          cat "$out/summary.txt" || true
+          echo "== manifest =="
+          cat "$out/manifest.txt" || true
+          exit "$rc"
+      - name: Package evidence
+        if: always()
+        env:
+          RUN_ID: ${{ github.run_id }}
+          DURATION_MINUTES: ${{ inputs.duration_minutes || '15' }}
+        run: |
+          out="evidence/perf-phase4/soak/runner-$RUN_ID-$DURATION_MINUTES"
+          if [ -d "$out" ]; then
+            tar -czf "soak-$DURATION_MINUTES.tar.gz" -C evidence/perf-phase4/soak "runner-$RUN_ID-$DURATION_MINUTES"
+            ls -l "soak-$DURATION_MINUTES.tar.gz"
+          else
+            echo "no evidence directory: $out" >&2
+          fi
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.0
+        if: always()
+        with:
+          name: soak-${{ github.run_id }}
+          path: soak-*.tar.gz
+          retention-days: 30
+          if-no-files-found: warn

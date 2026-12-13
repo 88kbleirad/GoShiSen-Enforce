@@ -8,3 +8,6 @@ dist/
 
 # Test binaries (go test -c / -cpuprofile)
 *.test
+
+# Python bytecode caches (scripts/*.py helpers)
+__pycache__/
