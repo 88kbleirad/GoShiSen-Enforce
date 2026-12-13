@@ -165,7 +165,10 @@ that was measured, so the numbers above stay reproducible.
    reports them, and the absence was reported explicitly rather than read as
    "monitoring is off".
 6. **No idle tail** in the load profile, which is why §4.2 cannot separate a leak
-   from a heap watermark.
+   from a heap watermark — and no Go heap/goroutine samples, for the same reason.
+   Both are addressed by the S2/S3 harness revision
+   ([`phase4-soak-v2.md`](phase4-soak-v2.md)), which is prepared and **not
+   executed**.
 
 ## 7. Status of the other Phase 4 items (unchanged by this run)
 
@@ -176,7 +179,7 @@ that was measured, so the numbers above stay reproducible.
 | F3 readiness backend-exit window | narrowed, **not reproduced**; the one-line clear-before-publish fix is proposed, not implemented |
 | F4 audit gate eviction cost | measured (162–183 µs/op at the 4096 bound); the churn window pushed 74,386 flows through the gate in S1 (64,482 audited `log: true` lines) with no readiness or enforcement impact and no verdict-counter stall — no latency claim is made |
 | F5 publication fault injection | write-path/disk-full injection **still missing**; only the read-permission path is covered |
-| lifecycle tests still missing | SIGTERM under traffic (integration), 20× restart cycles with traffic, both-receivers-fail variant, offload toggles under traffic (privileged), disk-full store (privileged) |
+| lifecycle tests still missing | **done except**: goroutine counts across restarts (needs the runtime metrics of the S2/S3 harness, §6.3) and mid-drain readiness sampling (the SIGTERM 503 window is not reliably observable from outside; the ordered shutdown log and the post-exit endpoint state are). Covered now: SIGTERM under traffic, 20 restart cycles, both receivers failing, offload toggles under traffic, queue/socket/process cleanup after SIGTERM and SIGKILL (`tests/integration/lifecycle_test.go`, `internal/packet/run_failure_test.go`) |
 
 ## 8. Remaining Phase 4 acceptance gates
 
@@ -184,7 +187,6 @@ that was measured, so the numbers above stay reproducible.
 2. F1 remediation (production change) — approval gate 3, after the reproduction merged.
 3. F3 one-line fix + doc correction — approval gate 4.
 4. F5 documentation + injection test.
-5. S2 (6 h) and S3 (24 h) on a dedicated idle host, with the §4.2 follow-ups — approval gate 5's second half; not started.
-6. This harness's §6 follow-ups (phase rotation, per-kind errors, heap/goroutines, churn total, idle tail).
+5. S2 (6 h) and S3 (24 h) on a dedicated idle host — approval gate 5's second half; not started. The harness revision for it (idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases, cumulative churn, completeness gates) is prepared in [`phase4-soak-v2.md`](phase4-soak-v2.md).
 
 S0/S1 are runner-grade smoke/stability evidence and never a merge gate.

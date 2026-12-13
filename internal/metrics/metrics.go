@@ -7,6 +7,7 @@ package metrics
 import (
 	"fmt"
 	"io"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -61,13 +62,21 @@ type Registry struct {
 	// enums above. No allocation, no string keys, no map growth.
 	packetsTotal   [2][3]int64
 	packetsByState [5]int64
+
+	// Runtime sampling state (see RefreshRuntimeSamples): the throttle and
+	// the last values the cumulative counters were derived from.
+	runtimeInterval  time.Duration
+	lastRuntimeAt    time.Time
+	lastRuntimeGC    uint32
+	lastRuntimePause uint64
 }
 
 // New creates a registry with all daemon metrics registered.
 func New() *Registry {
 	r := &Registry{
-		counters: make(map[string]*counter),
-		gauges:   make(map[string]*gauge),
+		counters:        make(map[string]*counter),
+		gauges:          make(map[string]*gauge),
+		runtimeInterval: time.Second,
 	}
 	r.counters["goshisen_backend_errors_total"] = newCounter("goshisen_backend_errors_total",
 		"Backend errors (receive/send/parse/panic).", "kind")
@@ -93,6 +102,21 @@ func New() *Registry {
 		"1 when flowtable hit counters could be read (measurement supported), 0 otherwise.")
 	r.counters["goshisen_flow_offload_disables_total"] = newCounter("goshisen_flow_offload_disables_total",
 		"Flow-offload disable attempts and their outcome (bounded, by result).", "result")
+	// Go runtime health (see RefreshRuntimeSamples). The gauges answer "is the
+	// process retaining memory it should have returned, and is it leaking
+	// goroutines?" without exposing a profiling endpoint.
+	r.gauges["goshisen_runtime_goroutines"] = newGauge("goshisen_runtime_goroutines",
+		"Live goroutines in the daemon (runtime.NumGoroutine).")
+	r.gauges["goshisen_runtime_heap_alloc_bytes"] = newGauge("goshisen_runtime_heap_alloc_bytes",
+		"Bytes of allocated heap objects (live plus not-yet-collected dead objects).")
+	r.gauges["goshisen_runtime_heap_inuse_bytes"] = newGauge("goshisen_runtime_heap_inuse_bytes",
+		"Bytes in in-use heap spans (allocated objects plus unused space in them).")
+	r.gauges["goshisen_runtime_heap_sys_bytes"] = newGauge("goshisen_runtime_heap_sys_bytes",
+		"Bytes of heap memory obtained from the OS (what a resident-set trend is worth comparing against).")
+	r.counters["goshisen_runtime_gc_cycles_total"] = newCounter("goshisen_runtime_gc_cycles_total",
+		"Completed garbage-collection cycles.")
+	r.counters["goshisen_runtime_gc_pause_millis_total"] = newCounter("goshisen_runtime_gc_pause_millis_total",
+		"Cumulative stop-the-world GC pause in milliseconds (the registry is integer-valued; the unit is in the name).")
 	r.histogram = newHistogram("goshisen_packet_verdict_latency_seconds",
 		"Per-packet processing latency.")
 	return r
@@ -374,9 +398,53 @@ func (r *Registry) Counters() int64 {
 	return total
 }
 
+// RefreshRuntimeSamples reads the Go runtime's own counters and publishes them
+// as the goshisen_runtime_* series. It is called from the metrics writer, i.e.
+// off the packet path, and throttled by runtimeInterval: runtime.ReadMemStats
+// stops the world briefly, so a scrape storm must not become a pause storm.
+//
+// The gauges are absolute; the two counters are derived from the runtime's
+// cumulative values (NumGC, PauseTotalNs), so a scrape sequence can be summed
+// or rate()d like any other counter.
+func (r *Registry) RefreshRuntimeSamples() {
+	r.mu.Lock()
+	due := r.lastRuntimeAt.IsZero() || time.Since(r.lastRuntimeAt) >= r.runtimeInterval
+	if due {
+		r.lastRuntimeAt = time.Now()
+	}
+	r.mu.Unlock()
+	if !due {
+		return
+	}
+
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	goroutines := int64(runtime.NumGoroutine())
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.gauges["goshisen_runtime_goroutines"].value = goroutines
+	r.gauges["goshisen_runtime_heap_alloc_bytes"].value = int64(ms.HeapAlloc) // #nosec G115 -- accepted risk: byte counters well below 2^63
+	r.gauges["goshisen_runtime_heap_inuse_bytes"].value = int64(ms.HeapInuse)
+	r.gauges["goshisen_runtime_heap_sys_bytes"].value = int64(ms.HeapSys)
+	// NumGC wraps as a uint32; the subtraction stays correct across the wrap,
+	// and PauseTotalNs is monotonic (guarded in case it is not).
+	cycles := ms.NumGC - r.lastRuntimeGC
+	if ms.PauseTotalNs >= r.lastRuntimePause {
+		r.counters["goshisen_runtime_gc_pause_millis_total"].values[""] += int64((ms.PauseTotalNs - r.lastRuntimePause) / 1e6)
+		r.lastRuntimePause = ms.PauseTotalNs
+	}
+	r.lastRuntimeGC = ms.NumGC
+	r.counters["goshisen_runtime_gc_cycles_total"].values[""] += int64(cycles)
+}
+
 // WritePrometheus renders the registry in Prometheus text exposition
 // format.
 func (r *Registry) WritePrometheus(w io.Writer) {
+	// Refresh first: every scrape carries the runtime health of the moment,
+	// and the throttle keeps the cost independent of the scrape rate.
+	r.RefreshRuntimeSamples()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 

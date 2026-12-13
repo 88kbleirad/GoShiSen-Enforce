@@ -127,8 +127,12 @@ func TestRunDoesNotClaimAPIListeningWhenBindFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var logBuf bytes.Buffer
-	d.log = newLoggerTo(&logBuf, opts)
+	// The daemon logs from its own goroutines (the F2 queue-statistics watcher
+	// warns once when the proc file is unreadable, which is the case in unit
+	// tests), so the buffer this test inspects must be mutex-guarded: with a bare
+	// bytes.Buffer, `-race` reports the test's read against the watcher's write.
+	logBuf := &syncWriter{}
+	d.log = newLoggerTo(logBuf, opts)
 	fq := newFakeQueue()
 	d.installHook = func(hook.Ruleset) error { return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
