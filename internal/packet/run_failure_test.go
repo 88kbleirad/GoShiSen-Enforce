@@ -77,3 +77,33 @@ func TestRunReturnsWhenOneFamilySocketDies(t *testing.T) {
 		t.Fatal("Run did not return after one family's socket died: the healthy sibling loop blocks it forever, so the daemon never restarts and readiness stays true")
 	}
 }
+
+// TestRunReturnsWhenBothFamilySocketsDie is the both-families variant: when
+// every receiver is permanently dead, Run must still return — the daemon stops
+// (and its supervisor restarts it) instead of lingering with two half-open
+// families and no verdict path, which would look healthy while dropping every
+// packet of both families.
+func TestRunReturnsWhenBothFamilySocketsDie(t *testing.T) {
+	oldN, oldB := maxConsecutiveRecvErrors, recvBaseBackoff
+	maxConsecutiveRecvErrors, recvBaseBackoff = 3, time.Millisecond
+	defer func() { maxConsecutiveRecvErrors, recvBaseBackoff = oldN, oldB }()
+
+	b := &Backend{conn: &deadSocket{}, conn6: &deadSocket{}, queue: 0, maxlen: 1024}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- b.Run(ctx) }()
+
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run returned nil with both receivers dead")
+		}
+		if !errors.Is(err, unix.EBADF) {
+			t.Fatalf("Run error = %v, want a dead socket's EBADF", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not return with both receivers dead: the daemon would keep reporting a healthy lifecycle while every packet of both families goes unverdicted")
+	}
+}
