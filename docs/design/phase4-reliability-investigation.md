@@ -211,9 +211,16 @@ Two gaps:
    "empty"), but no test makes the store unwritable and then publishes: the
    write-permission and disk-full paths are not injected anywhere.
 
-**Proposal:** document the asymmetry (§9 of `policy-recovery.md`) and add the
-missing injection test; changing `WritePolicy`'s return contract is a maintainer
-decision, not a Phase 4 requirement.
+**Implemented (tests and docs, no contract change):** the asymmetry is recorded
+in §9 of `policy-recovery.md`, and the injection gaps are closed by
+`internal/store/store_fault_test.go` (a failed directory fsync on the
+version-file path: bytes visible, pointer unmoved, no temp left, and the
+warning/error pairing made explicit; an unwritable store that fails closed and
+recovers), `internal/app/recovery_fault_test.go` (a failed explicit recovery
+publication keeps deny-first and never substitutes the configured file) and the
+privileged `tests/integration/store_enospc_test.go` (a real ENOSPC on a 1 MiB
+tmpfs). Changing `WritePolicy`'s return contract — warning instead of error —
+remains a maintainer decision, not a Phase 4 requirement.
 
 ### F6 — Documented-claim drift (informational)
 
@@ -251,7 +258,7 @@ the R1 fix lands, not before.
 | 8 | transient / permanent stats read failure | **remediated and covered** (`internal/app/queue_overflow_recovery_test.go`, `TestWatchQueueOverflowUnavailable`): retry, counter, gauge, rate-limited WARN, no fabricated deltas | done locally; the privileged soak re-runs it under load | collection recovers; the unobserved window is never invented |
 | 9 | invalid policy reload | api/app tests | inject mid-traffic; assert old policy stays live and readiness unchanged | invalid update cannot replace the active policy |
 | 10 | concurrent publication | `recovery_test.go:509` | add N writers + reader loop on `/v1/policy`; assert single winner per base_version | no lost update, no divergence |
-| 11 | disk full / permission | read/status permission only (`status_test.go:199`); **no write-path injection** | `syncDirFunc` injection for `WritePolicy` (L); chmod 0500 store dir then publish (L); tiny tmpfs (P) | publish fails closed, previous live+durable policy stays |
+| 11 | disk full / permission | **covered**: `status_test.go` (read/status permission, the pointer) + `store_fault_test.go` (L: post-rename fsync on the version-file path, chmod 0500 store, recovery after the permission is restored) + `recovery_fault_test.go` (L: failed explicit recovery publication) + `store_enospc_test.go` (P: real ENOSPC on a 1 MiB tmpfs) | done | publish fails closed, previous live+durable policy stays, no temp left, no pointer moved |
 | 12 | **hook / table disappears** | **reproduced — `hook_drift_test.go`** (P, run `48848334700`): table deleted, queue rules deleted (both scopes), `nft flush ruleset` | done; the remediation PR reuses these tests as its regression suite | enforcement must not silently stop; readiness must drop; recovery must be named |
 | 13 | flow-offload toggles | **covered**: `lifecycle_test.go` `TestOffloadTransitionUnderTraffic` (P) installs and removes a flowtable under traffic | done | `goshisen_flow_offload_active` flips 0→1→0 within a watcher tick, the gap is logged, and enforcement + readiness are unchanged at the default (warn) policy; the enforce/refuse paths stay with `offload_readiness_test.go` / `offload_signal_test.go` |
 | 14 | repeated restart cycles | **covered**: `lifecycle_test.go` `TestTwentyRestartCyclesKeepResourcesBounded` (P), 20 cycles | done | no descriptor growth across processes, no leftover queue rows or processes, the store stays bounded with no temp files, and restart-to-ready stays under the bound. Goroutines are not sampled (no runtime endpoint; see `phase4-soak-results.md` §6.3) |
@@ -337,7 +344,7 @@ dedicated idle host (approval gate 5).
    remediation is a readiness fact + re-install policy decision).
 3. **F3** one-line readiness clear-before-publish + the deterministic test, and
    the doc correction.
-4. **F5** documentation + the missing injection test (no contract change).
+4. **F5** documentation + the missing injection test (no contract change) — **done**;
 5. **F4** only if a soak shows the audit gate in the latency path.
 
 ## 7. Residual-risk register (updated)
@@ -347,7 +354,7 @@ dedicated idle host (approval gate 5).
 | R1 | readiness backend-exit window | **not reproduced**; structurally narrowed; fix proposed (F3) | Phase 4 follow-up |
 | R2 | queue-stats watcher permanent stop, silent | **remediated** (F2 PR: bounded retry, gauge + counter, rate-limited WARN, conservative baseline reset, missing-queue ≠ failure); awaiting merge approval | Phase 4 follow-up |
 | R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
-| R4 | post-rename fsync window | documented + tested for the pointer; version-file path untested (F5) | docs + test follow-up |
+| R4 | post-rename fsync window | documented and tested for **both** the pointer and the version file; the `WritePolicy`/`SetActive` asymmetry is recorded in `policy-recovery.md` §9 | closed pending review |
 | **R5 (new)** | **hook drift invisible while running** | **reproduced** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); remediation options in §2/F1, not implemented | Phase 4 follow-up |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
 
