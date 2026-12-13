@@ -15,12 +15,15 @@
 #
 # Usage:
 #   sudo -E bash scripts/soak-layer4.sh --duration-minutes 15 --out DIR [--label TEXT]
+#        [--idle-tail-minutes N]   (default 5; 0 disables the idle tail)
 #
 # Exit status: 0 = the soak ran to completion with every control passing, every
 #              traffic generator producing traffic, and readiness never false;
-#              1 = a control failed, a traffic generator produced nothing, or
-#              readiness dropped (the run is still archived and the failing
-#              generator is named in workload.jsonl); 2 = usage/setup error.
+#              1 = a control failed, a traffic generator produced nothing, a
+#              phase never ran, the sampler or the daemon restarted, readiness
+#              dropped, or the sample count fell below the completeness bound
+#              (the run is still archived and the failing part is named in
+#              summary.txt/manifest.txt); 2 = usage/setup error.
 #
 # Touches only: the lab namespaces gsh_{fw,client,server}, their veth pairs, the
 # nftables table inside gsh_fw, and --out.
@@ -32,6 +35,7 @@ OUT=""
 DURATION_MIN=15
 LABEL=""
 SAMPLE_SECONDS=10
+IDLE_TAIL_MIN=5    # minutes of no load after the run: separates a leak from a heap watermark
 DAEMON_BIN=""
 PORT_CTL=8080     # allowed control listener
 PORT_CHURN=8081   # allow + log: true (high cardinality audit)
@@ -47,6 +51,7 @@ while [ $# -gt 0 ]; do
     --out) OUT=${2:-}; shift 2 ;;
     --label) LABEL=${2:-}; shift 2 ;;
     --sample-seconds) SAMPLE_SECONDS=${2:-}; shift 2 ;;
+    --idle-tail-minutes) IDLE_TAIL_MIN=${2:-}; shift 2 ;;
     --bin) DAEMON_BIN=${2:-}; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1" ;;
@@ -146,6 +151,11 @@ SERVER_PIDS=()
 LISTENER_PIDS=()
 WSEQ=0             # window sequence; makes every per-window artifact unique
 WORKLOAD_FAILURES=0
+EMPTY_WINDOWS=0    # load windows that produced no generator record (completeness gate)
+CUR_PHASE=0        # phase of the window being executed (recorded in every sample)
+PHASES_DONE=""     # phases that actually ran, for the completeness gate
+WINDOWS_FILE=""
+IDLE_TAIL_STARTED=0
 
 cleanup() {
   set +e
@@ -202,6 +212,8 @@ start_listeners() {
 sample_once() {
   local pid=$1 store=$2 outfile=$3
   local ts rss fds cpu verdicts accepted dropped overflow_k overflow_u qrows ready store_bytes
+  local goroutines heap_alloc heap_inuse heap_sys gc_cycles gc_pause_ms
+  local backend_receive backend_send backend_parse backend_panic
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   rss=0; fds=0; cpu=0
   if kill -0 "$pid" 2>/dev/null; then
@@ -219,23 +231,47 @@ sample_once() {
   dropped=$(printf '%s\n' "$metrics" | awk '/^goshisen_packets_total\{action="drop"/{s+=$2} END{print s+0}')
   overflow_k=$(mval 'goshisen_queue_overflow_total{cause="kernel_drop"} ')
   overflow_u=$(mval 'goshisen_queue_overflow_total{cause="user_drop"} ')
-  local backend
+  local backend backend_kinds
   backend=$(printf '%s\n' "$metrics" | awk '/^goshisen_backend_errors_total\{/{s+=$2} END{print s+0}')
+  # Per kind, so a send or parse error cannot hide inside the receive count.
+  backend_kinds=$(printf '%s\n' "$metrics" | awk '/^goshisen_backend_errors_total\{/{
+      k="receive";
+      if (index($0, "kind=\"send\"")) k="send";
+      else if (index($0, "kind=\"parse\"")) k="parse";
+      else if (index($0, "kind=\"panic\"")) k="panic";
+      v[k]+=$2 }
+    END{printf "%d %d %d %d", v["receive"]+0, v["send"]+0, v["parse"]+0, v["panic"]+0}')
+  read -r backend_receive backend_send backend_parse backend_panic <<<"${backend_kinds:-0 0 0 0}"
   local stats_avail stats_err
   # -1 marks "this build does not export the gauge" (a pre-F2 daemon), which is
   # deliberately distinct from 0 ("the watcher is not collecting").
   stats_avail=$(printf '%s\n' "$metrics" | awk -v p='goshisen_queue_stats_available ' 'index($0, p) == 1 {print $2; found=1; exit} END{if(!found) print -1}')
   stats_err=$(printf '%s\n' "$metrics" | awk '/^goshisen_queue_stats_read_errors_total\{/{s+=$2} END{print s+0}')
-  qrows=$(ns "$NS_FW" cat /proc/net/netfilter/nfnetlink_queue 2>/dev/null | awk 'NF>=7 {n++} END{print n+0}')
+  # Go runtime health, from the daemon's own metrics: without it a rising RSS
+  # cannot be told apart from a heap the runtime has simply not returned yet.
+  # -1 is the documented sentinel for "this build does not export the series".
+  local runtime_vals
+  runtime_vals=$(printf '%s\n' "$metrics" | awk -v p1='goshisen_runtime_goroutines ' \
+      -v p2='goshisen_runtime_heap_alloc_bytes ' -v p3='goshisen_runtime_heap_inuse_bytes ' \
+      -v p4='goshisen_runtime_heap_sys_bytes ' -v p5='goshisen_runtime_gc_cycles_total{} ' \
+      -v p6='goshisen_runtime_gc_pause_millis_total{} ' '{
+      for (i = 1; i <= 6; i++) {
+        p = (i == 1 ? p1 : i == 2 ? p2 : i == 3 ? p3 : i == 4 ? p4 : i == 5 ? p5 : p6);
+        if (index($0, p) == 1) v[i] = $2;
+      }
+    }
+    END{ for (i = 1; i <= 6; i++) printf "%s ", (i in v ? v[i] : -1) }')
+  read -r goroutines heap_alloc heap_inuse heap_sys gc_cycles gc_pause_ms <<<"${runtime_vals:-1 1 1 1 1 1}"
   qrows=${qrows:-0}
   ready=$(ns "$NS_FW" "$PROBE" httpget tcp 127.0.0.1 "$API_PORT" /readyz 2>/dev/null | head -1 | awk '{print $2}')
   [ -n "$ready" ] || ready=0
   store_bytes=$(du -sb "$store" 2>/dev/null | awk '{print $1}')
   store_bytes=${store_bytes:-0}
-  printf '{"ts":"%s","pid":%s,"rss_kib":%s,"fds":%s,"cpu_jiffies":%s,"verdicts":%s,"accepted":%s,"dropped":%s,"overflow_kernel":%s,"overflow_user":%s,"backend_errors":%s,"stats_available":%s,"stats_read_errors":%s,"queue_rows":%s,"ready":%s,"store_bytes":%s}\n' \
-    "$ts" "${pid:-0}" "${rss:-0}" "${fds:-0}" "${cpu:-0}" "${verdicts:-0}" "${accepted:-0}" "${dropped:-0}" \
-    "${overflow_k:-0}" "${overflow_u:-0}" "${backend:-0}" "${stats_avail:-0}" "${stats_err:-0}" "${qrows:-0}" "${ready:-0}" \
-    "${store_bytes:-0}" >>"$outfile"
+  printf '{"ts":"%s","phase":%s,"idle":%s,"pid":%s,"rss_kib":%s,"fds":%s,"cpu_jiffies":%s,"goroutines":%s,"heap_alloc_bytes":%s,"heap_inuse_bytes":%s,"heap_sys_bytes":%s,"gc_cycles":%s,"gc_pause_ms":%s,"verdicts":%s,"accepted":%s,"dropped":%s,"overflow_kernel":%s,"overflow_user":%s,"backend_errors":%s,"backend_receive":%s,"backend_send":%s,"backend_parse":%s,"backend_panic":%s,"stats_available":%s,"stats_read_errors":%s,"queue_rows":%s,"ready":%s,"store_bytes":%s}\n' \
+    "$ts" "$CUR_PHASE" "$IDLE_TAIL_STARTED" "${pid:-0}" "${rss:-0}" "${fds:-0}" "${cpu:-0}" "${goroutines:-1}" "${heap_alloc:-1}" \
+    "${heap_inuse:-1}" "${heap_sys:-1}" "${gc_cycles:-1}" "${gc_pause_ms:-1}" "${verdicts:-0}" "${accepted:-0}" "${dropped:-0}" \
+    "${overflow_k:-0}" "${overflow_u:-0}" "${backend:-0}" "${backend_receive:-0}" "${backend_send:-0}" "${backend_parse:-0}" "${backend_panic:-0}" \
+    "${stats_avail:-0}" "${stats_err:-0}" "${qrows:-0}" "${ready:-0}" "${store_bytes:-0}" >>"$outfile"
 }
 
 # The sampler is best-effort telemetry: the controls decide the run's verdict,
@@ -280,6 +316,26 @@ workload_record() { # window label rc sent recv seconds error failed unit
   err=$(printf '%s' "$6" | tr -d '"\\' | tr -s ' \t\n' '_' | cut -c1-120)
   printf '{"ts":"%s","window":%s,"label":"%s","unit":"%s","rc":%s,"sent":%s,"recv":%s,"seconds":%s,"error":"%s","failed":%s}\n' \
     "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$WSEQ" "$1" "${8:-bytes}" "$2" "$3" "$4" "$5" "${err:--}" "$7" >>"$WORKLOAD_FILE"
+}
+
+# window_record appends the executed load profile: one row per window (phase,
+# wall-clock boundaries, how many generator records it produced). This is the
+# auditable "did the workload match the documented profile" record; the per-sample
+# phase field exists for convenience, this file is the truth.
+window_record() { # $1 phase (-1 = idle tail), $2 label, $3 start epoch, $4 start ts
+  local end_epoch gens fails
+  end_epoch=$(date +%s)
+  gens=0
+  fails=0
+  if [ -s "$WORKLOAD_FILE" ]; then
+    gens=$(awk -v w="$WSEQ" 'index($0, "\"window\":" w ",") > 0' "$WORKLOAD_FILE" | wc -l)
+    fails=$(awk -v w="$WSEQ" 'index($0, "\"window\":" w ",") > 0 && /"failed":1/' "$WORKLOAD_FILE" | wc -l)
+  fi
+  printf '{"window":%s,"phase":%s,"label":"%s","start":"%s","end":"%s","seconds":%s,"generator_records":%s,"generator_failures":%s}\n' \
+    "$WSEQ" "$1" "$2" "$4" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$((end_epoch - $3))" "$gens" "$fails" >>"$WINDOWS_FILE"
+  if [ "$1" -ge 0 ] && [ "$gens" = 0 ]; then
+    EMPTY_WINDOWS=$((EMPTY_WINDOWS + 1))
+  fi
 }
 
 # iperf_summary prints "sent recv seconds error" for the last run in $1. The
@@ -421,11 +477,13 @@ DAEMON_BIN=$(readlink -f "$DAEMON_BIN")
 
 mkdir -p "$OUT"
 WORKLOAD_FILE="$OUT/workload.jsonl"
+WINDOWS_FILE="$OUT/windows.jsonl"
 IPERF_DIR="$OUT/iperf"
 mkdir -p "$IPERF_DIR"
 : >"$OUT/timeseries.jsonl"
 : >"$OUT/controls.jsonl"
 : >"$OUT/workload.jsonl"
+: >"$OUT/windows.jsonl"
 : >"$OUT/daemon.log"
 
 log "soak: ${DURATION_MIN}m out=$OUT label=${LABEL:-none}"
@@ -464,23 +522,50 @@ ctl_result baseline || CONTROL_FAILURES=$((CONTROL_FAILURES + 1))
 sampler_start "$DAEMON_PID" "$STORE" "$OUT/timeseries.jsonl"
 
 START=$(date +%s)
-WINDOW=60
-while [ $(( $(date +%s) - START )) -lt "$DURATION_S" ]; do
-  phase=$(( ( $(date +%s) - START ) / WINDOW % 4 ))
+LOAD_END=$((START + DURATION_S))
+# Round-robin, not clock-bucketed: every cycle runs each of the four phases
+# exactly once, so the executed profile matches the documented one for any
+# duration (a window that overruns cannot skip or repeat its own phase).
+PHASE=0
+while [ "$(date +%s)" -lt "$LOAD_END" ]; do
+  CUR_PHASE=$PHASE
   WSEQ=$((WSEQ + 1))
-  case "$phase" in
-    0) log "window: stable";      window_stable 15 ;;
-    1) log "window: saturated";   window_saturated 15 ;;
-    2) log "window: churn";       window_churn 12 ;;
-    3) log "window: api+reload";  window_api ;;
+  win_start=$(date +%s)
+  win_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  case "$PHASE" in
+    0) log "window $WSEQ: stable";      window_label="stable";      window_stable 15 ;;
+    1) log "window $WSEQ: saturated";   window_label="saturated";   window_saturated 15 ;;
+    2) log "window $WSEQ: churn";       window_label="churn";       window_churn 12 ;;
+    3) log "window $WSEQ: api+reload";  window_label="api+reload";  window_api ;;
   esac
-  ctl_result "window-$phase" || CONTROL_FAILURES=$((CONTROL_FAILURES + 1))
+  ctl_result "window-$CUR_PHASE" || CONTROL_FAILURES=$((CONTROL_FAILURES + 1))
   # Readiness must never be false while the queue is bound.
   if [ "$(ns "$NS_FW" "$PROBE" httpget tcp 127.0.0.1 "$API_PORT" /readyz 2>/dev/null | awk '{print $2}')" != "200" ]; then
     READY_FALSE=$((READY_FALSE + 1))
   fi
-  sleep 5
+  window_record "$CUR_PHASE" "$window_label" "$win_start" "$win_started_at"
+  PHASES_DONE="$PHASES_DONE $CUR_PHASE"
+  PHASE=$(( (PHASE + 1) % 4 ))
+  sleep 2
 done
+
+# Idle tail: the load stops, the daemon and the sampler keep running. Without
+# it a slow retention trend cannot be told apart from a heap the runtime has not
+# returned yet, which is exactly the open finding of the S0/S1 run.
+if [ "$IDLE_TAIL_MIN" -gt 0 ]; then
+  IDLE_TAIL_STARTED=1
+  CUR_PHASE=-1
+  WSEQ=$((WSEQ + 1))
+  win_start=$(date +%s)
+  win_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  log "idle tail: ${IDLE_TAIL_MIN}m with no workload"
+  tail_end=$((win_start + IDLE_TAIL_MIN * 60))
+  while [ "$(date +%s)" -lt "$tail_end" ]; do
+    sleep 5
+  done
+  window_record -1 "idle" "$win_start" "$win_started_at"
+  IDLE_TAIL_STARTED=0
+fi
 
 kill "$SAMPLER_PID" 2>/dev/null || true
 wait "$SAMPLER_PID" 2>/dev/null || true
@@ -504,14 +589,60 @@ SAMPLER_PID=""
   echo "readiness_false_samples: $READY_FALSE"
   echo "policy_reloads: $RELOADS"
   echo "policy_reload_failures: $RELOAD_FAILURES"
-  echo "churn_connections: $(cat "$OUT/churn.count" 2>/dev/null || echo 0)"
+  echo "churn_connections_last_window: $(cat "$OUT/churn.count" 2>/dev/null || echo 0)"
+  echo "churn_connections_total: $(python3 - "$WORKLOAD_FILE" <<'PY'
+import json, sys
+total = 0
+for line in open(sys.argv[1]):
+    try:
+        row = json.loads(line)
+    except ValueError:
+        continue
+    if row.get("label") == "churn-connect-echo":
+        total += int(row.get("sent") or 0)
+print(total)
+PY
+)"
   echo "workload_records: $(wc -l <"$WORKLOAD_FILE" 2>/dev/null || echo 0)"
   echo "workload_failures: $WORKLOAD_FAILURES"
+  echo "idle_tail_minutes: $IDLE_TAIL_MIN"
+  echo "samples: $SAMPLES"
+  echo "expected_samples: $EXPECTED_SAMPLES"
+  echo "runtime_metrics_available_samples: $(awk -F'"goroutines":' 'NF>1 {split($2, a, ","); if (a[1] != -1) n++} END{print n+0}' "$OUT/timeseries.jsonl")"
+  echo "windows: $(wc -l <"$WINDOWS_FILE" 2>/dev/null || echo 0)"
+  echo "empty_windows: $EMPTY_WINDOWS"
+  echo "daemon_starts: $DAEMON_STARTS"
+  echo "phases_executed:$PHASES_DONE"
+  echo "missing_phases:$MISSING_PHASES"
+  echo "completeness_gate_failures: $GATE_FAILURES"
   echo "runner_grade: relative to this host only; not production evidence"
 } >"$OUT/manifest.txt"
 
+# Completeness gates. These are what keep "the run completed" from being a
+# statement about the harness's intentions: the sample series must cover the
+# elapsed time, every phase must have run, every load window must have produced
+# at least one generator record, and the daemon must not have restarted (a
+# restart would make the resource trend two processes, not one).
+SPAN_S=$(( $(date +%s) - START ))
+SAMPLES=$(wc -l <"$OUT/timeseries.jsonl")
+EXPECTED_SAMPLES=$(( SPAN_S / SAMPLE_SECONDS ))
+DAEMON_STARTS=$(grep -c 'goshisen starting' "$OUT/daemon.log" 2>/dev/null || true)
+DAEMON_STARTS=${DAEMON_STARTS:-0}
+MISSING_PHASES=""
+for ph in 0 1 2 3; do
+  case " $PHASES_DONE " in
+    *" $ph "*) ;;
+    *) MISSING_PHASES="$MISSING_PHASES $ph" ;;
+  esac
+done
+GATE_FAILURES=0
+[ "$SAMPLES" -ge $(( EXPECTED_SAMPLES * 9 / 10 )) ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ -z "$MISSING_PHASES" ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ "$EMPTY_WINDOWS" = 0 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+[ "$DAEMON_STARTS" -le 1 ] || GATE_FAILURES=$((GATE_FAILURES + 1))
+
 python3 "$ROOT/scripts/soak-layer4-summarize.py" "$OUT" || true
 
-log "soak done: out=$OUT control_failures=$CONTROL_FAILURES readiness_false=$READY_FALSE reload_failures=$RELOAD_FAILURES workload_failures=$WORKLOAD_FAILURES"
-[ "$CONTROL_FAILURES" = 0 ] && [ "$READY_FALSE" = 0 ] && [ "$RELOAD_FAILURES" = 0 ] && [ "$WORKLOAD_FAILURES" = 0 ] || exit 1
+log "soak done: out=$OUT control_failures=$CONTROL_FAILURES readiness_false=$READY_FALSE reload_failures=$RELOAD_FAILURES workload_failures=$WORKLOAD_FAILURES gate_failures=$GATE_FAILURES"
+[ "$CONTROL_FAILURES" = 0 ] && [ "$READY_FALSE" = 0 ] && [ "$RELOAD_FAILURES" = 0 ] && [ "$WORKLOAD_FAILURES" = 0 ] && [ "$GATE_FAILURES" = 0 ] || exit 1
 exit 0

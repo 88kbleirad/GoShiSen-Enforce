@@ -7,7 +7,9 @@ name: Phase 4 soak
 # never blocks a merge. It runs on a shared GitHub-hosted runner, whose resource
 # numbers are relative to that host only — per §6 of the Layer D plan they are
 # never production performance evidence. S2 (6 h) and S3 (24 h) need a dedicated
-# idle host and stay deferred.
+# idle host and stay deferred; when one exists, dispatch this workflow there with
+# duration_minutes=360 or 1440 and idle_tail_minutes=5 (the tail is what
+# separates a retention trend from a heap watermark — see docs/design/phase4-soak-v2.md).
 #
 # The push trigger exists so the stages can be run on their development branch;
 # workflow_dispatch is the durable entry point.
@@ -23,6 +25,9 @@ on:
       label:
         description: "free-form label recorded in the manifest"
         default: "manual"
+      idle_tail_minutes:
+        description: "minutes of no load after the run (0 disables); S2/S3 use 5"
+        default: "5"
 
 permissions:
   contents: read
@@ -69,6 +74,7 @@ jobs:
           # this file too).
           RUN_ID: ${{ github.run_id }}
           DURATION_MINUTES: ${{ inputs.duration_minutes || '15' }}
+          IDLE_TAIL_MINUTES: ${{ inputs.idle_tail_minutes || '5' }}
           SOAK_LABEL: ${{ inputs.label || 'branch push' }}
         run: |
           out="evidence/perf-phase4/soak/runner-$RUN_ID-$DURATION_MINUTES"
@@ -78,6 +84,7 @@ jobs:
             --duration-minutes "$DURATION_MINUTES" \
             --out "$out" \
             --label "github-actions ubuntu-24.04 soak run $RUN_ID ($SOAK_LABEL)" \
+            --idle-tail-minutes "$IDLE_TAIL_MINUTES" \
             --bin /tmp/soak-bin/goshisen || rc=$?
           sudo chown -R "$(id -u):$(id -g)" evidence/perf-phase4/soak
           cat "$out/summary.txt" || true

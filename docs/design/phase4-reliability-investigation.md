@@ -317,7 +317,10 @@ place it extends the lab rather than reusing it. Environment manifests reuse the
 `ubuntu-24.04` runner, plus two re-runs the staged process needed — results,
 generator accounting and the open RSS finding are in
 [`phase4-soak-results.md`](phase4-soak-results.md). S2/S3 still wait for a
-dedicated idle host (approval gate 5).
+dedicated idle host (approval gate 5); the harness revision prepared for them
+(idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases,
+cumulative churn, completeness gates) is
+[`phase4-soak-v2.md`](phase4-soak-v2.md), not yet executed.
 
 ## 6. Proposed remediation order (each as its own PR after approval)
 
