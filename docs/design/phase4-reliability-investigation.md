@@ -79,15 +79,22 @@ fact needs no extra syscall.
 3. **Presence fact only, no readiness change:** log + metric, keep the current
    lifecycle. Weakest; an operator-only signal.
 
-Recommendation: (1) first (smallest, no behavioural risk, closes the lying
-readiness), then (2) as a separate decision with the deletion-intent trade-off
-made explicit. The tests above become the regression suite for either.
+Decision (Phase 4): **(1) and (2) together — detect and reconcile, subject to
+verified ownership boundaries**. Reconciliation is what closes the *continuation*
+of the bypass; the boundary is that it may only touch nftables objects it can
+prove are its own, and that readiness degradation is a report, never a bypass
+mitigation. The rejected alternative (an independent guard chain) is recorded in
+the contract.
 
-**Status: awaiting a maintainer decision — the strategies are compared, the
-detection-vs-prevention distinction and a proposed security contract (invariants,
-thresholds, observable surface, ownership, recovery) are in
-[`phase4-f1-contract.md`](phase4-f1-contract.md). No production change is made
-until that decision lands; R5 stays reproduced, not remediated.**
+**Status: direction set, implementation awaiting approval** — the revised
+security contract (the four detection states, the marker-based ownership
+mechanism, the bounded reconciliation contract, the preserved lifecycle
+contracts, and the explicit non-guarantees), the investigations the instruction
+requires (ownership verification, TOCTOU, concurrent firewall4 reloads, atomic
+transactions, partial removal, full flush, reconciliation failure, cancellation
+and shutdown ordering), and the phased implementation plan are in
+[`phase4-f1-contract.md`](phase4-f1-contract.md). **No production change is made
+until that plan is approved**; R5 stays reproduced, not remediated.
 
 ### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
 
@@ -161,6 +168,18 @@ stands.
 construction and the property deterministically testable.
 **Doc drift to correct:** §8 quotes `defer d.ready.Store(false)` and a
 `ctx.Err() == nil` guard; neither exists in the current code.
+
+**Phase 4 decision: retained as a residual risk.** No deterministic reproduction
+was established (the local probe cannot distinguish "about to return" from
+"published but not yet observed": 279/300 iterations, §2/F3 above) and no
+lifecycle invariant is violated — the window is a *reporting* imprecision
+(`/readyz` may still say 200 for one scheduler slice after the backend exited)
+while the composed contract stays fail-closed throughout: the queue is gone with
+the backend, `readyBackend` is cleared on every exit path, and no watcher can
+restore it. The one-line clear-before-publish change stays proposed and is
+**not applied**; a speculative fix would trade a documented, unreproduced
+reporting window for a behavioural change no test can pin. Revisit if a
+deterministic reproduction or a violated invariant appears.
 
 ### F4 — Flow-audit gate: bounded memory, but an O(max) eviction scan under one mutex (low, high confidence, measured locally)
 
@@ -345,11 +364,15 @@ dedicated idle host (approval gate 5).
 ## 6. Proposed remediation order (each as its own PR after approval)
 
 1. **F2** queue-stats watcher recovery (small, testable locally, no behavioural
-   risk to enforcement) + the metrics/gauge it needs.
-2. **F1** hook-presence component (needs a privileged reproduction first; the
-   remediation is a readiness fact + re-install policy decision).
+   risk to enforcement) + the metrics/gauge it needs. **Merged** (a672e64), with
+   the privileged kernel-counter assertions ported from the superseded variant.
+2. **F1** hook-presence and reconcile component — **direction set
+   (detect-and-reconcile under verified ownership boundaries), awaiting approval
+   of the contract and plan** in
+   [`phase4-f1-contract.md`](phase4-f1-contract.md); the privileged reproduction
+   is merged (#269).
 3. **F3** one-line readiness clear-before-publish + the deterministic test, and
-   the doc correction.
+   the doc correction — **retained, not applied** (Phase 4 decision, §2/F3).
 4. **F5** documentation + the missing injection test (no contract change) — **done**;
 5. **F4** only if a soak shows the audit gate in the latency path.
 
@@ -357,11 +380,11 @@ dedicated idle host (approval gate 5).
 
 | id | risk | status | owner |
 |---|---|---|---|
-| R1 | readiness backend-exit window | **not reproduced**; structurally narrowed; fix proposed (F3) | Phase 4 follow-up |
-| R2 | queue-stats watcher permanent stop, silent | **remediated** (F2 PR: bounded retry, gauge + counter, rate-limited WARN, conservative baseline reset, missing-queue ≠ failure); awaiting merge approval | Phase 4 follow-up |
+| R1 | readiness backend-exit window | **not reproduced**; structurally narrowed; **retained** (Phase 4 decision, §2/F3 — no deterministic reproduction, no violated invariant, no speculative fix) | Phase 4 follow-up |
+| R2 | queue-stats watcher permanent stop, silent | **remediated and merged** (a672e64: bounded 1 s→30 s retry, gauge + phase-labelled counter, rate-limited WARN, conservative re-baselining, missing queue ≠ failure) | closed |
 | R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
 | R4 | post-rename fsync window | documented and tested for **both** the pointer and the version file; the `WritePolicy`/`SetActive` asymmetry is recorded in `policy-recovery.md` §9 | closed pending review |
-| **R5 (new)** | **hook drift invisible while running** | **reproduced** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); remediation options in §2/F1, not implemented | Phase 4 follow-up |
+| **R5 (new)** | **hook drift invisible while running** | **reproduced, not remediated** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); direction set to detect-and-reconcile under verified ownership boundaries — contract and plan in [`phase4-f1-contract.md`](phase4-f1-contract.md), **awaiting approval before any production change** | Phase 4 follow-up |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
 
 ## 8. Approval gates
