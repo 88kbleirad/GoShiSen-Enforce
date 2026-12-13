@@ -9,15 +9,25 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 )
+
+// portDenied has a live listener on the server and is denied by lifecyclePolicy.
+// Probing it with connect-echo is what makes the "traffic was dropped" side
+// falsifiable: a fail-open path would let the echo complete, while a closed port
+// could not distinguish enforcement from a bypass (a forwarded SYN gets RST
+// either way, so both give a non-zero exit code).
+const portDenied = 9099
 
 // lifecyclePolicy allows one TCP flow and drops everything else, so both the
 // "traffic flows" and "traffic is dropped" sides stay attributable.
@@ -66,6 +76,11 @@ func startLifecycleDaemon(t *testing.T, bin, polPath, storeDir, logPath string) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	fi, err := logFile.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	logSize := fi.Size()
 	cmd := exec.Command("ip", "netns", "exec", "gsh_fw", bin,
 		"--interface", "gsh-fw1",
 		"--policy-file", polPath,
@@ -85,8 +100,37 @@ func startLifecycleDaemon(t *testing.T, bin, polPath, storeDir, logPath string) 
 			_, _ = cmd.Process.Wait()
 		}
 	})
-	waitForDaemonReady(t, logPath)
+	// Wait for THIS process's readiness line, not the previous cycle's: the log
+	// is reused with O_APPEND across restarts, so a whole-file match returns
+	// immediately from the second cycle on (and the restart-to-ready measurement
+	// would be the previous process's).
+	waitForNewLog(t, logPath, logSize,
+		"no NFQUEUE bound in the log of this start", "NFQUEUE bound")
 	return &lifecycleDaemon{cmd: cmd, logPath: logPath}
+}
+
+// waitForNewLog waits until the bytes appended to logPath since offset contain
+// every needle.
+func waitForNewLog(t *testing.T, logPath string, offset int64, what string, needles ...string) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if data, err := os.ReadFile(logPath); err == nil && int64(len(data)) >= offset {
+			text := string(data[offset:])
+			seen := true
+			for _, needle := range needles {
+				if !strings.Contains(text, needle) {
+					seen = false
+					break
+				}
+			}
+			if seen {
+				return
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for %s in the log appended since offset %d:\n%s", what, offset, mustReadLog(logPath))
 }
 
 // signal sends sig and waits for the process to exit, returning the exit error
@@ -113,7 +157,14 @@ func daemonPIDs(t *testing.T) []string {
 	t.Helper()
 	out, err := runNs(t, "gsh_fw", "pgrep", "-f", "goshisen")
 	if err != nil {
-		return nil // pgrep exits 1 when it matches nothing
+		// pgrep exits 1 when it matches nothing. Any other failure (pgrep
+		// missing, a namespace error) must not read as "no daemon is left":
+		// that would make every cleanup assertion below pass vacuously.
+		var ee *exec.ExitError
+		if !errors.As(err, &ee) || ee.ExitCode() != 1 {
+			t.Fatalf("pgrep -f goshisen: %v (%s)", err, out)
+		}
+		return nil
 	}
 	var pids []string
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -173,6 +224,7 @@ func TestSigtermUnderTrafficIsFailClosedAndRecoverable(t *testing.T) {
 	defer runLab(t, false)
 
 	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "8080")
+	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", strconv.Itoa(portDenied))
 	polPath := firewallPolicy(t, lifecyclePolicy)
 	bin := buildLifecycleDaemon(t)
 	storeDir := filepath.Join(t.TempDir(), "policy_store")
@@ -186,7 +238,13 @@ func TestSigtermUnderTrafficIsFailClosedAndRecoverable(t *testing.T) {
 	// Traffic in flight: a client loop that keeps attempting an allowed
 	// connection until it is told to stop, so the signal lands on a live flow.
 	stopTraffic := make(chan struct{})
-	trafficDone := make(chan int)
+	// Every exit path must stop the loop: a t.Fatalf below would otherwise
+	// unwind the test goroutine while the loop keeps spawning netns probes into
+	// whatever lab runs next.
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(stopTraffic) }) }
+	defer stop()
+	trafficDone := make(chan int, 1)
 	go func() {
 		attempts := 0
 		for {
@@ -205,7 +263,7 @@ func TestSigtermUnderTrafficIsFailClosedAndRecoverable(t *testing.T) {
 	if err := d.signal(t, syscall.SIGTERM, 10*time.Second); err != nil {
 		t.Fatalf("SIGTERM exit status: %v (want a clean exit 0)\n%s", err, mustReadLog(logPath))
 	}
-	close(stopTraffic)
+	stop()
 	attempts := <-trafficDone
 	if attempts == 0 {
 		t.Fatal("no traffic was in flight when the signal was sent: the shutdown was not measured under load")
@@ -234,8 +292,10 @@ func TestSigtermUnderTrafficIsFailClosedAndRecoverable(t *testing.T) {
 	if code, out := runStateProbe(t, "connect-echo", "tcp", "10.99.1.2", "8080"); code == 0 {
 		t.Fatalf("allowed flow still completes after the daemon exited (fail-open): %s", out)
 	}
-	if code, out := runStateProbe(t, "connect", "tcp", "10.99.1.2", "9999"); code == 0 {
-		t.Fatalf("denied flow completes after the daemon exited: %s", out)
+	// The denied port has a live listener: a completed echo here is a bypass,
+	// not a refused connection.
+	if code, out := runStateProbe(t, "connect-echo", "tcp", "10.99.1.2", strconv.Itoa(portDenied)); code == 0 {
+		t.Fatalf("denied flow completed after the daemon exited (fail-open): %s", out)
 	}
 	// The management plane is gone with the process: no stale 200.
 	if out, err := runNs(t, "gsh_fw", probeBin, "httpget", "tcp", "127.0.0.1", "8080", "/readyz"); err == nil && strings.Contains(out, "HTTP 200") {
@@ -268,6 +328,7 @@ func TestTwentyRestartCyclesKeepResourcesBounded(t *testing.T) {
 	defer runLab(t, false)
 
 	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "8080")
+	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", strconv.Itoa(portDenied))
 	polPath := firewallPolicy(t, lifecyclePolicy)
 	bin := buildLifecycleDaemon(t)
 	storeDir := filepath.Join(t.TempDir(), "policy_store")
@@ -287,6 +348,16 @@ func TestTwentyRestartCyclesKeepResourcesBounded(t *testing.T) {
 		if code, out := runStateProbe(t, "connect-echo", "tcp", "10.99.1.2", "8080"); code != 0 {
 			t.Fatalf("cycle %d: probe failed: %d %s", i+1, code, out)
 		}
+
+		// One publish per cycle: a first boot with an empty store uses the
+		// configured file and writes nothing, so without the SIGHUP the store
+		// assertions at the end could never fail. SIGHUP is the publish path
+		// (internal/app app.go reloadFromFile -> publish), and the wait makes
+		// the version file that the assertion counts observable here.
+		if err := d.cmd.Process.Signal(syscall.SIGHUP); err != nil {
+			t.Fatalf("cycle %d: SIGHUP: %v", i+1, err)
+		}
+		waitForStoreVersions(t, storeDir, i+1)
 
 		// The daemon's own open FDs must not depend on the cycle number.
 		fds := openFDs(t, d.cmd.Process.Pid)
@@ -309,13 +380,27 @@ func TestTwentyRestartCyclesKeepResourcesBounded(t *testing.T) {
 	if slowest > 20*time.Second {
 		t.Errorf("slowest restart-to-ready was %s; a bounded restart is part of the lifecycle contract", slowest)
 	}
-	// The store holds one immutable version per publish (one per start here)
-	// plus the pointer: bounded, no orphans, no temp files.
-	entries, err := os.ReadDir(storeDir)
+	// The store holds one immutable version per publish (one SIGHUP per cycle
+	// above) plus the pointer: bounded, no orphans, no temp files. The count is
+	// a real measurement here because every cycle published once.
+	versions, temps := countStoreEntries(t, storeDir)
+	t.Logf("store: %d version files for %d publishes, %d temp files after %d cycles", versions, cycles, temps, cycles)
+	if versions < cycles || versions > cycles+1 {
+		t.Errorf("store holds %d version files after %d publishes: the durable store must grow by one immutable version per publish and no more", versions, cycles)
+	}
+	if temps != 0 {
+		t.Errorf("store holds %d temp files: a failed write left debris", temps)
+	}
+}
+
+// countStoreEntries returns how many version (.yaml) and temp (.tmp-*) files the
+// policy store holds.
+func countStoreEntries(t *testing.T, dir string) (versions, temps int) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	versions, temps := 0, 0
 	for _, e := range entries {
 		switch {
 		case strings.HasSuffix(e.Name(), ".yaml"):
@@ -324,13 +409,28 @@ func TestTwentyRestartCyclesKeepResourcesBounded(t *testing.T) {
 			temps++
 		}
 	}
-	t.Logf("store: %d versions after %d cycles", versions, cycles)
-	if versions > cycles+1 {
-		t.Errorf("store holds %d version files after %d cycles: more publishes than starts", versions, cycles)
+	return versions, temps
+}
+
+// waitForStoreVersions waits until the store holds at least n version files: the
+// publish that a SIGHUP triggers is asynchronous with respect to the signal.
+func waitForStoreVersions(t *testing.T, dir string, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if versions, _ := countStoreEntries(t, dir); versions >= n {
+			return
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	if temps != 0 {
-		t.Errorf("store holds %d temp files: a failed write left debris", temps)
+	names := []string{}
+	if entries, err := os.ReadDir(dir); err == nil {
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
 	}
+	sort.Strings(names)
+	t.Fatalf("store never reached %d version files (has %v): the SIGHUP publish did not land within 10s", n, names)
 }
 
 // TestTerminationCleansUpQueuesAndSockets pins resource cleanup for both
@@ -395,6 +495,7 @@ func TestOffloadTransitionUnderTraffic(t *testing.T) {
 	defer runLab(t, false)
 
 	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "8080")
+	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", strconv.Itoa(portDenied))
 	polPath := firewallPolicy(t, lifecyclePolicy)
 	bin := buildLifecycleDaemon(t)
 	storeDir := filepath.Join(t.TempDir(), "policy_store")
@@ -431,15 +532,15 @@ table inet gsh_offload {
 	if code, out := runStateProbe(t, "connect-echo", "tcp", "10.99.1.2", "8080"); code != 0 {
 		t.Fatalf("allowed flow failed while a flowtable was present: %d %s", code, out)
 	}
-	if code, out := runStateProbe(t, "connect", "tcp", "10.99.1.2", "9999"); code == 0 {
-		t.Fatalf("denied flow completed while a flowtable was present: %s", out)
+	// The denied port has a live listener: a completed echo is a bypass.
+	if code, out := runStateProbe(t, "connect-echo", "tcp", "10.99.1.2", strconv.Itoa(portDenied)); code == 0 {
+		t.Fatalf("denied flow completed while a flowtable was present (bypassed enforcement): %s", out)
 	}
 	if !readyzOK(t) {
 		t.Fatal("readyz stopped answering 200 under the default (warn) offload policy")
 	}
 
 	run(t, "delete", "table inet gsh_offload\n")
-	exec.Command("ip", "netns", "exec", "gsh_fw", "nft", "delete", "table", "inet", "gsh_offload").Run()
 	waitFlowOffloadState(t, 0, 25*time.Second)
 
 	if err := d.signal(t, syscall.SIGTERM, 10*time.Second); err != nil {
