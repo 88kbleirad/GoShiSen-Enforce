@@ -65,11 +65,17 @@ func newQueueStatsReader(path string) queueStatsReader {
 	}
 }
 
+// Intervals for the queue-statistics watcher. They are vars so tests can
+// shrink them; production uses 1 s polls with a bounded backoff on failure.
+var (
+	queueStatsBaseInterval = time.Second
+	queueStatsMaxInterval  = 30 * time.Second
+	queueStatsReadLogEvery = 30 * time.Second
+)
+
 // watchQueueOverflow polls the kernel queue stats and records overflow
-// (packets the kernel dropped before they reached the daemon) as
-// bounded metrics and rate-limited warning logs. It stops when ctx is
-// cancelled. It is best-effort: if the kernel does not support the
-// proc file, it logs once at debug level and stops.
+// (packets the kernel dropped before they reached the daemon) as bounded
+// metrics and rate-limited warning logs.
 //
 // Both NFQUEUE instances the daemon binds are accounted: queue N (IPv4) and
 // queue N+1 (IPv6). Counters are tracked per queue so that an independent
@@ -77,36 +83,64 @@ func newQueueStatsReader(path string) queueStatsReader {
 // fabricated delta (`delta32`), a queue that disappears from the proc file is
 // simply dropped from the accounting, and each queue contributes to the
 // aggregate exactly once.
+//
+// This watcher is monitoring only: it never touches the queue, the verdicts or
+// readiness, and a failure to read the statistics is not an enforcement
+// failure. A read failure is retried with a bounded backoff instead of ending
+// monitoring for the lifetime of the process, is counted
+// (`goshisen_queue_stats_read_errors_total`) and is visible on
+// `goshisen_queue_stats_available`. While the file is unreadable the per-queue
+// baselines are dropped: the drops in that window are unknowable, so the first
+// readable sample after the gap is a fresh baseline (undercount, never invent).
 func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) {
 	owned := []int{d.opts.QueueNum, d.opts.QueueNum + 1}
 	prev := map[int]packet.QueueStats{}
+	available := false
+	degraded := false
+	interval := queueStatsBaseInterval
+	var lastOverflowLog, lastReadErrorLog time.Time
 
-	cur, err := read()
-	if err != nil {
-		d.log.Debug("queue stats unavailable; overflow monitoring disabled", "error", err)
-		return
-	}
-	for _, q := range owned {
-		if st, ok := cur[q]; ok {
-			prev[q] = st
-		}
-	}
-
-	var lastLog time.Time
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+	// The first attempt is immediate: the startup sample is the baseline, so the
+	// daemon does not miss the first second of drops. A failure there is retried
+	// like any other (it must not end monitoring).
+	timer := time.NewTimer(0)
+	defer timer.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case <-timer.C:
 		}
 
+		phase := metrics.QueueStatsPhasePoll
+		if !available {
+			phase = metrics.QueueStatsPhaseInitial
+		}
 		cur, err := read()
 		if err != nil {
-			d.log.Debug("queue stats read failed; overflow monitoring suspended", "error", err)
-			return
+			d.metrics.ObserveQueueStatsReadError(phase)
+			d.metrics.SetQueueStatsAvailable(false)
+			prev = map[int]packet.QueueStats{}
+			available, degraded = false, true
+			if time.Since(lastReadErrorLog) >= queueStatsReadLogEvery {
+				lastReadErrorLog = time.Now()
+				d.log.Warn("queue statistics unreadable; overflow monitoring is degraded (enforcement unaffected)",
+					"error", err, "retry_in", interval)
+			}
+			interval = min(2*interval, queueStatsMaxInterval)
+			timer.Reset(interval)
+			continue
 		}
+
+		if !available {
+			d.metrics.SetQueueStatsAvailable(true)
+			available = true
+			if degraded {
+				d.log.Info("queue statistics readable again; overflow monitoring resumed")
+				degraded = false
+			}
+		}
+		interval = queueStatsBaseInterval
 
 		var kernelDrop, userDrop uint32
 		seen := 0
@@ -115,7 +149,8 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 			if !ok {
 				// The queue is not bound (or vanished): forget its baseline so a
 				// later reappearance starts from scratch instead of producing a
-				// bogus delta against a stale snapshot.
+				// bogus delta against a stale snapshot. A queue that is simply
+				// absent is not a read failure: the statistics were readable.
 				delete(prev, q)
 				continue
 			}
@@ -129,6 +164,7 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 			userDrop += delta32(st.UserDropped, last.UserDropped)
 		}
 		if seen == 0 {
+			timer.Reset(interval)
 			continue // neither configured queue is bound in this namespace
 		}
 		if kernelDrop > 0 {
@@ -137,8 +173,8 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 		if userDrop > 0 {
 			d.metrics.ObserveQueueOverflow(metrics.OverflowUserDrop, uint64(userDrop))
 		}
-		if (kernelDrop > 0 || userDrop > 0) && time.Since(lastLog) >= 10*time.Second {
-			lastLog = time.Now()
+		if (kernelDrop > 0 || userDrop > 0) && time.Since(lastOverflowLog) >= 10*time.Second {
+			lastOverflowLog = time.Now()
 			d.log.Warn("kernel queue dropped packets before userspace (fail-closed)",
 				"kernel_dropped", kernelDrop,
 				"user_dropped", userDrop,
@@ -146,6 +182,7 @@ func (d *Daemon) watchQueueOverflow(ctx context.Context, read queueStatsReader) 
 				"queue_maxlen", d.opts.QueueMaxlen,
 			)
 		}
+		timer.Reset(interval)
 	}
 }
 
