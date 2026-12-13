@@ -35,6 +35,18 @@ func (w *syncWriter) has(sub string) bool {
 	return strings.Contains(w.buf.String(), sub)
 }
 
+func (w *syncWriter) count(sub string) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return strings.Count(w.buf.String(), sub)
+}
+
+func (w *syncWriter) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.buf.String()
+}
+
 // TestRunReportsMetricsListenerFailureWithoutStoppingEnforcement pins the
 // management-plane contract: the metrics listener is best-effort. A busy
 // port is reported (so it is observable) and packet enforcement continues.
