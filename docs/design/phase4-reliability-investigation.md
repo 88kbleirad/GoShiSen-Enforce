@@ -424,6 +424,17 @@ ownership. The table listing including its handle kept the same SHA-256.
 Operators must inspect the remaining ruleset. The earlier binary provides no
 R7 guarantee. See [migration and rollback](../installation.md#upgrade).
 
+### Phase 4 acceptance register
+
+| item | state |
+|---|---|
+| Phase 4 software validation | **complete** — F1/R5 and R7 merged; [main CI on `e275a55`](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/49293865162) passed all 22 jobs |
+| R7 APK lifecycle validation | **complete** — unsigned `0.3.2-r99` built from `f3f102e`, exercised through install, upgrade, legacy refusal, offline migration, downgrade, re-upgrade and uninstall on OpenWrt 25.12.6 |
+| S2/S3 extended soak | **deferred** — needs a dedicated soak host; the harness (S0/S1) is merged and smoke-tested |
+| dedicated-host benchmark | **deferred** — no production performance optimization is proposed in this phase |
+| physical-NIC validation | **deferred** — QEMU guests and network namespaces do not cover driver or hardware-offload behaviour |
+| generation-aware netlink transactions | **deferred architectural improvement** — CLI writes rely on exclusive administrative ownership; the same-handle race stays documented in [F1 §13](phase4-f1-contract.md#13-r7-ownership-amendment) |
+
 ## 8. Approval gates
 
 Nothing below started without an explicit maintainer decision. State after Phase 4:
