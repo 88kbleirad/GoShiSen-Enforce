@@ -1,6 +1,6 @@
 # F1 — hook drift: detect-and-reconcile contract under verified ownership boundaries
 
-**Status: approved and implemented** (approval gate 3 of
+**F1 status (§§1–12): approved and implemented** (approval gate 3 of
 [`phase4-reliability-investigation.md`](phase4-reliability-investigation.md) §8,
 R5). The direction — *detect and reconcile, subject to verified ownership
 boundaries* — and the five decisions of §12 were approved on 2026-12-14, and
@@ -12,6 +12,9 @@ in `internal/metrics`. Unit tests: `internal/hook/inspect_test.go`,
 `internal/app/hook_drift_test.go`; the privileged regression suite is
 `tests/integration/hook_drift_test.go` (the #269 reproduction, now asserting
 the remediated behaviour).
+
+**[R7 ownership amendment (§13)](#13-r7-ownership-amendment) is proposed.**
+It needs maintainer approval. The startup exception in §5 still applies.
 
 Evidence: the privileged reproduction merged in #269
 (`tests/integration/hook_drift_test.go`, run 48848334700), the code sites named
@@ -126,17 +129,12 @@ rule inside it carries an app marker of a known schema version.
   a third-party tool putting objects into the application table is a decision the
   daemon must not silently undo, and an `accept` rule there is an enforcement
   hole that only a human can adjudicate.
-- **Migration.** The startup install runs unconditionally on every start, so the
-  first start of the new binary rewrites the table with markers. There is no
-  mixed-version table to reconcile; an older binary reading a newer marker
-  version reports conflict and refuses to write (fail-closed, never
-  repair-by-overwrite). **Consequence, accepted here and open for a decision:**
-  a *foreign* table bearing the application's name is therefore replaced at
-  startup without an ownership check — a legacy unmarked table (the owner of the
-  name this daemon has always created) and a stranger's table classify the same
-  way at that point, so gating the startup install needs a legacy-vs-foreign
-  discriminator first. The runtime reconciler never does this (§6); the risk is
-  recorded as R7 in
+- **Migration at `0c11ce5`.** Startup reads the ruleset for offload admission
+  and hook inspection. Every start reaching installation ignores the hook
+  classification and replaces the table, even on conflict, unknown schema or
+  failed inspection. This automatically marks legacy content by rebuilding it
+  and can also destroy a foreign table. Runtime reconciliation refuses observed
+  conflicts (§6), subject to the limits in §9.2 and §13.1. See R7 in
   [`phase4-reliability-investigation.md`](../design/phase4-reliability-investigation.md#7-residual-risk-register-updated).
 
 ## 6. Reconciliation contract
@@ -212,26 +210,24 @@ expected structure for the active configuration (scope, queue numbers, NAT
 config). One read, no extra subprocess, no write.
 
 ### 9.2 TOCTOU between verification and reconciliation
-nftables has no conditional transaction: a netlink batch is applied atomically,
-but there is no compare-and-swap on a table, so the gap between "I read the
-ruleset" and "I write it" cannot be closed by the kernel API. Mitigations:
+The installed `nft -f` batch is atomic. It carries no condition binding it to
+what the separate `nft -a list ruleset` invocation observed. The CLI and kernel
+can enforce some stronger conditions (§13.4). F1 uses these mitigations.
 
 1. reconciliation writes **complete state**, so whatever happened in the gap
    cannot produce a partial application-owned ruleset;
 2. ownership is **re-checked immediately before the write** (one extra read per
-   attempt only, not per tick), narrowing the window to the sub-millisecond gap
-   between two `nft` invocations;
+   attempt). Process scheduling and command execution leave a gap of unknown duration.
 3. in-process writers are serialized: the watcher is the only reconciler, and
    the startup install happens before the watcher exists;
-4. the post-write verification read (§6) catches a deletion that raced the write
-   in the next interval and either repairs it again or escalates to the cap.
+4. the immediate verification read (§6) can detect drift still visible then.
+   Changes after that sample await another observation.
 
-**Residual risk, accepted and documented**: an unmarked object created *inside*
-`table inet goshisen` between the pre-write read and the delete is destroyed by
-the reconciliation. This is unavoidable with the available kernel interface; it
-is bounded by the ownership precondition (the table is proven app-owned at the
-pre-write read) and reported by the ownership-conflict log if it happens while
-the daemon looks.
+**Residual risk in F1.** Between the snapshot used for the last check and the
+kernel processing the replacement, another writer may create a same-name table,
+swap the inspected table or insert content into it. The name-based delete can
+remove that work. A subsequent intact read can look identical to an uncontested
+install. It cannot recover the lost content or guarantee a conflict log.
 
 ### 9.3 Concurrent firewall4 reloads
 firewall4 owns its own tables and chains; a reload replaces those, not ours.
@@ -303,8 +299,8 @@ never silent, and readiness never flaps back to 200 on an unverified install.
   a report: it stops the system from *claiming* the enforcement path is intact,
   and it is the signal a supervisor or operator acts on. It is not a mitigation
   for the bypass, and must never be described as one.
-- The bypass window is at least one observation interval (10 s by design, plus
-  the command and scheduling), and it is **unbounded** when reconciliation keeps
+- Drift can occur anywhere in the observation interval. The bypass window can
+  be shorter than one interval and is **unbounded** when reconciliation keeps
   failing (the cap suspends repair and hands the problem to the operator).
 - Reconciliation restores the *application's* enforcement, not firewall4's, and
   not any other packet-path property.
@@ -363,3 +359,231 @@ interaction, no attempt to make readiness a mitigation.
 
 `tests/integration/hook_drift_test.go` (#269) is the regression suite the
 implementation is measured against.
+
+## 13. R7 ownership amendment
+
+**Proposed for maintainer approval against [main `0c11ce5`](https://github.com/88kbleirad/GoShiSen-Enforce/commit/0c11ce5199acf93aad126b1dcbc6710039c4038a).**
+Approve one ownership decision for startup and repair, explicit offline legacy
+migration, and conditional CLI writes under exclusive administration of the
+application table. This would supersede §5's startup exception and §6's
+unconditional replacement program. R7 stays open until implementation and
+verification. No change here to binaries, packages, defaults or running systems.
+
+### 13.1 Evidence and limits of the current contract
+
+- **Startup exception.** In [Daemon.Run](../../internal/app/app.go#L945-L1048),
+  policy selection precedes `readRuleset`. The offload gate can reject startup
+  or run a separate disable operation. Once admitted, startup calls `installHook`
+  regardless of `obs.Hook`. [InstallContext](../../internal/hook/hook.go#L155-L179)
+  adds the table if necessary, deletes it by name and renders `Build` in one
+  transaction. An install error exits. A successful install gets a fresh read.
+  Failed verification keeps `readyHook` false but still permits NFQUEUE bind
+  and the watcher to start. This was the approved migration exception in
+  [#279](https://github.com/88kbleirad/GoShiSen-Enforce/pull/279#issuecomment-7689321215).
+  It allows loss of an already detected foreign table even with **no concurrent writer**.
+- **Runtime.** [regulateHook and reconcileHook](../../internal/app/app.go#L428-L535)
+  accept only absent or modified at observation and again before installation.
+  The second read can switch between those two states. It compares neither
+  table identity nor snapshot versions. Other results skip the write. A
+  successful write requires an immediate intact read to restore hook readiness.
+- **Classification gap.** [InspectHook](../../internal/hook/inspect.go#L219-L385)
+  checks conflicts before content. No recognized target header yields absent.
+  A recognized but unterminated table yields unverifiable. A table with no
+  objects passes the marker loop vacuously and lacks `forward`, so runtime can
+  replace it. The [empty-table fixture](../../internal/hook/inspect_test.go#L151-L157)
+  explicitly expects modified. Known role and version checks alone do not
+  require a chain to carry the chain role. These are concrete gaps against R7.
+- **Scope of evidence.** [C4 and C5](../../tests/integration/hook_drift_test.go#L852-L988)
+  cover an unmarked rule **after** healthy startup and a broken read **from**
+  startup respectively. C5 expects a successful install, two queue rows and 503
+  before testing runtime refusal. C1–C3 exercise recovery, C6 reloads a separate
+  table and C7 exercises shutdown. None forces a competing commit inside §9.2.
+  The race is a consequence of the operations, with no measured incidence or
+  duration here.
+- **Trust boundary.** A v1 marker is an administrative convention. A privileged
+  writer can copy it. [F1's semantic checks](https://github.com/88kbleirad/GoShiSen-Enforce/pull/279#issuecomment-7688633686)
+  also omit some values such as DNAT targets and masquerade interfaces.
+  `intact` alone cannot establish full configuration equality or provenance.
+
+### 13.2 Ownership state matrix
+
+Current startup **replace** means an admitted attempt as described above.
+Proposed **refuse** means exit without installing or binding at startup, or
+hold hook readiness down and continue observing at runtime. **Guarded refresh**
+means replace only the verified table instance under §13.4. Each row assumes
+the observation lasts until the operation unless row 8 applies.
+
+| State | Current startup / runtime | Proposed startup / runtime | Packet effect while unresolved | Recovery |
+|---|---|---|---|---|
+| 1. Absent | Replace / repair by name | Exclusive create / same | No application hook. Remaining rules govern forwarding in either scope. | Verify installation, both queues and traffic. On collision inspect anew. |
+| 2. Valid marked table | Replace / keep intact | Guarded refresh to apply current config / keep intact | Normal queueing once bound. A surviving queue rule without bypass drops matching packets without a listener. | Verify backend, policy and offload as well as the hook. No operator action if healthy. |
+| 3. Modified, positive ownership evidence remains | Replace / repair | Guarded refresh / guarded repair | Missing queue rules can leave `forward-all` dropping via policy or `openwrt` allowing fw4-accepted traffic. Missing chains may remove both protections. | Verify repair. On suspension resolve the cause and restore an intact table or restart under the same checks. |
+| 4. Legacy unmarked daemon or boot guard | Replace / conflict | Refuse / refuse even for an exact old shape | Old queue rules may drop with no listener. A surviving drop guard blocks forwarding. Neither proves service availability. | Establish provenance and authorize the specific migration in §13.5. |
+| 5. Foreign same-name table, including empty | Replace / conflict for detected foreign content, repair if empty | Refuse / refuse including empty | Foreign rules decide. Empty supplies no enforcement. | Leave it intact. Its owner must resolve the name collision or isolate deployments in separate namespaces. |
+| 6. Mixed, unknown or misplaced markers | Replace / conflict for missing or unknown markers, known but misplaced roles can pass ownership | Refuse / refuse | Partial or unexpected rules can forward, redirect or drop independently of policy. | Coordinate with the owner, preserve foreign content and restore a supported complete schema. Never auto-adopt. |
+| 7. Unverifiable ruleset | Replace if offload admits / report and skip | Refuse / refuse | Actual path unknown. A read failure alone changes no packets. | Restore read privileges, tooling and complete output. Reinspect before retry. |
+| 8. Concurrent external modification | Replace / recheck then replace if still repairable | Discard stale plan on observed change or failed condition / same | Commit order determines the live path. Even a verified hook can disappear later. | Quiesce competing target writers, inspect the surviving state and reclassify. Recover lost data from owner backups. |
+
+**Startup refusal does not guarantee fail-closed forwarding.** Without a hook
+there is no application verdict. A surviving drop policy protects only traffic
+it reaches. At runtime the active policy, including deny-first recovery, still
+applies to packets actually received. Readiness reflects the last observation.
+It cannot stop traffic or bound the time to repair.
+
+### 13.3 Proposed decision rules
+
+1. Inspect in the target network namespace before any hook mutation. Require a
+   successful, complete, unambiguous listing. Distinguish a valid empty ruleset
+   from command failure, malformed output and incomplete inspection. If absence
+   is uncertain, refuse. A name selects the target and grants no authority.
+2. Require positive ownership evidence on existing tables. Require at least one
+   recognized marked application chain, only supported chain names and roles,
+   and a supported marker on every object in its proper context. For v1 the
+   chain role is `marker`, `ct` and both queue roles belong in `forward`,
+   `dnat` in `dstnat` and `masq` in `srcnat`. Allow missing expected objects
+   and changed configuration only after ownership passes. Reject extra object
+   types, unmarked content, unknown schemas and ambiguous parses. Treat an
+   empty table as conflict. The dedicated guard in §13.5 is the only additional
+   accepted shape. Markers do not authenticate the writer.
+3. Use the same authorization on both paths. Startup refreshes even a marked
+   intact table because F1 does not compare all configuration values. Runtime
+   retains its intact fast path. Immediately before writing, re-read after any
+   intervening work, including offload changes. Revalidate the operation, state
+   and target identity. On change discard the plan. Never fall back to a
+   name-only replacement. Require a fresh intact observation after a write.
+4. On startup refusal return a nonzero error before binding queues. Emit a
+   bounded diagnostic with phase, family, table, state, reason, action withheld
+   and safe recovery. State that enforcement is unconfirmed. Do not promise a
+   persistent 503 after exit. After a successful install with failed verification,
+   retain F1's degraded running path so surviving queues can still be served.
+   At runtime log conflicts on transition and at the §12 rate, set
+   `goshisen_hook_present` to 0 and hold `readyHook` false. Do not count
+   pre-write refusals as attempted repairs. Count submitted transaction errors
+   under the existing bounded retry policy. Reinspect before retry, including
+   after uncertain completion. Never infer rollback from cancellation alone.
+5. Keep §6–§8 bounds, shutdown cancellation, policy selection, recovery and the
+   four-way readiness conjunction. Hook operations must preserve `inet fw4`,
+   other families and unrelated objects. Never restore other tables after a
+   flush. The separately authorized `offload_policy=enforce` path can remove
+   flow rules and flowtables across tables ([disableProgram](../../internal/hook/offload.go#L384-L447)).
+   R7 grants no such authority. Check startup ownership before that side effect.
+   Exclude a conflicting target from automatic offload mutation on both paths.
+   If disabling cannot safely proceed, report the offload failure under its
+   existing policy. `allow_bypass` never grants ownership.
+
+### 13.4 Transaction choices and operating assumptions
+
+**Recommended within the current CLI architecture.** Use one atomic batch for
+creation or replacement, selected by the last verified observation. Validate
+these operations on the supported Linux and OpenWrt combinations before use.
+
+| Condition or alternative | Protection | Limit or cost |
+|---|---|---|
+| Absent → exclusive `create table` with complete definition | A competing create makes the batch fail with an existing table. No delete. | Reinspect on collision. Ordinary `add` permits an existing table. |
+| Owned → strict `delete table inet handle H` and exclusive recreation in one batch | A deleted or replaced instance invalidates the old handle. A failed batch rolls back. | Require a valid nonzero table handle from that exact namespace and snapshot. Refuse if unsupported. Never use `destroy`, a guessed handle or a name fallback. In-place edits retain H. |
+| Additional reads, post-checks or a cooperative lock | Reduce stale decisions or coordinate participants. | No exclusion of independent writers. A post-check cannot reconstruct overwritten content. |
+| Namespace generation precondition | A guarded netlink batch can reject intervening ruleset commits, including in-place edits. | Requires a different submission path and target support. Unrelated fw4 commits can invalidate work and exhaust retries. |
+| Kernel table `owner` flag | Excludes other processes while ownership is held. | Short-lived CLI processes exit after each operation. Default owner lifetime removes the table on exit. `persist` permits takeover of an orphan. A durable owner needs a different lifecycle and compatibility review. |
+
+The [nft manual, Tables](https://netfilter.org/projects/nftables/manpage.html)
+explains exclusive creation, handles and owner lifetime. Debian nftables 1.1.3
+[maps create to EXCL](https://sources.debian.org/src/nftables/1.1.3-1/src/rule.c/#L1503)
+and [encodes table handles](https://sources.debian.org/src/nftables/1.1.3-1/src/mnl.c/#L1100).
+Linux 6.12 checks [exclusive creation and assigns a table handle](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_api.c#L1445-L1505)
+and supports [strict deletion by handle](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_api.c#L1638-L1671).
+
+**What the kernel can condition.** A generation-aware client could bracket a
+complete inspection with `NFT_MSG_GETGEN`, require the same nonzero full
+`NFTA_GEN_ID` in the same namespace and send that value as `NFNL_BATCH_GENID`
+on batch begin. Linux 6.12 [advances the generation on commit](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_api.c#L10387-L10396),
+[checks it under the commit mutex](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nf_tables_api.c#L10949-L10962)
+and [rejects mismatches before processing](https://github.com/torvalds/linux/blob/v6.12/net/netfilter/nfnetlink.c#L419-L427).
+Zero disables the check. Discard interrupted dumps and stale batches. This
+covers intervening commits that advance the generation assuming no wrap. It
+cannot authenticate markers or prevent later edits. The two current commands
+pass no inspected generation to the write. Merely reading it again leaves a gap.
+
+**Decision required.** With the recommended CLI guards, reserve `inet goshisen`
+for one daemon per namespace. Coordinate boot, cleanup and migration with that
+writer. Other tools may reload their own tables but must leave the target alone.
+An in-place addition after the last snapshot and before deletion can still be
+lost. No upper bound on the gap is assumed. Where exclusive administration
+cannot be assured, withhold automatic replacement and arrange a maintenance
+window or require the generation-aware design. Approval of the CLI approach
+accepts this residual risk explicitly.
+
+### 13.5 Upgrade, package and rollback contract
+
+- **Legacy authorization.** [v0.3.1](https://github.com/88kbleirad/GoShiSen-Enforce/blob/v0.3.1/internal/hook/hook.go#L63-L141)
+  emits unmarked chains and rules. Automatic shape matching would preserve
+  unattended upgrades but cannot distinguish a lookalike. Require a one-time
+  operator decision outside normal startup. No persistent force switch,
+  automatic adoption on restart, or authorization inferred from package upgrade.
+- **Procedure.** Arrange independent forwarding protection or isolate traffic.
+  Pause supervisors and all target writers, stop the daemon, save the table
+  and verify its namespace, handle, full contents and provenance against the
+  installed release and configuration. If uncertain, leave it for the owner.
+  For a confirmed legacy table the operator explicitly authorizes and performs
+  its retirement during this window. Recheck identity and contents immediately
+  before acting. Any change voids approval. Start the new daemon against absence,
+  check both families with allowed and denied traffic, then resume supervision
+  and remove temporary protection. If verification fails keep protection and
+  restore the reviewed backup under exclusive control. Do not use blind cleanup
+  or an older binary to resolve a collision.
+- **OpenWrt boot.** [S12](../../openwrt/files/etc/init.d/goshisen-boot#L33-L47)
+  currently adds an unmarked drop chain, even to an existing table missing the
+  chain. Blanket refusal would strand forwarding behind that guard. Ship a
+  coordinated guard change with R7. On proven absence create the table and
+  guard exclusively in one batch. Leave existing tables untouched and report
+  conflicts. Recognize only a dedicated `goshisen:boot-v1` chain marker on
+  the sole rule-free `forward` filter chain at priority 0 with policy drop
+  and no other objects. Hand it off by guarded replacement without a deletion
+  gap. Existing unmarked guards require the legacy procedure. A failed guard
+  creation gives no assurance of blocked forwarding.
+- **Cleanup and downgrade.** [Cleanup](../../internal/hook/hook.go#L193-L216)
+  lists and deletes by name. [OpenWrt prerm](../../openwrt/Makefile#L133-L154)
+  invokes it before stop. Stop and join first, apply the same ownership and
+  identity checks to deletion, treat proven absence as success, and preserve
+  and report conflicts or read errors. Account for the outgoing package's
+  scripts **before** upgrade or downgrade. Older scripts and binaries cannot
+  provide R7 guarantees. Review the target under maintenance protection before
+  invoking them. A restart loop cannot authorize migration.
+
+### 13.6 Acceptance plan for the implementation PR
+
+These are proposed tests. Drive both startup and runtime for every row. Use
+scripted observations and operation recording for deterministic unit tests.
+For privileged cases use isolated namespaces, real nft and NFQUEUE, separate
+IPv4 and IPv6 allowed and denied probes, live listeners and verdict counters.
+Capture handles and normalized contents before and after, including unrelated
+`inet fw4` and same-name tables in other families. Check exit status or live
+readiness as appropriate. Distinguish zero submitted writes from a rejected
+batch and verify surviving objects independently of logs.
+
+| Row | Deterministic regression | Privileged acceptance |
+|---|---|---|
+| 1 | Valid absence selects exclusive create only. Collision invalidates the plan. | Clean startup and C1/C3 recreate only the target. A competing creator survives. |
+| 2 | Valid v1, both scopes and NAT. Runtime skips writes. Startup refreshes even on a config-only NAT change. | Restart with changed NAT target and verify traffic. Stable ticks preserve handles and counters. |
+| 3 | Missing queue rule with remaining markers, failed install and failed verification. Check backoff, cap and recovery. | Preseed drift and repeat C2 in both scopes. Measure forwarding separately from 503 and verify restoration. |
+| 4 | Old daemon and guard fixtures, exact lookalike, repeated restarts and changed snapshot all withhold automatic adoption. | Upgrade from v0.3.1, refuse before authorization, then perform protected retirement and restart twice. Exercise marked S12 handoff, repeat boot, uninstall and downgrade in OpenWrt QEMU. |
+| 5 | Empty, foreign chain, set and flowtable fixtures refuse even under enforce or diagnostic overrides. | Preseed and inject foreign or empty tables. Verify survival through startup, ticks, cleanup and package removal. |
+| 6 | Unmarked rule, unknown role, future version, wrong role placement and extra guard content all conflict. | Extend C4 to startup and runtime, including mixed schemas. Restore a valid table and check recovery. |
+| 7 | Command error, timeout, malformed or truncated output refuse. Distinguish a failed post-write read. | Split C5 into pre-start refusal, failed verification after install and later read outage. Restore reads and verify fresh classification. |
+| 8 | Script changes before recheck, at submission and after commit. Cancel at each barrier. Assert no stale retry or readiness resurrection. | Use the synchronization cases below, C6 reloads and C7 shutdown. Verify refusal on missing handle support and rollback on batch error. |
+
+Use a bounded pipe barrier around the real CLI to pause after observation or
+immediately before applying a batch. Commit from a second process and release
+explicitly. Before the recheck, a detected conflict must prevent submission.
+After it, an absent-to-present creation and a delete/recreate swap must each
+reject the stale batch without disturbing the winner. Separately characterize
+an in-place edit on the same handle in a disposable namespace. Record its
+possible loss under the CLI choice. A generation-aware alternative must reject
+that stale batch too. After commit, change the table before verification and
+require degraded readiness. Keep unrelated fw4 reloads in a separate control.
+
+Retain the four readiness components, active policy and deny-first recovery in
+these tests. Check rate-limited actionable diagnostics and bounded retries.
+Exercise existing package upgrade and boot tests, privileged integration and
+OpenWrt IPv4/IPv6 gates without skips. Update the normative architecture,
+MVP atomic-application criterion, security and operator guidance together with
+implementation. Approval here changes no acceptance result.
