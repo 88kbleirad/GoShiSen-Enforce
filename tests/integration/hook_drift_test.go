@@ -817,14 +817,14 @@ func TestHookReconcileFlushRulesetRestoresOnlyOwnTable(t *testing.T) {
 		t.Logf("F1/C3: the repair tick already reinstalled the application table; the flush itself was verified by the missing foreign table")
 	}
 
-	driftWaitFor(t, "/readyz to answer 200 again after a verified repair", 40*time.Second, func() bool {
-		if driftHTTP(t, 8080, "/readyz") != "200" {
-			return false
-		}
-		if !driftTablePresent(t) {
-			t.Fatalf("readyz answered 200 while table inet goshisen is absent after the flush")
-		}
-		return true
+	// Readiness reports the *last* evaluation, and detection costs up to one
+	// observation interval (contract §8): between the flush and the next tick,
+	// /readyz can still answer 200 from the previous, intact ruleset. So this
+	// waits for the repaired table itself, and asserts readiness on top of it —
+	// C1 (where the slow-read shim makes the transition observable) is the test
+	// that pins "503 while drifted, 200 only with the table back".
+	driftWaitFor(t, "the repair to restore table inet goshisen and /readyz 200", 40*time.Second, func() bool {
+		return driftTablePresent(t) && driftHTTP(t, 8080, "/readyz") == "200"
 	})
 	t.Logf("F1/C3: repair verified %v after `nft flush ruleset`", time.Since(injected).Round(time.Millisecond))
 

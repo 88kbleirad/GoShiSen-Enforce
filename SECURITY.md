@@ -114,7 +114,11 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   packet from being forwarded. The 10 s cadence is a design parameter, not a
   bound: detection costs an interval plus the command, and repair is unbounded
   while it keeps failing (the cap hands the problem back to the operator).
-  Metrics: `goshisen_hook_present`, `goshisen_hook_reconcile_total{outcome}`.
+  Readiness reflects the **last** evaluation and the daemon looks once per interval,
+  so for up to 10 s after a drift `/readyz` can still answer 200 from the previous,
+  intact ruleset: detection costs an interval plus the command, which is what makes
+  the 503 a report rather than a guard. Metrics: `goshisen_hook_present`,
+  `goshisen_hook_reconcile_total{outcome}`.
   States, investigations and the explicit non-guarantees:
   `docs/design/phase4-f1-contract.md`; the privileged regression suite is
   `tests/integration/hook_drift_test.go`.
