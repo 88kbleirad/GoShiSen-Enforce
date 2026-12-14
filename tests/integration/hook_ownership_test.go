@@ -67,7 +67,13 @@ table ip6 goshisen {
 
 func ownershipProbe(t *testing.T, host, port string, pass bool) {
 	t.Helper()
-	code, out := runStateProbe(t, "connect", "tcp", host, port, "1s")
+	// Allow the lab's normal TCP handshake deadline on positive controls.
+	// Only negative probes intentionally wait out their entire deadline.
+	args := []string{"connect", "tcp", host, port}
+	if !pass {
+		args = append(args, "1s")
+	}
+	code, out := runStateProbe(t, args...)
 	if pass && (code != 0 || !strings.Contains(out, "CONNECTED")) || !pass && (code != 1 || !strings.Contains(out, "i/o timeout")) {
 		t.Fatalf("%s port %s want pass=%v got %d: %s", host, port, pass, code, out)
 	}
