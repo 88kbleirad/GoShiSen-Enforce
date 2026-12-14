@@ -260,19 +260,45 @@ type rulesetObservation struct {
 }
 
 // observeRulesetOnce is the production read: one `nft -a list ruleset`,
-// whose text feeds flow-offload detection and hook inspection. A failed read
-// is reported as an unverifiable hook state — never as a reason to write.
-func observeRulesetOnce(want hook.Ruleset) rulesetObservation {
-	text, err := hook.ListRuleset()
+// whose text feeds flow-offload detection and hook inspection. The command is
+// bound to ctx — the caller (readRuleset) always hands it a context that ends
+// — and a failed read is reported as an unverifiable hook state, never as a
+// reason to write.
+func observeRulesetOnce(ctx context.Context, want hook.Ruleset) rulesetObservation {
+	text, err := hook.ListRulesetContext(ctx)
 	if err != nil {
 		return rulesetObservation{
-			Offload:    hook.OffloadReportFrom(text, err),
+			Offload:    hook.OffloadReportFrom(ctx, text, err),
 			Hook:       hook.HookUnverifiable,
 			HookDetail: fmt.Sprintf("nft -a list ruleset failed: %v", err),
 		}
 	}
 	state, detail := hook.InspectHook(text, want)
-	return rulesetObservation{Offload: hook.OffloadReportFrom(text, nil), Hook: state, HookDetail: detail}
+	return rulesetObservation{Offload: hook.OffloadReportFrom(ctx, text, nil), Hook: state, HookDetail: detail}
+}
+
+// nftContext bounds one nft command the watcher runs, on top of the context it
+// was started with. Every command the ruleset watcher can be inside uses this
+// form: the watcher is joined at shutdown, so a wedged `nft` it could not
+// cancel would park the daemon instead of letting it stop.
+func (d *Daemon) nftContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, d.hookCommandTimeout)
+}
+
+// readRuleset is the observation every path uses: it hands the seam a context
+// that is guaranteed to end (the command bound, or shutdown/handler
+// cancellation, whichever comes first).
+func (d *Daemon) readRuleset(ctx context.Context, want hook.Ruleset) rulesetObservation {
+	rctx, cancel := d.nftContext(ctx)
+	defer cancel()
+	return d.observeRuleset(rctx, want)
+}
+
+// disableOffload runs the flow-offload disable under the same command bound.
+func (d *Daemon) disableOffload(ctx context.Context) hook.FlowOffloadReport {
+	cctx, cancel := d.nftContext(ctx)
+	defer cancel()
+	return d.disableFlowOffload(cctx)
 }
 
 // hookDrift is the hook reconciler's bookkeeping. The ruleset watcher is its
@@ -345,13 +371,13 @@ func (d *Daemon) watchRuleset(ctx context.Context, interval time.Duration, rs ho
 			return
 		case <-ticker.C:
 		}
-		obs := d.observeRuleset(rs)
+		obs := d.readRuleset(ctx, rs)
 		rep := obs.Offload
 		// Hit counters come from the pre-disable detection (a successful
 		// disable leaves no flowtable to read).
 		hitsAvailable, hitsPackets := rep.HitsAvailable, rep.HitsPackets
 		if rep.State == hook.FlowOffloadEnabled && d.opts.OffloadPolicy == config.OffloadPolicyEnforce {
-			dis := d.disableFlowOffload()
+			dis := d.disableOffload(ctx)
 			d.metrics.RecordFlowOffloadDisable(dis.State == hook.FlowOffloadDisabled)
 			if dis.State == hook.FlowOffloadDisabled {
 				d.log.Info("offload_policy=enforce: flow offloading disabled (verified)", "detail", dis.Detail)
@@ -467,7 +493,7 @@ func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval ti
 	// Ownership is re-checked immediately before the write. nftables has no
 	// compare-and-swap on a table, so this narrows (it cannot close) the
 	// window between the read that decided to repair and the write.
-	if pre := d.observeRuleset(rs); !pre.Hook.Reconcilable() {
+	if pre := d.readRuleset(ctx, rs); !pre.Hook.Reconcilable() {
 		// Rate-limited like every other line of this loop: a table that keeps
 		// changing under the daemon is one condition, not one event per tick.
 		args := []any{"state", pre.Hook.String(), "detail", pre.HookDetail}
@@ -479,11 +505,11 @@ func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval ti
 		drift.nextAttempt = now.Add(interval)
 		return
 	}
-	actx, cancel := context.WithTimeout(ctx, d.hookInstallTimeout)
+	actx, cancel := d.nftContext(ctx)
 	err := d.installHookCtx(actx, rs)
 	cancel()
 	if err == nil {
-		post := d.observeRuleset(rs)
+		post := d.readRuleset(ctx, rs)
 		if post.Hook != hook.HookIntact {
 			err = fmt.Errorf("installed but not verified: %s: %s", post.Hook, post.HookDetail)
 		}
@@ -595,16 +621,20 @@ type Daemon struct {
 	openQueue      func(packet.Options) (Queue, error)
 	// observeRuleset is the watcher's and startup's single ruleset read:
 	// one `nft -a list ruleset`, classified into the flow-offload report and
-	// the hook state. Overridable in tests, where no kernel is available.
-	observeRuleset func(hook.Ruleset) rulesetObservation
+	// the hook state. It is always called through readRuleset, so its context
+	// is bounded and ends. Overridable in tests, where no kernel is available.
+	observeRuleset func(context.Context, hook.Ruleset) rulesetObservation
 	// disableFlowOffload attempts to remove flow-offload state and
-	// returns the post-verification report. Overridable in tests.
-	disableFlowOffload func() hook.FlowOffloadReport
+	// returns the post-verification report. It is always called through
+	// disableOffload, so its context is bounded and ends. Overridable in tests.
+	disableFlowOffload func(context.Context) hook.FlowOffloadReport
 	// offloadInterval is the flow-offload and hook re-check period (10 s in
 	// production; shortened in tests).
 	offloadInterval time.Duration
-	// hookInstallTimeout bounds one reconcile install (5 s in production).
-	hookInstallTimeout time.Duration
+	// hookCommandTimeout bounds every nft command the watcher runs — each
+	// ruleset read and the reconcile install (5 s in production). Shutdown
+	// cancels them all through the watcher's context.
+	hookCommandTimeout time.Duration
 	// hookReconcileCeiling and hookReconcileCap bound automatic repair: the
 	// backoff grows to the ceiling, and that many consecutive failures
 	// suspend repair (readiness stays 503, one ERROR names the operator
@@ -642,9 +672,9 @@ func New(opts *config.Options) (*Daemon, error) {
 		},
 		installHookCtx:       hook.InstallContext,
 		observeRuleset:       observeRulesetOnce,
-		disableFlowOffload:   hook.DisableFlowOffload,
+		disableFlowOffload:   hook.DisableFlowOffloadContext,
 		offloadInterval:      10 * time.Second,
-		hookInstallTimeout:   5 * time.Second,
+		hookCommandTimeout:   5 * time.Second,
 		hookReconcileCeiling: 300 * time.Second,
 		hookReconcileCap:     20,
 		writePolicy:          st.WritePolicy,
@@ -919,7 +949,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	//             explicit allow_bypass escape hatch is set)
 	// One read of the ruleset feeds the gate, the hook state and the
 	// metrics; the text is classified twice, never read twice.
-	obs := d.observeRuleset(rs)
+	obs := d.readRuleset(ctx, rs)
 	offload := obs.Offload
 	switch d.opts.OffloadPolicy {
 	case config.OffloadPolicyEnforce:
@@ -931,7 +961,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 			d.log.Warn("offload_policy=enforce + allow_bypass: offload state unknown, continuing (diagnostic only)",
 				"detail", offload.Detail)
 		} else if offload.State == hook.FlowOffloadEnabled {
-			rep := d.disableFlowOffload()
+			rep := d.disableOffload(ctx)
 			d.metrics.RecordFlowOffloadDisable(rep.State == hook.FlowOffloadDisabled)
 			if rep.State == hook.FlowOffloadDisabled {
 				d.log.Info("offload_policy=enforce: flow offloading disabled (verified)", "detail", rep.Detail)
@@ -964,7 +994,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// that proves the hook is present, application-owned and exactly what this
 	// configuration asks for allows readiness; until then /readyz stays 503 and
 	// the ruleset watcher attempts a bounded repair.
-	verified := d.observeRuleset(rs)
+	verified := d.readRuleset(ctx, rs)
 	hookOK := verified.Hook == hook.HookIntact
 	d.readyHook.Store(hookOK)
 	d.metrics.SetHookPresent(hookOK)
@@ -1012,9 +1042,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	qCtx, qCancel := context.WithCancel(ctx)
 	go d.watchQueueOverflow(qCtx, newQueueStatsReader(queueStatsPath))
-	// The ruleset watcher is joined on every exit path: an in-flight reconcile
-	// must finish (its command is context-bound) and no nft child may outlive
-	// the daemon or re-create the table after the process is gone.
+	// The ruleset watcher is joined on every exit path: every nft command it
+	// can be inside is context-bound (nftContext), so cancelling below kills
+	// the child, the watcher returns promptly, and no nft can outlive the
+	// daemon or re-create the table after the process is gone.
 	watchDone := make(chan struct{})
 	go func() {
 		defer close(watchDone)

@@ -88,7 +88,7 @@ func TestWatchFlowOffloadEnforceReadinessTracksTransitions(t *testing.T) {
 		return hook.FlowOffloadReport{State: s, Active: s == hook.FlowOffloadEnabled || s == hook.FlowOffloadFailed}
 	})
 	// The disable never takes effect: an enabled state stays a gap.
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	// Start with the offload component down: the first (disabled) tick must

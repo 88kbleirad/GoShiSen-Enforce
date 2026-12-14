@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -29,7 +31,7 @@ func hookDriftDaemon(t *testing.T, fn func() hook.HookState) (*Daemon, *syncWrit
 	}
 	w := &syncWriter{}
 	d.log = newLoggerTo(w, d.opts)
-	d.observeRuleset = func(hook.Ruleset) rulesetObservation {
+	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
 		return rulesetObservation{
 			Offload:    hook.FlowOffloadReport{State: hook.FlowOffloadDisabled},
 			Hook:       fn(),
@@ -329,6 +331,43 @@ func TestHookRepairLogsAreRateLimited(t *testing.T) {
 	}
 	if got := strings.Count(log, "hook repair failed"); got != 1 {
 		t.Errorf("rate-limited failure lines = %d, want exactly 1 inside one ceiling window:\n%s", got, log)
+	}
+}
+
+// TestRulesetReadIsBoundByTheCommandTimeout proves the property the shutdown
+// join depends on: a wedged `nft` cannot park the ruleset watcher, and with it
+// Run. The fault is a PATH shim that hangs (the production read path is used,
+// not a scripted seam), and the shim `exec`s its sleeper so the killed process
+// is the writer on the pipe — the same shape a hung nft has.
+func TestRulesetReadIsBoundByTheCommandTimeout(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "nft"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	d, _, _ := hookDriftDaemon(t, func() hook.HookState { return hook.HookIntact })
+	d.observeRuleset = observeRulesetOnce // the production read, against the shim
+	d.hookCommandTimeout = 150 * time.Millisecond
+
+	start := time.Now()
+	obs := d.readRuleset(context.Background(), hook.Ruleset{})
+	elapsed := time.Since(start)
+	if obs.Hook != hook.HookUnverifiable {
+		t.Fatalf("a wedged nft reported hook state %s, want unverifiable", obs.Hook)
+	}
+	if elapsed > 5*time.Second {
+		t.Fatalf("the read took %v with a %v command bound: it is not bound", elapsed, d.hookCommandTimeout)
+	}
+
+	// Cancellation ends it too, without waiting for the bound (this is what
+	// shutdown relies on).
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { time.Sleep(50 * time.Millisecond); cancel() }()
+	start = time.Now()
+	d.readRuleset(ctx, hook.Ruleset{})
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("a cancelled read took %v, want prompt return", elapsed)
 	}
 }
 

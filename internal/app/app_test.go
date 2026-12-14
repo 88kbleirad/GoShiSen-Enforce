@@ -40,7 +40,7 @@ func readyUp(d *Daemon) {
 // one read (contract H3), so a test that only cares about the offload contract
 // must still say what the hook looks like — HookIntact keeps it out of the way.
 func scriptOffload(d *Daemon, rep func() hook.FlowOffloadReport) {
-	d.observeRuleset = func(hook.Ruleset) rulesetObservation {
+	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
 		return rulesetObservation{Offload: rep(), Hook: hook.HookIntact}
 	}
 }
@@ -48,7 +48,7 @@ func scriptOffload(d *Daemon, rep func() hook.FlowOffloadReport) {
 // scriptHook scripts the same read for the hook contract: the offload report is
 // clean and the hook state (with its detail) is what the caller says.
 func scriptHook(d *Daemon, state hook.HookState, detail string) {
-	d.observeRuleset = func(hook.Ruleset) rulesetObservation {
+	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
 		return rulesetObservation{Offload: hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}, Hook: state, HookDetail: detail}
 	}
 }
@@ -703,7 +703,7 @@ func TestRunOffloadPolicyEnforceDisables(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 	})
 	disableCalled := false
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		disableCalled = true
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled, Detail: "removed"}
 	}
@@ -752,7 +752,7 @@ func TestRunOffloadPolicyEnforceFailsClosedOnDisableFailure(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "still present"}
 	}
 	hookCalled := false
@@ -812,7 +812,7 @@ func TestRunOffloadPolicyEnforceAllowBypass(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "still present"}
 	}
 	hookCalled := false
@@ -868,7 +868,7 @@ func TestWatchFlowOffloadEnforceReattemptsDisable(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "appeared"}
 	})
 	disables := 0
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		mu.Lock()
 		defer mu.Unlock()
 		disables++

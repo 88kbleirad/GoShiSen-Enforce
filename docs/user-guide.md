@@ -37,7 +37,7 @@ Commands:
 | `policy simulate --policy-file <path> --src <ip> --dst <ip> [--protocol tcp\|udp\|any] [--state new\|established\|related\|invalid] [--source-port <n>] [--dest-port <n>]` | evaluates a synthetic packet against the policy and prints the verdict and matching rule ID (or `(default)`). Stateful rules require `--state`; otherwise the packet is stateless and stateful rules do not match. Makes no system changes |
 | `policy dry-run --policy-file <path> --policy-dir <dir>` | validates the policy and previews the exact publish the daemon would perform against the durable policy store: the next version, the rules delta vs the active policy, and the default-action change. Reads the store, writes nothing; a missing store is an error (never created) |
 | `hook status` | reports whether the application-owned nftables table (`inet goshisen`) is installed. Read-only; makes no changes |
-| `hook cleanup` | deletes only the application-owned nftables table (`inet goshisen`). Requires root (CAP_NET_ADMIN); never touches any other nftables state |
+| `hook cleanup` | deletes only the application-owned nftables table (`inet goshisen`). Requires root (CAP_NET_ADMIN); never touches any other nftables state. **Stop the daemon first**: a running daemon treats the missing table as drift and reinstalls it on its next observation (see "Hook drift") |
 | *(none)* | run the daemon |
 
 Flags must precede the command: `goshisen -c f.yaml config check`. Flags that belong to a subcommand go **after** the subcommand: `goshisen policy simulate --src 1.2.3.4 --dst 5.6.7.8`.

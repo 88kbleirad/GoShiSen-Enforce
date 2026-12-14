@@ -93,7 +93,7 @@ func TestWatchFlowOffloadEnforceHoldsReadinessOnUnknownState(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadState(state.Load()), Detail: "nft -a list ruleset failed"}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		t.Error("disable attempted for an unknown state; it must not be")
 		return hook.FlowOffloadReport{}
 	}
@@ -122,7 +122,7 @@ func TestWatchFlowOffloadAllowBypassKeepsReadiness(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	readyUp(d)
@@ -187,7 +187,7 @@ func TestEnforceGapDegradesReadinessNotEnforcement(t *testing.T) {
 		}
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	d.offloadInterval = 5 * time.Millisecond
@@ -253,7 +253,7 @@ func TestWatchFlowOffloadEnforceHoldsReadinessWhenGapUnclosed(t *testing.T) {
 		}
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
 	})
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	readyUp(d)

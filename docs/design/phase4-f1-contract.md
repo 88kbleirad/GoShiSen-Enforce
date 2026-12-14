@@ -154,7 +154,10 @@ rule inside it carries an app marker of a known schema version.
   queue rule, which is exactly the state that must not restore readiness.
 - **Bounded command**: the reconcile `nft -f` runs with a 5 s timeout
   (`InstallContext`); today's `hook.Install` has no timeout and a wedged `nft`
-  would block shutdown.
+  would block shutdown. The same bound covers every ruleset read and the
+  enforce-mode offload disable the watcher runs (`ListRulesetContext`,
+  `DisableFlowOffloadContext`, through the daemon's `nftContext`): the watcher
+  is joined at shutdown, so no command it can be inside may be uncancellable.
 - **Rate-limited logs**: one `WARN` on losing the hook, one `INFO` on recovery
   (once per state change), `ERROR` at most once per backoff ceiling while repair
   keeps failing, one `ERROR` on suspension.
@@ -265,8 +268,10 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 ### 9.8 Cancellation and shutdown ordering
 - the watcher waits on a timer in the same `select` as `ctx.Done()` (the F2
   pattern), so cancellation is prompt;
-- no reconciliation starts after cancellation, and the reconcile command is
-  context-bound (5 s), so shutdown cannot hang on `nft`;
+- no reconciliation starts after cancellation, and every command the watcher
+  runs — the observation read, the pre-write re-check, the install and its
+  verification read, the offload disable — is context-bound (5 s, and cancelled
+  by shutdown), so neither a tick nor the shutdown join can hang on `nft`;
 - the watcher goroutine is joined before `Run` returns, so no `nft` child can
   outlive the daemon and no table can be re-created after the process is gone;
 - `readyHook` follows the existing rule: readiness is never raised during
