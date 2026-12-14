@@ -83,6 +83,47 @@ func skillFrontmatterName(body string) string {
 	return ""
 }
 
+// TestAgentGovernanceCoversImportedSkills pins the project rules that keep the
+// imported skills advisory. Weakening or deleting a rule must fail in the same
+// PR that would otherwise silently drop the restriction.
+func TestAgentGovernanceCoversImportedSkills(t *testing.T) {
+	importedSkillsDir(t)
+	body, err := os.ReadFile(filepath.Join(repoRoot(t), "AGENTS.md"))
+	if err != nil {
+		t.Fatalf("governing agent instructions must exist: %v", err)
+	}
+	text := string(body)
+	for _, want := range []string{
+		"never authorize", // advisory, not authorization
+		"Maintainer approval gates cannot be overridden",
+		"never bypasses a security or CI gate for an emergency",
+		"Authorization required", // network, infra, privileged, deploy
+		"infrastructure changes or provisioning of any kind",
+		"privileged commands",
+		"Do not disable TLS verification",
+		"Never print, copy or paste the matched credential value",
+		"No skill script is invoked by CI or the build",
+		"Commits, pushes, merges, tags and releases follow this repository",
+		"not a runtime sandbox",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("AGENTS.md must state %q", want)
+		}
+	}
+
+	// Task subagents drop AGENTS.md, so the hard rules also live as a sticky
+	// rule that still reaches them.
+	rules, err := os.ReadFile(filepath.Join(repoRoot(t), ".omp", "RULES.md"))
+	if err != nil {
+		t.Fatalf("sticky rules must exist for subagents: %v", err)
+	}
+	for _, want := range []string{"advisory", "never authorize", "approval gates", "TLS verification"} {
+		if !strings.Contains(string(rules), want) {
+			t.Errorf(".omp/RULES.md must state %q", want)
+		}
+	}
+}
+
 func TestImportedSkillsAreNotWiredIntoBuildOrCI(t *testing.T) {
 	importedSkillsDir(t)
 	root := repoRoot(t)

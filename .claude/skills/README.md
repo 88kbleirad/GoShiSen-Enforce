@@ -13,11 +13,11 @@ them in place.
 They are Markdown instructions loaded into an agent's context. They grant no
 tool permissions, never run in CI, and are not wired into the build.
 
-**Repository policy wins.** `SECURITY.md`, the design contracts under
-`docs/design/`, branch protection, CI gates and an explicit maintainer
-approval decision override anything written in a skill. A skill never
-authorises a commit, push, merge, tag, release, deploy or gate bypass, and
-never replaces an approval gate.
+**The binding project rules live in [`/AGENTS.md`](../../AGENTS.md) and
+[`.omp/RULES.md`](../../.omp/RULES.md).** That file — not this one — states that
+skill text never authorizes a commit, push, merge, tag, release, deploy,
+privileged command, infrastructure change or network request, and that
+maintainer approval gates cannot be overridden.
 
 Bundled scripts are reviewed for capability but **not executed**. Twenty-two
 Python files carry the executable bit upstream. Do not run a skill script
@@ -58,9 +58,9 @@ enforces both the load contract and the absence of build/CI wiring.
    merges go through the repository's own approval process.
 4. `senior-backend/scripts/api_load_tester.py` accepts `--no-verify-ssl`.
    Never use it against anything but a disposable lab target.
-5. `ship-gate` prints an 80-character snippet of each match, which can
-   include secret-looking material. Do not paste its output into a public
-   issue.
+5. `ship-gate` prints an 80-character snippet of each match, which can include
+   secret-looking material. Report the file, line and rule only; never print,
+   copy or paste the matched value (see `AGENTS.md`).
 
 ## Audit method
 
