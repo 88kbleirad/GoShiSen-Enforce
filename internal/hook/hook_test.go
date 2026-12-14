@@ -161,7 +161,7 @@ func TestBuildSyntaxValidated(t *testing.T) {
 
 // Check the actual exclusive-create grammar on queue-capable hosts.
 func TestInstallProgramIsAtomic(t *testing.T) {
-	nftSyntaxCheck(t, "create "+Build(Ruleset{}))
+	nftSyntaxCheck(t, exclusiveCreate+Build(Ruleset{}))
 }
 
 // TestBuildMarksEveryObject is the ownership precondition the runtime

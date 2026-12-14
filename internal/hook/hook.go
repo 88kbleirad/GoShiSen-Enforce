@@ -142,7 +142,9 @@ func InstallContext(ctx context.Context, rs Ruleset, state HookState, handle uin
 	default:
 		return fmt.Errorf("hook: refusing unverified install (%s, handle %d)", state, handle)
 	}
-	b.WriteString("create ")
+	// Some nft versions accept `create table ... { ... }` but discard
+	// the nested commands. Reserve the name, then populate it in this batch.
+	b.WriteString(exclusiveCreate)
 	b.WriteString(Build(rs))
 	return applyBatch(ctx, b.String())
 }

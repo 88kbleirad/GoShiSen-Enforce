@@ -54,7 +54,9 @@ func Cleanup() error {
 	return applyBatch(ctx, fmt.Sprintf("delete table inet handle %d\n", h))
 }
 
-const guardProgram = `create table inet goshisen {
+const exclusiveCreate = "create table inet " + Table + "\n"
+
+const guardProgram = exclusiveCreate + `table inet goshisen {
  chain forward {
   comment "goshisen:boot-v1"
   type filter hook forward priority filter; policy drop;
