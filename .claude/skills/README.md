@@ -1,9 +1,10 @@
 # Imported engineering skills (advisory)
 
 Fifteen agent skills imported from
-[`alirezarezvani/claude-skills`](https://github.com/alirezarezvani/claude-skills/tree/40b19f35dbeb989f87fae219f700cbc7af635a61/blob/40b19f35dbeb989f87fae219f700cbc7af635a61/LICENSE)
-at commit `40b19f35dbeb989f87fae219f700cbc7af635a61` (MIT, see `LICENSE`; the
-pinned URL is in `SOURCE`). Files are copied verbatim from
+[`alirezarezvani/claude-skills`](https://github.com/alirezarezvani/claude-skills/tree/40b19f35dbeb989f87fae219f700cbc7af635a61)
+at commit `40b19f35dbeb989f87fae219f700cbc7af635a61`
+([MIT](https://github.com/alirezarezvani/claude-skills/blob/40b19f35dbeb989f87fae219f700cbc7af635a61/LICENSE),
+see `LICENSE`; the pinned URL is in `SOURCE`). Files are copied verbatim from
 `engineering-team/skills/<name>` or `engineering/skills/<name>`; do not edit
 them in place.
 
