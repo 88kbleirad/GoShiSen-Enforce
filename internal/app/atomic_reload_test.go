@@ -32,7 +32,6 @@ func TestReloadFromFileMalformedKeepsOld(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
 	// Initial publish (as Run would do at startup).
 	snap, err := d.loadPolicy()
 	if err != nil {
@@ -284,7 +283,8 @@ func TestRunSIGHUPReload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	scriptHook(d, hook.HookIntact, "hook present and application-owned")
+	d.installHook = successfulInstall
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 

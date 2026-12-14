@@ -1,8 +1,13 @@
 # OpenWrt Integration
 
 GoShiSen-Enforce adds a fail-closed NFQUEUE enforcement layer **after**
-firewall4 on the forward path. It never replaces firewall4, never
-modifies fw4's tables, and never NATs.
+firewall4 on the forward path. In `openwrt` scope, firewall4 owns NAT.
+Hook operations leave `inet fw4` alone. The separate `offload_policy=enforce`
+option can remove flow rules and flowtables there and in other tables.
+
+**Before changing packages**, read [Upgrade and removal](#upgrade-and-removal).
+The marked boot guard requires a matching daemon and init script. The older
+releases and validation reports below predate these ownership checks.
 
 Status: validated on OpenWrt 25.12.6 (x86/64, kernel 6.12.112) in QEMU.
 x86_64 runtime is fully verified; aarch64 (armsr/armv8) is built and
@@ -53,8 +58,8 @@ recursive deletion):
 unlink /etc/rc.d/S12goshisen-boot /etc/rc.d/K10goshisen-boot
 ```
 
-Uninstalling (`apk del goshisen`) is safe: the package prerm removes all
-four rc.d links (verified).
+The r4 removal check covered all four rc.d links. Always inspect the live
+ruleset separately after uninstall.
 
 ## Install (signed package, v0.2.3+)
 
@@ -170,12 +175,23 @@ drops everything.
 - `respawn` uses procd defaults (`threshold 0` = unlimited retries,
   `timeout 5`, `retry 5`): a crashed daemon is restarted automatically.
 
-Boot behavior: the init script starts at `START=90` (after firewall).
-The daemon installs the hook **before** binding the queue, so the
-window between hook install and queue bind is fail-closed (queued
-packets have no listener and the kernel drops them). Before the daemon
-starts at all, only firewall4's own policy applies — the gap is bounded
-by the late start order.
+### Boot guard and handoff
+
+When enabled, S12 runs `goshisen hook guard` before firewall4. On confirmed
+absence it exclusively creates `inet goshisen` and a single `forward` filter
+chain in one transaction. The chain has priority 0, policy `drop`, the comment
+`goshisen:boot-v1` and no rules. No other objects are allowed in this guard.
+The command leaves an existing supported application table or guard alone.
+A conflict, read failure or competing creation gives no assurance of blocked
+forwarding. Check `logread` and `nft -a list ruleset`.
+
+At S90 the daemon checks ownership before changing offload state and rechecks
+immediately before installation. It replaces a verified guard by table handle
+in the same transaction that creates the new table. Matching queue rules drop
+packets until listeners bind. An unmarked guard requires offline migration.
+A restart loop cannot authorize it. Reserve this table for one daemon per
+network namespace. An external in-place edit can retain the handle and be
+lost between the last check and the write.
 
 ## Enforcement scope and gaps
 
@@ -185,7 +201,7 @@ by the late start order.
 | IPv6 forwarded TCP/UDP | queued (queue `101`; `inet` table). Requires the daemon's AF_INET6 bind, otherwise the kernel drops (fail-closed) |
 | Router-local traffic (SSH, LuCI, DNS, DHCP) | never queued: the hook is `forward` only |
 | Non-TCP/UDP | not queued; firewall4 decides |
-| Flow offloading | **detected and warned by default**: established flows bypass the queue. The daemon logs a WARN and exposes `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown), re-checked every 10 s. `offload_policy` controls the response: `refuse` fails startup before the hook is installed (fail-closed by absence), `readiness` keeps enforcing but never becomes ready while offloading is active, `enforce` actively disables the offload and verifies it, failing closed if the disable fails or state is unknown (unless the explicit `allow_bypass` diagnostic hatch is set); at runtime an unclosed gap — or a detection that cannot run (`unknown`) — keeps `/readyz` at 503 while the queue keeps enforcing. Recommended: keep `flow_offloading` disabled on routers that rely on GoShiSen enforcement |
+| Flow offloading | Established flows can bypass NFQUEUE. Keep `flow_offloading` disabled. Check `goshisen_flow_offload_state` (0 disabled, 1 enabled, 2 unknown) and the [offload policy](user-guide.md#flow-offload-awareness). Automatic disable excludes a conflicting `inet goshisen`. `allow_bypass` never grants ownership. |
 
 Stateful IPv6 note: stateful IPv6 ACCEPT requires the **canonical
 bidirectional rule pattern** — allow `NEW` per service in one direction,
@@ -206,53 +222,56 @@ Verify with `goshisen_packets_by_state_total{state="invalid"}`.
 
 ## Recovery (LAN→WAN blocked)
 
-The hook is intentionally left in place when the daemon stops, so
-forwarding stays blocked (fail-closed) rather than silently allowed.
+Use a console or a trusted router-local management path. Protect forwarding
+independently or isolate traffic while investigating. Stop leaves the table
+in place. A drop guard or a queue without a listener can block LAN→WAN. If
+the table is missing, the remaining rules decide. Even a surviving `openwrt`
+chain can pass fw4-accepted packets when its queue rule is missing.
 
-**Config missing (`/etc/config/goshisen` absent/deleted) blocks
-forwarding.** The init script treats a missing config as "service
-disabled" and refuses to start; the hook that is already installed (boot
-guard, or the previous daemon's table left on stop) **stays in place**,
-so LAN→WAN continues to be blocked until either:
-
-- the config is restored (`apk reinstall goshisen` re-ships the packaged
-  `/etc/config/goshisen` if you removed it; a real factory reset of the
-  router's UCI does the same), then `uci set goshisen.main.enabled='1'`,
-  `uci commit`, `/etc/init.d/goshisen start`, or
-- `goshisen hook cleanup` is run explicitly (removes the app-owned
-  `inet goshisen` table; firewall4 alone then governs forwarding).
-
-Router-local access (serial console, SSH to the router, LuCI) is never
-blocked by the forward hook, so these commands remain reachable — even
-from the WAN side, the router's own management plane is not queued,
-so the operator can always recover remotely.
-
-Recovery options, in order:
+1. Check `logread`, `nft -a list ruleset` and both queue bindings. On
+   `refusing to write table inet goshisen`, startup exits before binding.
+   At runtime a conflict or unreadable ruleset holds hook readiness down
+   while policy still applies to packets received. Restore read access and
+   inspect again. Leave foreign, empty or mixed tables to their owner.
+2. Restore `/etc/config/goshisen` from a reviewed backup if missing. Check
+   policy and UCI settings, then enable and start as above. Verify traffic
+   before releasing protection.
+3. To retire enforcement instead, disable automatic starts and stop the
+   service. Wait for exit before running cleanup in the same network namespace.
 
 ```sh
-# 1. Start/restart the service (preferred)
-/etc/init.d/goshisen start
-
-# 2. Remove the hook so firewall4 alone governs forwarding
-goshisen hook cleanup
-
-# 3. Disable the service permanently
-uci set goshisen.main.enabled='0'; uci commit goshisen
-/etc/init.d/goshisen stop
+uci set goshisen.main.enabled='0'
+uci commit goshisen
 /etc/init.d/goshisen disable
+/etc/init.d/goshisen stop
+# After confirming exit and reviewing the table
+goshisen hook cleanup
+nft -a list ruleset
 ```
+
+Cleanup fails immediately while the daemon holds the namespace lock. It
+accepts proven absence, deletes a verified instance by handle and refuses
+conflicts or unreadable state. Confirm the remaining firewall policy.
 
 ## Upgrade and removal
 
-- **Upgrade** (`apk add` a newer rN): the running daemon keeps its
-  in-memory policy; the queue binding and hook stay in place, so there
-  is no fail-open window. Restart the service to run the new binary.
-  User config (`/etc/config/goshisen`, `/etc/goshisen/policy.yaml`) is
-  preserved as a conffile; the package writes `.apk-new` files when the
-  shipped default differs.
-- **Removal** (`apk del goshisen`): `prerm` runs `goshisen hook cleanup`
-  and stops the service, so the app-owned table is deleted and
-  forwarding is not left blocked by an orphaned queue rule.
+- Review **outgoing and incoming** package scripts before `apk add`, downgrade,
+  reinstall or `apk del`. Older scripts can delete by name or restart an older
+  binary. Keep independent forwarding protection and pause procd respawn, S12
+  and all other target writers. Stop the daemon and wait for exit. Back up UCI,
+  policy and the table. Review `.apk-new` files for configuration changes.
+- Follow the [offline upgrade procedure](installation.md#upgrade) for unmarked
+  tables, including v0.3.1 and old boot guards. Verify provenance, namespace,
+  handle and complete contents. Only the operator may retire a confirmed
+  legacy instance by handle after an immediate unchanged recheck. Start the
+  new daemon against absence. Neither package installation nor cleanup adopts
+  an old table.
+- Check the marked hook, both listeners, offload and allowed and denied IPv4
+  and IPv6 traffic before restoring supervision and removing protection. On
+  failure retain protection and follow [Rollback](installation.md#rollback).
+- With the updated package, removal stops the service before guarded cleanup.
+  Check the result and inspect the ruleset even after `apk del`. A refusal can
+  leave a blocking table in place. Preserve it until its owner resolves it.
 
 ## Signing
 

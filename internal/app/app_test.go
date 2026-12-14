@@ -41,7 +41,7 @@ func readyUp(d *Daemon) {
 // must still say what the hook looks like — HookIntact keeps it out of the way.
 func scriptOffload(d *Daemon, rep func() hook.FlowOffloadReport) {
 	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
-		return rulesetObservation{Offload: rep(), Hook: hook.HookIntact}
+		return rulesetObservation{Offload: rep(), Hook: hook.HookIntact, HookHandle: 7}
 	}
 }
 
@@ -49,9 +49,19 @@ func scriptOffload(d *Daemon, rep func() hook.FlowOffloadReport) {
 // clean and the hook state (with its detail) is what the caller says.
 func scriptHook(d *Daemon, state hook.HookState, detail string) {
 	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
-		return rulesetObservation{Offload: hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}, Hook: state, HookDetail: detail}
+		return scriptedHook(state, detail)
 	}
 }
+
+func scriptedHook(state hook.HookState, detail string) rulesetObservation {
+	obs := rulesetObservation{Offload: hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}, Hook: state, HookDetail: detail}
+	if state == hook.HookModified || state == hook.HookIntact {
+		obs.HookHandle = 7
+	}
+	return obs
+}
+
+func successfulInstall(context.Context, hook.Ruleset, hook.HookState, uint64) error { return nil }
 
 func testOptions(t *testing.T) *config.Options {
 	t.Helper()
@@ -155,7 +165,7 @@ func TestRunLoadsPolicyBeforeHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	err = d.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "version") {
 		t.Fatalf("Run = %v, want version error", err)
@@ -172,7 +182,8 @@ func TestRunGracefulShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	fq := newFakeQueue()
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	scriptHook(d, hook.HookIntact, "hook present and application-owned")
+	d.installHook = successfulInstall
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,12 +221,13 @@ func TestRunQueueStartFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	scriptHook(d, hook.HookIntact, "hook present and application-owned")
+	d.installHook = successfulInstall
 	d.openQueue = func(packet.Options) (Queue, error) {
 		return nil, os.ErrPermission
 	}
-	if err := d.Run(context.Background()); err == nil {
-		t.Fatal("Run succeeded despite queue open failure")
+	if err := d.Run(context.Background()); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("Run = %v, want queue permission error", err)
 	}
 }
 
@@ -254,7 +266,7 @@ func TestRunReadinessGatedOnQueueBind(t *testing.T) {
 	scriptHook(d, hook.HookIntact, "hook present and application-owned")
 	hookReady := make(chan struct{})
 	queueOpen := make(chan struct{})
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error {
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error {
 		close(hookReady)
 		<-queueOpen // hold the queue bind until the test says go
 		return nil
@@ -316,7 +328,7 @@ func TestRunReadinessFalseWhenQueueOpenFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	d.openQueue = func(packet.Options) (Queue, error) {
 		return nil, os.ErrPermission
 	}
@@ -462,7 +474,7 @@ func TestRunOffloadPolicyRefuse(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flow add @ft"}
 	})
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { queueCalled = true; return newFakeQueue(), nil }
 	err = d.Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "refuse") {
@@ -492,7 +504,7 @@ func TestRunOffloadPolicyReadiness(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 	})
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
@@ -547,7 +559,7 @@ func TestRunOffloadPolicyReadinessRecovers(t *testing.T) {
 		}
 		return hook.FlowOffloadReport{}
 	})
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 	d.offloadInterval = 10 * time.Millisecond
@@ -659,7 +671,7 @@ func TestRunOffloadPolicyWarnDefault(t *testing.T) {
 	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flow add @ft"}
 	})
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 	ctx, cancel := context.WithCancel(context.Background())
@@ -708,7 +720,7 @@ func TestRunOffloadPolicyEnforceDisables(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled, Detail: "removed"}
 	}
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
@@ -756,7 +768,7 @@ func TestRunOffloadPolicyEnforceFailsClosedOnDisableFailure(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "still present"}
 	}
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return newFakeQueue(), nil }
 
 	err = d.Run(context.Background())
@@ -785,7 +797,7 @@ func TestRunOffloadPolicyEnforceFailsClosedOnUnknown(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadUnknown, Detail: "nft missing"}
 	})
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return newFakeQueue(), nil }
 
 	err = d.Run(context.Background())
@@ -816,7 +828,7 @@ func TestRunOffloadPolicyEnforceAllowBypass(t *testing.T) {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "still present"}
 	}
 	hookCalled := false
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { hookCalled = true; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalled = true; return nil }
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
@@ -874,7 +886,7 @@ func TestWatchFlowOffloadEnforceReattemptsDisable(t *testing.T) {
 		disables++
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled, Detail: "removed"}
 	}
-	d.installHook = func(_ context.Context, rs hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 

@@ -115,9 +115,17 @@ func startDriftDaemon(t *testing.T, args ...string) *driftDaemon {
 }
 
 // startDriftDaemonEnv is startDriftDaemon with an explicit PATH for the daemon
-// process (empty means inherit). C5 uses it to put a shim `nft` first, which
-// fails only the annotated ruleset read.
+// process (empty means inherit).
 func startDriftDaemonEnv(t *testing.T, pathEnv string, args ...string) *driftDaemon {
+	t.Helper()
+	d := launchDriftProcess(t, pathEnv, args...)
+	waitForDaemonReady(t, d.logPath)
+	return d
+}
+
+// launchDriftProcess also permits observing the daemon before queue binding,
+// including startup refusal, and running its CLI under the same nft shim.
+func launchDriftProcess(t *testing.T, pathEnv string, args ...string) *driftDaemon {
 	t.Helper()
 	bin := driftDaemonBinary(t)
 	logPath := filepath.Join(t.TempDir(), "daemon.log")
@@ -125,6 +133,7 @@ func startDriftDaemonEnv(t *testing.T, pathEnv string, args ...string) *driftDae
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer logFile.Close()
 	full := append([]string{"netns", "exec", "gsh_fw", bin}, args...)
 	cmd := exec.Command("ip", full...)
 	cmd.Dir = repoRoot(t)
@@ -145,7 +154,6 @@ func startDriftDaemonEnv(t *testing.T, pathEnv string, args ...string) *driftDae
 	}
 	d := &driftDaemon{cmd: cmd, logPath: logPath, bin: bin}
 	t.Cleanup(func() { d.stop(t) })
-	waitForDaemonReady(t, logPath)
 	return d
 }
 
@@ -549,21 +557,6 @@ func driftWriteShim(t *testing.T, script string) string {
 	return dir + string(os.PathListSeparator) + os.Getenv("PATH")
 }
 
-// driftFailReadShim makes only the annotated ruleset read (`nft -a list
-// ruleset`) fail; every other verb (install, list, delete) goes to the real
-// nft. It is how C5 breaks the observation without breaking the daemon.
-func driftFailReadShim(t *testing.T) string {
-	t.Helper()
-	return driftWriteShim(t, "#!/bin/sh\n"+
-		"# Integration fault injection: fail only the daemon's annotated ruleset\n"+
-		"# read; pass every other verb to the real nft.\n"+
-		"if [ \"$1\" = \"-a\" ]; then\n"+
-		"  echo \"nft: forced failure of '$*' by the integration test\" >&2\n"+
-		"  exit 1\n"+
-		"fi\n"+
-		"exec '"+driftRealNft(t)+"' \"$@\"\n")
-}
-
 // driftSlowReadShim makes the annotated ruleset read take delay longer than the
 // real one (every other verb, including the install, stays as fast as the real
 // nft).
@@ -625,10 +618,12 @@ func TestHookReconcileRepairsDeletedTable(t *testing.T) {
 	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "9999")
 	driftIsolate(t)
 
+	ownershipControls(t)
+	neighbors := ownershipNeighbors(t)
 	// A slow annotated read: the readiness window this test observes is the
 	// daemon's own work in one tick (see driftSlowReadShim), so the environment
 	// is slowed rather than the daemon or the injection changed.
-	startDriftDaemonEnv(t, driftSlowReadShim(t, "1"), driftDaemonArgs(t, firewallPolicy(t, driftPolicy))...)
+	startDriftDaemonEnv(t, driftSlowReadShim(t, "1"), driftDaemonArgs(t, firewallPolicy(t, driftDualPolicy))...)
 	assertStillQueueing(t)
 
 	// The fault: the application-owned table disappears.
@@ -693,6 +688,8 @@ func TestHookReconcileRepairsDeletedTable(t *testing.T) {
 	if got := driftReconcileTotal(t, "success"); got < 1 {
 		t.Fatalf(`goshisen_hook_reconcile_total{outcome="success"} = %d, want >= 1 (a verified repair is counted)`, got)
 	}
+	neighbors.assertNeighbors(t)
+	ownershipTraffic(t)
 }
 
 // C2 — remove only the two queue rules.
@@ -728,7 +725,9 @@ func TestHookReconcileQueueRulesOnlyIsScopeDependent(t *testing.T) {
 			// A foreign table the repair must leave exactly as it is.
 			driftApply(t, driftForeignProgram)
 
-			pol := firewallPolicy(t, driftPolicy)
+			ownershipControls(t)
+			neighbors := ownershipNeighbors(t)
+			pol := firewallPolicy(t, driftDualPolicy)
 			cfg := filepath.Join(t.TempDir(), "goshisen.yaml")
 			cfgBody := "interface: gsh-fw1\n" +
 				"policy_file: " + pol + "\n" +
@@ -738,8 +737,16 @@ func TestHookReconcileQueueRulesOnlyIsScopeDependent(t *testing.T) {
 			if err := os.WriteFile(cfg, []byte(cfgBody), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// Preseed the same positive-evidence drift for startup as for
+			// runtime. The old chain alone cannot deliver either queue.
+			seed := startDriftDaemon(t, "--config", cfg)
+			seed.stop(t)
+			driftRemoveQueueRules(t)
+			old := ownershipHandle(t)
 			startDriftDaemon(t, "--config", cfg)
+			assertReplaced(t, old)
 			assertStillQueueing(t)
+			ownershipTraffic(t)
 
 			foreignBefore := driftForeignText(t)
 
@@ -773,6 +780,8 @@ func TestHookReconcileQueueRulesOnlyIsScopeDependent(t *testing.T) {
 			}
 			driftWaitFor(t, "goshisen_hook_present to return to 1", 25*time.Second,
 				func() bool { return driftHookPresent(t) == 1 })
+			neighbors.assertNeighbors(t)
+			ownershipTraffic(t)
 			if after := driftForeignText(t); after != foreignBefore {
 				t.Fatalf("the repair touched table inet drift_foreign:\nbefore:\n%s\nafter:\n%s", foreignBefore, after)
 			}
@@ -800,8 +809,9 @@ func TestHookReconcileFlushRulesetRestoresOnlyOwnTable(t *testing.T) {
 	// A foreign table that the flush must take away, and that the repair must
 	// not bring back: the daemon restores only what it owns.
 	driftApply(t, driftForeignProgram)
+	ownershipControls(t)
 
-	startDriftDaemon(t, driftDaemonArgs(t, firewallPolicy(t, driftPolicy))...)
+	startDriftDaemon(t, driftDaemonArgs(t, firewallPolicy(t, driftDualPolicy))...)
 	assertStillQueueing(t)
 
 	injected := time.Now()
@@ -835,6 +845,10 @@ func TestHookReconcileFlushRulesetRestoresOnlyOwnTable(t *testing.T) {
 	if strings.Contains(tables, "drift_foreign") {
 		t.Fatalf("the repair restored a table it does not own:\n%s", tables)
 	}
+	if strings.TrimSpace(tables) != "table inet goshisen" {
+		t.Fatalf("expected only the repaired inet table after flush, got:\n%s", tables)
+	}
+	ownershipTraffic(t)
 	text, err := driftTableText(t)
 	if err != nil {
 		t.Fatalf("list the reinstalled table: %v", err)
@@ -929,75 +943,8 @@ func TestHookConflictIsReportedAndNeverWritten(t *testing.T) {
 	}
 }
 
-// C5 — the observation itself fails (`nft -a list ruleset`).
-//
-// Pins the unverifiable state end to end: the daemon must report 503 and never
-// write, because acting on a state it could not read is exactly what the
-// ownership boundary forbids. The fault is injected outside the daemon: a shim
-// `nft` first on its PATH fails only the annotated read and passes every other
-// verb to the real nft, so the daemon is unmodified and its install still
-// works. The unit suite covers the same state at the seam
-// (internal/app/hook_drift_test.go, internal/hook/inspect_test.go).
-func TestHookUnverifiableObservationIsReportedAndNeverWritten(t *testing.T) {
-	if skip := checkPrereqs(t); skip != "" {
-		t.Skip(skip)
-	}
-	buildProbe(t)
-	runLab(t, true)
-	defer runLab(t, false)
-
-	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "8080")
-	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "9999")
-	driftIsolate(t)
-
-	d := startDriftDaemonEnv(t, driftFailReadShim(t), driftDaemonArgs(t, firewallPolicy(t, driftPolicy))...)
-
-	// The shim breaks only the read: the hook was installed and the queue
-	// decides traffic, but the install could never be verified, so readiness
-	// stays 503 from startup. This is readiness reporting, not a mitigation.
-	if got := driftHTTP(t, 8080, "/readyz"); got != "503" {
-		t.Fatalf("readyz = %q with an unverifiable ruleset read, want 503", got)
-	}
-	if rows := driftQueueRows(t); rows != 2 {
-		t.Fatalf("queue rows = %d, want 2 (the shim only breaks the daemon's ruleset read)", rows)
-	}
-	if code, out := driftAllowed(t); code != 0 {
-		t.Fatalf("allowed flow failed although the queue is bound: %d %s", code, out)
-	}
-	if code, out := driftDenied(t); code == 0 {
-		t.Fatalf("denied flow passed although the hook was installed: %s", out)
-	}
-
-	// The drift cannot even be seen: the observation is the broken part, so the
-	// table stays gone and nothing is attempted.
-	if out, err := runNs(t, "gsh_fw", "nft", "delete", "table", "inet", "goshisen"); err != nil {
-		t.Fatalf("delete the application table: %v (%s)", err, out)
-	}
-	deadline := time.Now().Add(25 * time.Second)
-	for time.Now().Before(deadline) {
-		if driftTablePresent(t) {
-			t.Fatalf("table inet goshisen was re-created while the ruleset read failed: an unverifiable state is never written\n%s",
-				tailLines(d.log(), 20))
-		}
-		if got := driftHTTP(t, 8080, "/readyz"); got != "503" {
-			t.Fatalf("readyz = %q while the hook is unverifiable, want 503", got)
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
-	if got := driftHookPresent(t); got != 0 {
-		t.Fatalf("goshisen_hook_present = %d while the ruleset read fails, want 0", got)
-	}
-	if got := driftReconcileTotal(t, "success"); got != 0 {
-		t.Fatalf(`goshisen_hook_reconcile_total{outcome="success"} = %d, want 0: an unverifiable read is never repaired`, got)
-	}
-	log := d.log()
-	if !strings.Contains(log, "hook installed but not verified") {
-		t.Fatalf("startup did not report the unverified install; daemon log tail:\n%s", tailLines(log, 20))
-	}
-	if !strings.Contains(log, "refusing to write table inet goshisen") {
-		t.Fatalf("the unverifiable state was not reported; daemon log tail:\n%s", tailLines(log, 20))
-	}
-}
+// C5 — see TestHookUnverifiableObservationIsReportedAndNeverWritten in
+// hook_ownership_test.go for the three distinct read-failure phases.
 
 // C6 — a foreign firewall reload runs concurrently.
 //
@@ -1093,31 +1040,28 @@ func TestHookShutdownDuringDriftLeavesNoWriter(t *testing.T) {
 	startStateProbe(t, "gsh_server", probeBin, "listen-echo", "tcp", "9999")
 	driftIsolate(t)
 
-	d := startDriftDaemon(t, driftDaemonArgs(t, firewallPolicy(t, driftPolicy))...)
+	gate := newNftGate(t)
+	d := startDriftDaemonEnv(t, gate.path, driftDaemonArgs(t, firewallPolicy(t, driftPolicy))...)
 	assertStillQueueing(t)
 
-	// The forced drift: the table is gone when the signal arrives.
+	// The forced drift: hold the actual repair command before submission.
+	gate.arm(t, "submit")
 	if out, err := runNs(t, "gsh_fw", "nft", "delete", "table", "inet", "goshisen"); err != nil {
 		t.Fatalf("delete the application table: %v (%s)", err, out)
+	}
+	gate.await(t)
+	ownershipCLI(t, gate.path, false, "hook", "cleanup")
+	gate.assertWrites(t, 1)
+	if driftTablePresent(t) || driftHTTP(t, 8080, "/readyz") != "503" {
+		t.Fatal("expected a pending repair with readiness down")
 	}
 	signalled := time.Now()
 	if err := d.cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatalf("signal the daemon: %v", err)
 	}
-	exited := make(chan struct{})
-	go func() {
-		_, _ = d.cmd.Process.Wait()
-		close(exited)
-	}()
-	select {
-	case <-exited:
-	case <-time.After(10 * time.Second):
-		_ = d.cmd.Process.Kill()
-		<-exited
-		d.cmd.Process = nil
-		t.Fatalf("the daemon did not exit within 10 s of SIGTERM during a forced drift:\n%s", tailLines(d.log(), 20))
-	}
-	d.cmd.Process = nil // the registered cleanup must not signal a reaped process
+	d.awaitExit(t, true, 10*time.Second)
+	gate.release(t)
+	gate.assertWrites(t, 1)
 	t.Logf("F1/C7: daemon exited %v after SIGTERM with the table deleted", time.Since(signalled).Round(time.Millisecond))
 
 	log := d.log()
@@ -1133,22 +1077,11 @@ func TestHookShutdownDuringDriftLeavesNoWriter(t *testing.T) {
 		t.Fatalf("an nft process is still running in the router namespace after the daemon exited: %s", out)
 	}
 
-	// Nothing may re-create the table after the process is gone. If a tick
-	// repaired it in the few milliseconds between the deletion and the signal,
-	// remove it first — the claim under test is about writes after the exit.
-	if driftTablePresent(t) {
-		t.Logf("F1/C7: the daemon repaired the table between the deletion and the signal; removing it to measure the post-exit window")
-		if out, err := runNs(t, "gsh_fw", "nft", "delete", "table", "inet", "goshisen"); err != nil {
-			t.Fatalf("delete the application table after the exit: %v (%s)", err, out)
-		}
-	}
+	// Cancellation must have joined the blocked command before releasing the
+	// lock. A surviving child would apply the batch after the pipe release.
 	driftAssertAbsentFor(t, "after the daemon exited", 15*time.Second)
-
-	// The CLI path the repo documents: install the table again by hand, then
-	// remove it with `hook cleanup` while the daemon is stopped.
-	if out, err := runNs(t, "gsh_fw", "nft", "add", "table", "inet", "goshisen"); err != nil {
-		t.Fatalf("create the application table for the cleanup check: %v (%s)", err, out)
-	}
+	gate.assertWrites(t, 1)
+	ownershipCLI(t, "", true, "hook", "guard")
 	if out, err := runNs(t, "gsh_fw", d.bin, "hook", "cleanup"); err != nil {
 		t.Fatalf("hook cleanup with the daemon stopped: %v (%s)", err, out)
 	}

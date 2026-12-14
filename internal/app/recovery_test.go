@@ -38,7 +38,7 @@ func startDaemonRunning(t *testing.T, d *Daemon) (*syncWriter, func()) {
 	w := &syncWriter{}
 	d.log = newLoggerTo(w, d.opts)
 	fq := newFakeQueue()
-	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 	// The daemon's single ruleset read is scripted: tests have no kernel, and
 	// an unscripted read reports the application table absent, which would hold
@@ -437,7 +437,7 @@ func TestFirstBootInvalidFileRefusesStartup(t *testing.T) {
 		t.Fatal(err)
 	}
 	hookCalls := 0
-	d.installHook = func(context.Context, hook.Ruleset) error { hookCalls++; return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { hookCalls++; return nil }
 	if err := d.Run(context.Background()); err == nil {
 		t.Fatal("Run succeeded with an empty store and an invalid configured file")
 	}

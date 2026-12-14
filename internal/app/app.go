@@ -257,6 +257,36 @@ type rulesetObservation struct {
 	Hook hook.HookState
 	// HookDetail explains the hook state (never empty for drift).
 	HookDetail string
+	// HookHandle identifies the table instance in this snapshot.
+	HookHandle uint64
+}
+
+// sameHook revalidates both the operation and the table instance. The strict
+// transaction protects against replacement after this check. In-place edits
+// retain the handle, so exclusive administration is still required.
+func (obs rulesetObservation) sameHook(pre rulesetObservation) bool {
+	return obs.Hook == pre.Hook && obs.HookHandle == pre.HookHandle
+}
+
+// Keep command errors and foreign object names bounded in operator diagnostics.
+func hookDetail(detail string) string {
+	const limit = 256
+	if len(detail) > limit {
+		return detail[:limit] + "..."
+	}
+	return detail
+}
+
+func (obs rulesetObservation) refusal(phase string) error {
+	recovery := "stop competing writers and reinspect the surviving table before retrying"
+	switch obs.Hook {
+	case hook.HookConflict:
+		recovery = "preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only"
+	case hook.HookUnverifiable:
+		recovery = "restore complete nft -a list ruleset output and verify ownership before retrying"
+	}
+	return fmt.Errorf("%s: refusing to write table inet %s (state=%s, reason=%q); enforcement unconfirmed; %s",
+		phase, hook.Table, obs.Hook, hookDetail(obs.HookDetail), recovery)
 }
 
 // observeRulesetOnce is the production read: one `nft -a list ruleset`,
@@ -273,8 +303,8 @@ func observeRulesetOnce(ctx context.Context, want hook.Ruleset) rulesetObservati
 			HookDetail: fmt.Sprintf("nft -a list ruleset failed: %v", err),
 		}
 	}
-	state, detail := hook.InspectHook(text, want)
-	return rulesetObservation{Offload: hook.OffloadReportFrom(ctx, text, nil), Hook: state, HookDetail: detail}
+	state, detail, handle := hook.InspectHook(text, want)
+	return rulesetObservation{Offload: hook.OffloadReportFrom(ctx, text, nil), Hook: state, HookDetail: detail, HookHandle: handle}
 }
 
 // nftContext bounds one nft command the watcher runs, on top of the context it
@@ -291,7 +321,15 @@ func (d *Daemon) nftContext(ctx context.Context) (context.Context, context.Cance
 func (d *Daemon) readRuleset(ctx context.Context, want hook.Ruleset) rulesetObservation {
 	rctx, cancel := d.nftContext(ctx)
 	defer cancel()
-	return d.observeRuleset(rctx, want)
+	obs := d.observeRuleset(rctx, want)
+	if err := rctx.Err(); err != nil {
+		return rulesetObservation{Hook: hook.HookUnverifiable, HookDetail: err.Error(),
+			Offload: hook.FlowOffloadReport{State: hook.FlowOffloadUnknown, Detail: err.Error()}}
+	}
+	if (obs.Hook == hook.HookIntact || obs.Hook == hook.HookModified) && obs.HookHandle == 0 {
+		obs.Hook, obs.HookDetail = hook.HookUnverifiable, "missing table handle"
+	}
+	return obs
 }
 
 // disableOffload runs the flow-offload disable under the same command bound.
@@ -371,19 +409,30 @@ func (d *Daemon) watchRuleset(ctx context.Context, interval time.Duration, rs ho
 			return
 		case <-ticker.C:
 		}
-		if d.shuttingDown.Load() {
+		if ctx.Err() != nil || d.shuttingDown.Load() {
 			// Shutdown began: nothing may be read, repaired or written from
 			// here on (the join only waits for a tick that is already inside
 			// a command, which the cancelled context ends).
 			return
 		}
 		obs := d.readRuleset(ctx, rs)
+		if ctx.Err() != nil || d.shuttingDown.Load() {
+			return
+		}
+		if obs.Hook != hook.HookIntact {
+			// Expose drift before any potentially slow offload change.
+			d.readyHook.Store(false)
+			d.metrics.SetHookPresent(false)
+		}
 		rep := obs.Offload
 		// Hit counters come from the pre-disable detection (a successful
 		// disable leaves no flowtable to read).
 		hitsAvailable, hitsPackets := rep.HitsAvailable, rep.HitsPackets
 		if rep.State == hook.FlowOffloadEnabled && d.opts.OffloadPolicy == config.OffloadPolicyEnforce {
 			dis := d.disableOffload(ctx)
+			if ctx.Err() != nil || d.shuttingDown.Load() {
+				return
+			}
 			d.metrics.RecordFlowOffloadDisable(dis.State == hook.FlowOffloadDisabled)
 			if dis.State == hook.FlowOffloadDisabled {
 				d.log.Info("offload_policy=enforce: flow offloading disabled (verified)", "detail", dis.Detail)
@@ -437,9 +486,11 @@ func (d *Daemon) watchRuleset(ctx context.Context, interval time.Duration, rs ho
 // its only caller and the only owner of readyHook.
 func (d *Daemon) regulateHook(ctx context.Context, rs hook.Ruleset, obs rulesetObservation, interval time.Duration, drift *hookDrift) {
 	now := time.Now()
+	if ctx.Err() != nil || d.shuttingDown.Load() {
+		return
+	}
 	state := obs.Hook
 	changed := !drift.known || drift.state != state
-	d.metrics.SetHookPresent(state == hook.HookIntact)
 
 	switch state {
 	case hook.HookIntact:
@@ -450,30 +501,24 @@ func (d *Daemon) regulateHook(ctx context.Context, rs hook.Ruleset, obs rulesetO
 		drift.failures, drift.backoff, drift.suspended = 0, 0, false
 		drift.nextAttempt, drift.lastLogged = time.Time{}, time.Time{}
 		if ctx.Err() == nil && !d.shuttingDown.Load() {
+			d.metrics.SetHookPresent(true)
 			d.readyHook.Store(true)
 		}
 	case hook.HookAbsent, hook.HookModified:
 		if changed {
 			d.log.Warn("enforcement hook drift: table inet goshisen is "+state.String()+
 				"; packets that are no longer queued are decided by the rules that remain until it is repaired",
-				"state", state.String(), "detail", obs.HookDetail)
+				"state", state.String(), "detail", hookDetail(obs.HookDetail))
 		}
-		d.readyHook.Store(false)
-		d.reconcileHook(ctx, rs, interval, drift, now)
+		d.reconcileHook(ctx, rs, obs, interval, drift, now)
 	default:
 		// An ownership conflict and an unverifiable read are reported, never
 		// written: an operator (or another tool) put something in the
 		// application's table, or the daemon could not look at all.
-		if changed {
-			d.log.Error("enforcement hook cannot be verified; refusing to write table inet "+hook.Table+
-				" and holding /readyz at 503",
-				"state", state.String(), "detail", obs.HookDetail)
+		if changed || drift.logDue(now, d.hookReconcileCeiling) {
+			d.log.Error(obs.refusal("runtime").Error())
 			drift.lastLogged = now
-		} else if drift.logDue(now, d.hookReconcileCeiling) {
-			d.log.Error("enforcement hook still cannot be verified; /readyz stays 503 until an operator acts",
-				"state", state.String(), "detail", obs.HookDetail)
 		}
-		d.readyHook.Store(false)
 	}
 	drift.state, drift.known = state, true
 }
@@ -485,7 +530,7 @@ func (d *Daemon) regulateHook(ctx context.Context, rs hook.Ruleset, obs rulesetO
 // operator action), a context-bound command, and a verification read that
 // decides whether readiness may come back — "installed" is not "effective"
 // (the legacy `queue num` form installs a table with no queue rule).
-func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval time.Duration, drift *hookDrift, now time.Time) {
+func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, obs rulesetObservation, interval time.Duration, drift *hookDrift, now time.Time) {
 	if drift.suspended {
 		if drift.logDue(now, d.hookReconcileCeiling) {
 			d.log.Error("hook repair is suspended after repeated failures; /readyz stays 503 until an operator reinstalls the hook or restarts the daemon",
@@ -496,35 +541,39 @@ func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval ti
 	if !drift.nextAttempt.IsZero() && now.Before(drift.nextAttempt) {
 		return
 	}
-	// Ownership is re-checked immediately before the write. nftables has no
-	// compare-and-swap on a table, so this narrows (it cannot close) the
-	// window between the read that decided to repair and the write.
-	if pre := d.readRuleset(ctx, rs); !pre.Hook.Reconcilable() {
-		// Rate-limited like every other line of this loop: a table that keeps
-		// changing under the daemon is one condition, not one event per tick.
-		args := []any{"state", pre.Hook.String(), "detail", pre.HookDetail}
+	pre := d.readRuleset(ctx, rs)
+	if ctx.Err() != nil || d.shuttingDown.Load() {
+		return
+	}
+	if !obs.sameHook(pre) {
 		if drift.logDue(now, d.hookReconcileCeiling) {
-			d.log.Warn("hook repair skipped: the table changed between the observation and the write", args...)
-		} else {
-			d.log.Debug("hook repair skipped", args...)
+			d.log.Error(pre.refusal("runtime hook repair skipped: hook state or table handle changed").Error())
 		}
 		drift.nextAttempt = now.Add(interval)
 		return
 	}
 	actx, cancel := d.nftContext(ctx)
-	err := d.installHook(actx, rs)
-	cancel()
+	err := d.installHook(actx, rs, pre.Hook, pre.HookHandle)
 	if err == nil {
+		err = actx.Err()
+	}
+	cancel()
+	if err == nil && !d.shuttingDown.Load() {
 		post := d.readRuleset(ctx, rs)
 		if post.Hook != hook.HookIntact {
-			err = fmt.Errorf("installed but not verified: %s: %s", post.Hook, post.HookDetail)
+			err = fmt.Errorf("installed but not verified: %s: %s", post.Hook, hookDetail(post.HookDetail))
 		}
+	}
+	if ctx.Err() != nil || d.shuttingDown.Load() {
+		d.metrics.ObserveHookReconcile(false)
+		return
 	}
 	d.metrics.ObserveHookReconcile(err == nil)
 	if err == nil {
 		drift.failures, drift.backoff, drift.suspended = 0, 0, false
 		drift.nextAttempt = time.Time{}
 		if ctx.Err() == nil && !d.shuttingDown.Load() {
+			d.metrics.SetHookPresent(true)
 			d.readyHook.Store(true)
 		}
 		return
@@ -624,7 +673,7 @@ type Daemon struct {
 	// wedged nft cannot outlive the daemon: startup passes the signal context
 	// (no deadline — the process is not ready until it returns), the runtime
 	// reconciler passes a bounded one.
-	installHook func(context.Context, hook.Ruleset) error
+	installHook func(context.Context, hook.Ruleset, hook.HookState, uint64) error
 	openQueue   func(packet.Options) (Queue, error)
 	// observeRuleset is the watcher's and startup's single ruleset read:
 	// one `nft -a list ruleset`, classified into the flow-offload report and
@@ -827,6 +876,12 @@ func (d *Daemon) apiOptions() api.Options {
 	}
 }
 
+func (d *Daemon) refuseStartup(obs rulesetObservation, phase string) error {
+	err := obs.refusal(phase)
+	d.log.Error(err.Error())
+	return err
+}
+
 // Run starts the daemon and blocks until a termination signal arrives or
 // ctx is cancelled. In Phase 3 it installs the nftables hook, binds
 // NFQUEUE, and hands every queued packet to the policy engine. Any
@@ -846,8 +901,8 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// watcher tick and reconcile) is bound to this context, so SIGTERM/SIGINT
 	// cancels them instead of being ignored until the loop is reached — and a
 	// signal that arrives during a slow install no longer kills the process
-	// and orphans the `nft` child. Nothing is half-applied when a command is
-	// killed: each program is one transaction.
+	// and orphans the `nft` child. A cancelled transaction may have committed,
+	// so every startup inspects the actual ruleset again.
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -963,9 +1018,17 @@ func (d *Daemon) Run(ctx context.Context) error {
 	//   enforce   actively disable; fail closed if the disable does not
 	//             take effect or detection is unknown (unless the
 	//             explicit allow_bypass escape hatch is set)
-	// One read of the ruleset feeds the gate, the hook state and the
-	// metrics; the text is classified twice, never read twice.
+	// Ownership must pass even before enforce can change offload state.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	obs := d.readRuleset(ctx, rs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if obs.Hook != hook.HookIntact && !obs.Hook.Reconcilable() {
+		return d.refuseStartup(obs, "startup")
+	}
 	offload := obs.Offload
 	switch d.opts.OffloadPolicy {
 	case config.OffloadPolicyEnforce:
@@ -1000,7 +1063,22 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
-	if err := d.installHook(ctx, rs); err != nil {
+	// Refresh intact tables too: inspection does not compare every NAT
+	// parameter. Discard a stale decision even if both states allow writes.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pre := d.readRuleset(ctx, rs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !obs.sameHook(pre) {
+		return d.refuseStartup(pre, "startup recheck: hook state or table handle changed")
+	}
+	if err := d.installHook(ctx, rs, pre.Hook, pre.HookHandle); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	d.log.Info("nftables hook installed", "table", hook.Table, "nat_enabled", d.opts.Nat.Enabled, "scope", scope)
@@ -1011,12 +1089,14 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// configuration asks for allows readiness; until then /readyz stays 503 and
 	// the ruleset watcher attempts a bounded repair.
 	verified := d.readRuleset(ctx, rs)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	hookOK := verified.Hook == hook.HookIntact
-	d.readyHook.Store(hookOK)
 	d.metrics.SetHookPresent(hookOK)
 	if !hookOK {
 		d.log.Error("nftables hook installed but not verified: /readyz stays 503 until the ruleset watcher repairs it or an operator acts",
-			"state", verified.Hook.String(), "detail", verified.HookDetail)
+			"state", verified.Hook.String(), "detail", hookDetail(verified.HookDetail))
 	}
 
 	// Flow-offload detection: if offloading is configured, established
@@ -1032,11 +1112,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 			"state", offload.State.String(), "detail", offload.Detail)
 	}
 
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	be, err := d.openQueue(packet.Options{Queue: queueNum, Maxlen: d.opts.QueueMaxlen})
 	if err != nil {
 		return fmt.Errorf("nfqueue: %w", err)
 	}
 	defer be.Close()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	d.readyHook.Store(hookOK)
+	defer d.readyHook.Store(false) // after joining the watcher
 	d.log.Info("NFQUEUE bound", "queue", queueNum, "maxlen", d.opts.QueueMaxlen)
 
 	// The enforcement path is now fully up: hook installed and queue
@@ -1142,7 +1230,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	// the done branch instead of ctx.Done()); the composed Ready() is then
 	// false and no late watcher tick can raise it.
 	defer d.readyBackend.Store(false)
-	defer d.readyHook.Store(false)
 
 	for {
 		select {

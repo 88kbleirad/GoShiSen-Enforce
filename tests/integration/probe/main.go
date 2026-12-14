@@ -189,8 +189,8 @@ func listenUDP(port int) {
 	}
 }
 
-func connectTCP(host string, port int) {
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), 8*time.Second) // #nosec G704 -- lab probe dials an operator-supplied host:port
+func connectTCP(host string, port int, timeout time.Duration) {
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, strconv.Itoa(port)), timeout) // #nosec G704 -- lab probe dials an operator-supplied host:port
 	if err != nil {
 		die("connect tcp %s:%d: %v", host, port, err)
 	}
@@ -300,7 +300,15 @@ func main() {
 		listenTCPEchoReport(port(os.Args[3]))
 	case "connect":
 		if proto == "tcp" {
-			connectTCP(os.Args[3], port(os.Args[4]))
+			timeout := 8 * time.Second
+			if len(os.Args) > 5 {
+				var err error
+				timeout, err = time.ParseDuration(os.Args[5])
+				if err != nil || timeout <= 0 {
+					die("bad dial timeout %q", os.Args[5])
+				}
+			}
+			connectTCP(os.Args[3], port(os.Args[4]), timeout)
 		} else {
 			connectUDP(os.Args[3], port(os.Args[4]))
 		}

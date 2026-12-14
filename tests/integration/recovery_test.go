@@ -315,6 +315,8 @@ func enableLabIPv6(t *testing.T) {
 			t.Fatalf("IPv6 forwarding is not on for %s (err=%v, value=%q)", iface, err, strings.TrimSpace(out))
 		}
 	}
+	waitForIPv6Usable(t, "gsh_fw", "gsh-fw0", "fd00:99:0::1")
+	waitForIPv6Usable(t, "gsh_fw", "gsh-fw1", "fd00:99:1::1")
 	waitForIPv6Usable(t, "gsh_client", "gsh-c0", "fd00:99:0::2")
 	waitForIPv6Usable(t, "gsh_server", "gsh-s0", "fd00:99:1::2")
 }

@@ -193,7 +193,7 @@ func TestEnforceGapDegradesReadinessNotEnforcement(t *testing.T) {
 	d.offloadInterval = 5 * time.Millisecond
 
 	fq := newFakeQueue()
-	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
+	d.installHook = successfulInstall
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())

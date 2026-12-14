@@ -37,7 +37,8 @@ Lệnh:
 | `policy simulate --policy-file <path> --src <ip> --dst <ip> [--protocol tcp\|udp\|any] [--state new\|established\|related\|invalid] [--source-port <n>] [--dest-port <n>]` | đánh giá một gói tin tổng hợp dựa trên chính sách và in verdict cùng ID quy tắc khớp (hoặc `(default)`). Quy tắc có trạng thái yêu cầu `--state`; ngược lại gói được xem là không trạng thái và quy tắc có trạng thái không khớp. Không thay đổi hệ thống |
 | `policy dry-run --policy-file <path> --policy-dir <dir>` | kiểm tra chính sách và xem trước chính xác việc công bố mà daemon sẽ thực hiện lên kho chính sách bền vững: phiên bản kế tiếp, delta quy tắc so với chính sách đang hoạt động, và thay đổi hành động mặc định. Đọc kho, không ghi gì; thiếu kho là lỗi (không bao giờ tạo ra) |
 | `hook status` | báo cáo liệu bảng nftables do ứng dụng sở hữu (`inet goshisen`) có được cài đặt không. Chỉ đọc; không thay đổi gì |
-| `hook cleanup` | xoá chỉ bảng nftables do ứng dụng sở hữu (`inet goshisen`). Cần root (CAP_NET_ADMIN); không bao giờ động vào trạng thái nftables khác |
+| `hook guard` | Tạo guard DROP có nhãn khi chưa có bảng. Giữ bảng hợp lệ và báo lỗi nếu có xung đột. |
+| `hook cleanup` | Dừng daemon trước. Chỉ gỡ `inet goshisen` đã xác minh theo handle. Với bảng cũ không nhãn, xem [chuyển đổi ngoại tuyến](installation.md#nâng-cấp). |
 | *(không)* | chạy daemon |
 
 Cờ phải đứng trước lệnh: `goshisen -c f.yaml config check`. Cờ thuộc lệnh con nằm **sau** lệnh con: `goshisen policy simulate --src 1.2.3.4 --dst 5.6.7.8`.

@@ -67,15 +67,18 @@ func main() {
 		// unreachable (ValidateCommand ensures this)
 	}
 
-	if err := app.RunCLI(opts.ConfigFile, opts.Overrides, os.LookupEnv); err != nil {
+	lock, err := hook.LockWriter()
+	if err == nil {
+		err = app.RunCLI(opts.ConfigFile, opts.Overrides, os.LookupEnv)
+		_ = lock.Close()
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", cli.Program, err)
 		os.Exit(1)
 	}
 }
 
-// runHook implements the `hook status` and `hook cleanup` subcommands.
-// They manage only the application-owned nftables table (inet goshisen);
-// no other nftables state is ever listed, flushed, or modified.
+// runHook manages only the application table in this network namespace.
 func runHook(opts *cli.Options) error {
 	switch opts.Subcommand {
 	case "", "status":
@@ -84,6 +87,8 @@ func runHook(opts *cli.Options) error {
 		}
 		fmt.Printf("hook: table inet %s installed with queue rule\n", hook.Table)
 		return nil
+	case "guard":
+		return hook.Guard()
 	case "cleanup":
 		if err := hook.Cleanup(); err != nil {
 			return err

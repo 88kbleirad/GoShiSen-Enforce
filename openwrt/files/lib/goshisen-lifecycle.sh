@@ -60,10 +60,13 @@ goshisen_remove_links() {
 	return "$rc"
 }
 
-# goshisen_postinst_links ensures the rc.d links exist for the given
-# init script (used by postinst). It relies on rc.common's enable.
-goshisen_enable_init() {
-	local script=$1
-	[ -x "$script" ] || return 0
-	"$script" enable 2>/dev/null || true
+# Shipped with the matching init script and CLI. The stop callback joins
+# the procd instance. Cleanup then takes the namespace lock and rechecks
+# ownership, so a concurrent daemon start cannot authorize a deletion.
+goshisen_stop_and_cleanup() {
+	/etc/init.d/goshisen stop || {
+		echo "goshisen: stop failed, withholding hook cleanup" >&2
+		return 1
+	}
+	/usr/sbin/goshisen hook cleanup
 }

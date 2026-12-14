@@ -13,8 +13,9 @@ in `internal/metrics`. Unit tests: `internal/hook/inspect_test.go`,
 `tests/integration/hook_drift_test.go` (the #269 reproduction, now asserting
 the remediated behaviour).
 
-**[R7 ownership amendment (§13)](#13-r7-ownership-amendment) is proposed.**
-It needs maintainer approval. The startup exception in §5 still applies.
+**[R7 ownership amendment (§13)](#13-r7-ownership-amendment) is approved.**
+It supersedes the historical startup exception in §5 and replacement program
+in §6. The exclusive-writer assumption applies to every mutation.
 
 Evidence: the privileged reproduction merged in #269
 (`tests/integration/hook_drift_test.go`, run 48848334700), the code sites named
@@ -362,12 +363,16 @@ implementation is measured against.
 
 ## 13. R7 ownership amendment
 
-**Proposed for maintainer approval against [main `0c11ce5`](https://github.com/88kbleirad/GoShiSen-Enforce/commit/0c11ce5199acf93aad126b1dcbc6710039c4038a).**
-Approve one ownership decision for startup and repair, explicit offline legacy
-migration, and conditional CLI writes under exclusive administration of the
-application table. This would supersede §5's startup exception and §6's
-unconditional replacement program. R7 stays open until implementation and
-verification. No change here to binaries, packages, defaults or running systems.
+**Approved in [#280](https://github.com/88kbleirad/GoShiSen-Enforce/pull/280).**
+The baseline in §13.1 and the current column in §13.2 refer to `0c11ce5`.
+The implementation uses exclusive creation and strict replacement by table
+handle. Generation-aware transactions are deferred. The daemon holds an
+abstract Unix socket in its network namespace until shutdown completes.
+`hook cleanup` must acquire that same lock and recheck the instance before
+retirement. `hook guard` can inspect an existing table while the daemon runs
+but needs the lock to create the guard. An unrelated process binding the same
+socket name can prevent startup, creation or cleanup. Independent nft writers
+remain outside this coordination. See [migration](../installation.md).
 
 ### 13.1 Evidence and limits of the current contract
 
@@ -430,7 +435,7 @@ it reaches. At runtime the active policy, including deny-first recovery, still
 applies to packets actually received. Readiness reflects the last observation.
 It cannot stop traffic or bound the time to repair.
 
-### 13.3 Proposed decision rules
+### 13.3 Approved decision rules
 
 1. Inspect in the target network namespace before any hook mutation. Require a
    successful, complete, unambiguous listing. Distinguish a valid empty ruleset
@@ -503,7 +508,7 @@ covers intervening commits that advance the generation assuming no wrap. It
 cannot authenticate markers or prevent later edits. The two current commands
 pass no inspected generation to the write. Merely reading it again leaves a gap.
 
-**Decision required.** With the recommended CLI guards, reserve `inet goshisen`
+**Accepted residual risk.** With the approved CLI guards, reserve `inet goshisen`
 for one daemon per namespace. Coordinate boot, cleanup and migration with that
 writer. Other tools may reload their own tables but must leave the target alone.
 An in-place addition after the last snapshot and before deletion can still be
@@ -549,9 +554,9 @@ accepts this residual risk explicitly.
   provide R7 guarantees. Review the target under maintenance protection before
   invoking them. A restart loop cannot authorize migration.
 
-### 13.6 Acceptance plan for the implementation PR
+### 13.6 Acceptance tests
 
-These are proposed tests. Drive both startup and runtime for every row. Use
+Drive both startup and runtime for every row. Use
 scripted observations and operation recording for deterministic unit tests.
 For privileged cases use isolated namespaces, real nft and NFQUEUE, separate
 IPv4 and IPv6 allowed and denied probes, live listeners and verdict counters.
@@ -584,6 +589,6 @@ require degraded readiness. Keep unrelated fw4 reloads in a separate control.
 Retain the four readiness components, active policy and deny-first recovery in
 these tests. Check rate-limited actionable diagnostics and bounded retries.
 Exercise existing package upgrade and boot tests, privileged integration and
-OpenWrt IPv4/IPv6 gates without skips. Update the normative architecture,
-MVP atomic-application criterion, security and operator guidance together with
-implementation. Approval here changes no acceptance result.
+OpenWrt IPv4/IPv6 gates without skips. The QEMU traffic jobs use a staged
+binary and `hook guard`. Real APK replacement and removal require separate
+package evidence. The isolated namespace suite uses legacy ruleset fixtures.

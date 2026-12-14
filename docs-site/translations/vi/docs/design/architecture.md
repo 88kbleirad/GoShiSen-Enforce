@@ -331,7 +331,7 @@ NAT được triển khai **hoàn toàn trong kernel** qua các chain nftables t
 - **DNAT (prerouting) chạy trước FORWARD.** Engine thấy **đích post-DNAT** (nội bộ `target_ip:target_port`). Chính sách phải biểu diễn `dst`/`dst_port` theo thuật ngữ nội bộ; quy tắc khớp IP công khai sẽ không bao giờ khớp. Test tích hợp `TestNATWithFiltering` chứng minh đúng điều này.
 - **MASQUERADE (postrouting) chạy sau FORWARD.** Engine thấy **nguồn pre-MASQUERADE** (địa chỉ thật của client), không bao giờ là địa chỉ egress đã viết lại. Test tích hợp `TestNATMasquerade` chứng minh server thấy nguồn đã masquerade.
 - Lưu lượng trả về: conntrack bỏ NAT các reply; chính sách `ESTABLISHED`/`RELATED` xử lý chúng bình thường.
-- **Không bao giờ flush ngoài phạm vi ứng dụng:** ruleset là một giao dịch `nft -f` trên bảng do ứng dụng sở hữu chỉ vậy (`add table` + `delete table` + định nghĩa lại đầy đủ — nguyên tử; một lần áp dụng lỗi không thay đổi gì). `hook.Cleanup` chỉ xoá `table inet goshisen`; nó được phơi cho operator như `goshisen hook cleanup` (cần root). Bản thân daemon không bao giờ flush bảng nào.
+- **Quyền sở hữu R7.** Khi khởi động và khi sửa hook, chỉ tạo độc quyền nếu bảng vắng mặt. Chỉ thay bảng có nhãn hợp lệ bằng giao dịch xoá theo handle và tạo lại nguyên tử. Bảng rỗng, lẫn nhãn, không xác minh được hoặc bảng cũ chưa chuyển đổi phải được giữ nguyên. Dừng daemon trước khi dùng `goshisen hook cleanup`. Mỗi namespace chỉ có một bên quản lý bảng. Sửa tại chỗ sau kiểm tra vẫn có thể bị mất. `/readyz` báo tình trạng đã quan sát, không ngăn chuyển tiếp khi hook không còn.
 
 ---
 

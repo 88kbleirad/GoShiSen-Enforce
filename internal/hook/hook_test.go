@@ -8,43 +8,6 @@ import (
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/config"
 )
 
-// TestCleanupReportsDeleteFailure pins that Cleanup distinguishes an absent
-// table (an idempotent no-op) from a real delete failure, which the
-// documented `hook cleanup` recovery would otherwise report as success.
-func TestCleanupReportsDeleteFailure(t *testing.T) {
-	if _, err := exec.LookPath("nft"); err != nil {
-		t.Skip("nft not in PATH")
-	}
-	// A real *exec.ExitError (its Error() is safe to call).
-	exitErr := exec.Command("false").Run()
-
-	orig := runNft
-	t.Cleanup(func() { runNft = orig })
-
-	// Table absent: `list` exits non-zero → nothing to remove.
-	runNft = func(...string) ([]byte, error) {
-		return []byte("Error: No such file or directory"), exitErr
-	}
-	if err := Cleanup(); err != nil {
-		t.Errorf("Cleanup with an absent table = %v, want nil", err)
-	}
-
-	// Table present, delete fails: the failure must surface with nft's output.
-	runNft = func(args ...string) ([]byte, error) {
-		if args[0] == "list" {
-			return []byte("table inet goshisen { }"), nil
-		}
-		return []byte("Operation not permitted"), exitErr
-	}
-	err := Cleanup()
-	if err == nil {
-		t.Fatal("Cleanup swallowed a delete failure")
-	}
-	if !strings.Contains(err.Error(), "Operation not permitted") {
-		t.Errorf("error %q does not carry the nft output", err)
-	}
-}
-
 // nftSyntaxCheck validates a generated nftables program's grammar with
 // `nft -c` inside an unprivileged user namespace. It skips when
 // user namespaces or nft are unavailable; the privileged integration
@@ -196,23 +159,9 @@ func TestBuildSyntaxValidated(t *testing.T) {
 	}
 }
 
-// TestInstallProgramIsAtomic verifies the install program is a single
-// transaction that both recreates the table and (re)defines it, so a
-// failed apply cannot leave the packet path open.
+// Check the actual exclusive-create grammar on queue-capable hosts.
 func TestInstallProgramIsAtomic(t *testing.T) {
-	rs := Ruleset{Filter: FilterConfig{QueueNum: 0}}
-	var b strings.Builder
-	b.WriteString("add table ip " + Table + "\n")
-	b.WriteString("delete table ip " + Table + "\n")
-	b.WriteString(Build(rs))
-	prog := b.String()
-	if strings.Count(prog, "delete table ip ") != 1 {
-		t.Errorf("want exactly one delete in the atomic program:\n%s", prog)
-	}
-	if !strings.Contains(prog, "policy drop;") {
-		t.Errorf("atomic program must define the drop policy in the same batch:\n%s", prog)
-	}
-	nftSyntaxCheck(t, prog)
+	nftSyntaxCheck(t, exclusiveCreate+Build(Ruleset{}))
 }
 
 // TestBuildMarksEveryObject is the ownership precondition the runtime

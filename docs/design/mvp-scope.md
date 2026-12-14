@@ -97,7 +97,7 @@ Each scenario is run against the lab topology (`fw`/`client`/`server`, §7 of ar
 - [x] nftables hook (`internal/hook`): rule `ip goshisen` + forward chain (policy drop) + queue rule; created only in the router namespace; host firewall never touched
 - [x] Isolated lab `scripts/lab.sh`: unique `gsh_` namespaces/veths, up/down/status, root-gated, deterministic cleanup
 - [x] Integration tests (real traffic, no mocks): allowed TCP, allowed UDP, denied traffic, default DROP, queue-with-no-listener, clean shutdown — all six present; **gated on privileges** (`checkPrereqs`), skipped here with explicit reasons because this machine runs as non-root
-- [x] Daemon wiring: policy loads before the hook is installed; fail-closed at every step; graceful SIGINT/SIGTERM shutdown with counter summary
+- [x] Load policy before hook installation and bind only after installation. Surviving queue rules drop matching traffic without listeners. A startup refusal alone cannot block forwarding. Graceful SIGINT/SIGTERM shutdown includes a counter summary.
 - [ ] Acceptance: run `sudo make integration` on a privileged host/runner to execute the six scenarios (cannot be satisfied in this session — no root)
 
 ### Phase 4 — Stateful filtering (COMPLETE; lab verification pending)
@@ -125,7 +125,7 @@ Each scenario is run against the lab topology (`fw`/`client`/`server`, §7 of ar
 
 ### Phase 6 — NAT + packaging (COMPLETE; lab verification pending)
 - [x] NAT purely kernel-side: nftables `dstnat` (DNAT) + `srcnat` (MASQUERADE) chains in the app-owned table; no Go address/checksum rewriting
-- [x] Atomic application: one `nft -f` transaction per install (`add table` + `delete table` + full redefinition in one batch); a failed apply changes nothing; `Cleanup` (and the `goshisen hook cleanup` command) deletes only the app table; no flushing outside scope
+- [ ] Verify [atomic hook application](architecture.md#22-hook-ownership-and-atomic-writes) under exclusive administration. On proven absence use exclusive `create table inet goshisen`. For a verified instance, strictly `delete table inet handle H` then exclusively recreate the complete table in one `nft -f /dev/stdin` batch. Require rollback on rejection and fresh inspection after submission. Preserve unrelated state. Refuse conflicts and unverifiable observations at startup, repair and cleanup. Cleanup must fail while the daemon holds the namespace lock. Include the marked boot guard, offline legacy migration and same-handle race in [F1 §13](phase4-f1-contract.md) acceptance.
 - [x] Address semantics documented: engine sees post-DNAT dst (prerouting precedes FORWARD) and pre-MASQUERADE src (postrouting follows FORWARD); return traffic by conntrack; proven by integration tests
 - [x] Config: `nat.enabled`, `nat.masquerade.{enabled,out_iface}`, `nat.dnat[]` (name/protocol/pub_ip/pub_port/target_ip/target_port) with validation
 - [x] Integration tests added (all root-gated, skipped here with reasons): DNAT, MASQUERADE, return traffic, NAT+filtering (post-DNAT view), reload-while-NAT-connections (hold probe survives SIGHUP)
@@ -142,7 +142,7 @@ Each scenario is run against the lab topology (`fw`/`client`/`server`, §7 of ar
 
 ### Phase 14 — Flow-offload policy (Issue #6)
 - [x] Config: `offload_policy` (`warn` default | `refuse` | `readiness`) validated at load; file/env sources with precedence recorded; no flag (surfaces in `config show`).
-- [x] `refuse`: startup fails with an actionable error BEFORE installing the hook when offloading is detected — fail-closed by absence, system untouched (unit test: hook/queue never touched).
+- [x] `refuse` aborts startup before hook installation when offload is detected. Existing rules still govern forwarding.
 - [x] `readiness`: daemon enforces but never becomes ready while offloading is active; the 10 s watcher drops readiness when offloading appears later and restores it once the ruleset is clean (unit tests for both edges).
 - [x] `warn` (default): unchanged behavior — WARN log + `goshisen_flow_offload_active` gauge.
 - [x] OpenWrt package: UCI `offload_policy` option validated by the init script and rendered into the daemon YAML; regression tests in `tests/package`.

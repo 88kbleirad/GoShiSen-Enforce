@@ -1,18 +1,8 @@
 // Hook-presence inspection (Phase 4, F1).
 //
-// The daemon owns exactly one nftables table (Table) and writes it as one
-// atomic transaction. Nothing re-reads it while the process runs, so a table
-// that disappears or is edited stays invisible: /readyz keeps answering and
-// packets keep being forwarded without a verdict. This file makes "is the
-// application's hook still there, and is it still ours?" answerable from the
-// ruleset text the daemon already reads every tick — pure, read-only and with
-// no new subprocess.
-//
-// Ownership is proven by marker comments (see Build): every chain and every
-// rule the application writes carries `comment "goshisen:<role>-v<schema>"`. A
-// table whose content is not provably ours is never written to — an operator
-// or a third-party tool putting objects into the application table is a
-// decision the daemon must not silently undo.
+// The daemon uses the same read-only inspection for startup, reconciliation,
+// guard handoff and cleanup. Markers identify an administratively reserved
+// table. A privileged writer can copy them or edit an instance in place.
 //
 // The checks are semantic, never textual: the kernel reorders set elements
 // (`ct state { new, ... }` comes back as `{ invalid, established, ... }`),
@@ -72,8 +62,7 @@ const (
 	// HookIntact: the table exists, everything in it is provably
 	// application-owned, and its content matches the desired ruleset.
 	HookIntact HookState = iota
-	// HookAbsent: no `table inet goshisen` in this namespace. Nothing can
-	// be clobbered, so reconciliation is allowed.
+	// HookAbsent permits exclusive creation only.
 	HookAbsent
 	// HookModified: the table exists and is fully application-owned, but
 	// required content differs (a chain's placement, the conntrack rule, a
@@ -132,6 +121,7 @@ type parsedChain struct {
 
 // parsedTable is the application table's parsed content.
 type parsedTable struct {
+	handle  uint64
 	chains  []*parsedChain
 	foreign []string // content in the table that is neither a chain nor a rule
 }
@@ -160,7 +150,7 @@ func (t *parsedTable) roles() map[string]int {
 
 var (
 	// markerRE extracts a `comment "..."` attribute from a chain or rule line.
-	markerRE = regexp.MustCompile(`comment "([^"]*)"`)
+	markerRE = regexp.MustCompile(`(?:^|\s)comment "([^"]*)"(?:;)?(?: # handle [0-9]+)?$`)
 	// queueRE extracts the queue number of an NFQUEUE statement. nft >= 1.1
 	// prints `queue to N`; older releases print `queue num N`.
 	queueRE = regexp.MustCompile(`\bqueue (?:to|num) ([0-9]+)`)
@@ -187,82 +177,99 @@ func splitMarker(raw string) (role string, version int, ok bool) {
 		return "", 0, false
 	}
 	v, err := strconv.Atoi(rest[i+2:])
-	if err != nil || v <= 0 {
+	if err != nil || v <= 0 || strconv.Itoa(v) != rest[i+2:] {
 		return "", 0, false
 	}
 	return rest[:i], v, true
 }
 
-func isTableHeader(line string) bool {
-	f := strings.Fields(line)
-	if len(f) < 3 || f[0] != "table" || f[1] != "inet" {
-		return false
-	}
-	return strings.Trim(f[2], "{") == Table
-}
-
-func isChainHeader(line string) bool {
-	f := strings.Fields(line)
-	return len(f) >= 3 && f[0] == "chain" && strings.HasSuffix(f[2], "{")
-}
-
-func chainName(line string) string {
-	f := strings.Fields(line)
-	return strings.Trim(f[1], "{")
-}
-
-// parseAppTable extracts the application table from `nft -a list ruleset`
-// output. A nil table with a nil error means the table is not in the ruleset.
-// An error means the output could not be trusted (truncated or unexpected),
-// which the caller must report as HookUnverifiable.
-func parseAppTable(text string) (*parsedTable, error) {
-	var (
-		tbl     *parsedTable
-		cur     *parsedChain
-		depth   int
-		inTable bool
-	)
-	for _, raw := range strings.Split(text, "\n") {
-		line := strings.TrimSpace(raw)
-		if line == "" || strings.HasPrefix(line, "#") {
-			// Blank line, or one of nft's own `# Warning: ...` banners.
+// Ignore braces in strings and handle annotations. A malformed dump must
+// never grant permission to replace an existing table.
+func braceDelta(line string) (int, error) {
+	delta := 0
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		if quoted && line[i] == '\\' {
+			i++
 			continue
 		}
-		open, close := strings.Count(line, "{"), strings.Count(line, "}")
-		switch {
-		case !inTable:
-			if isTableHeader(line) {
-				inTable, tbl = true, &parsedTable{}
-				depth = open - close
+		if line[i] == '"' {
+			quoted = !quoted
+		} else if !quoted {
+			switch line[i] {
+			case '#':
+				return delta, nil
+			case '{':
+				delta++
+			case '}':
+				delta--
 			}
-		case depth == 1:
-			// Directly inside the table: chains, or content the
-			// application never writes.
-			switch {
-			case isChainHeader(line):
-				cur = &parsedChain{name: chainName(line)}
-				tbl.chains = append(tbl.chains, cur)
-				depth += open - close
-			case close == 1 && open == 0:
-				inTable, depth = false, 0
-			default:
-				tbl.foreign = append(tbl.foreign, line)
-				depth += open - close
+		}
+	}
+	if quoted {
+		return 0, fmt.Errorf("unterminated string in nft listing")
+	}
+	return delta, nil
+}
+
+func parseAppTable(text string) (*parsedTable, error) {
+	var tbl *parsedTable
+	var cur *parsedChain
+	depth := 0
+	inTarget := false
+	for raw := range strings.SplitSeq(text, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "# Warning:") {
+			continue
+		}
+		delta, err := braceDelta(line)
+		if err != nil {
+			return nil, err
+		}
+		if depth == 0 {
+			f := strings.Fields(line)
+			if len(f) < 4 || f[0] != "table" || f[3] != "{" || delta != 1 {
+				return nil, fmt.Errorf("unexpected nft table header")
 			}
-		default:
-			// Inside a chain (cur != nil) or inside foreign content.
+			depth = 1
+			inTarget = f[1] == "inet" && f[2] == Table
+			if inTarget {
+				if tbl != nil || len(f) != 7 || f[4] != "#" || f[5] != "handle" {
+					return nil, fmt.Errorf("missing or ambiguous inet goshisen table handle")
+				}
+				h, err := strconv.ParseUint(f[6], 10, 64)
+				if err != nil || h == 0 {
+					return nil, fmt.Errorf("invalid inet goshisen table handle")
+				}
+				tbl = &parsedTable{handle: h}
+			}
+			continue
+		}
+		if depth+delta < 0 || strings.HasPrefix(line, "table ") {
+			return nil, fmt.Errorf("ambiguous nft ruleset structure")
+		}
+		if inTarget {
 			switch {
-			case close == 1 && open == 0:
-				if cur != nil && depth == 2 {
+			case line == "}":
+				if depth == 2 {
 					cur = nil
 				}
-				depth--
-			case cur == nil:
-				depth += open - close
-			case strings.HasPrefix(line, "comment "):
+			case depth == 1 && strings.HasPrefix(line, "chain ") && delta == 1:
+				f := strings.Fields(line)
+				if len(f) != 6 || f[2] != "{" || f[3] != "#" || f[4] != "handle" || tbl.chain(f[1]) != nil {
+					return nil, fmt.Errorf("ambiguous chain header in inet goshisen")
+				}
+				cur = &parsedChain{name: f[1]}
+				tbl.chains = append(tbl.chains, cur)
+			case depth != 2 || cur == nil || delta != 0:
+				tbl.foreign = append(tbl.foreign, line)
+			case strings.HasPrefix(line, "comment ") && cur.marker == "":
 				cur.marker = markerFromLine(line)
 				cur.role, cur.version, cur.hasMarker = splitMarker(cur.marker)
-			case strings.HasPrefix(line, "type "):
+				if !cur.hasMarker {
+					cur.foreign = append(cur.foreign, line)
+				}
+			case strings.HasPrefix(line, "type ") && cur.typeLine == "":
 				cur.typeLine = line
 			case strings.Contains(line, "# handle "):
 				r := parsedRule{line: line, marker: markerFromLine(line)}
@@ -272,59 +279,89 @@ func parseAppTable(text string) (*parsedTable, error) {
 				cur.foreign = append(cur.foreign, line)
 			}
 		}
+		depth += delta
 	}
-	if inTable || depth != 0 {
-		return nil, fmt.Errorf("table inet %s is unterminated (truncated or unexpected nft output)", Table)
+	if depth != 0 {
+		return nil, fmt.Errorf("unterminated nft table (truncated or unexpected output)")
 	}
 	return tbl, nil
 }
 
-// conflicts lists every reason the table is not provably application-owned.
-func (t *parsedTable) conflicts() []string {
-	var out []string
-	for _, line := range t.foreign {
-		out = append(out, fmt.Sprintf("object %q in table inet %s carries no marker", line, Table))
+func (t *parsedTable) bootGuard() bool {
+	if len(t.chains) != 1 || len(t.foreign) != 0 {
+		return false
 	}
-	for _, c := range t.chains {
-		switch {
-		case !c.hasMarker:
-			out = append(out, fmt.Sprintf("chain %q carries no %s marker", c.name, markerPrefix))
-		case !knownRole(c.role) || c.version != markerSchema:
-			out = append(out, fmt.Sprintf("chain %q carries a marker this binary does not know (%q)", c.name, c.marker))
-		}
-		for _, r := range c.rules {
-			switch {
-			case !r.hasMarker:
-				out = append(out, fmt.Sprintf("rule in chain %q carries no %s marker (%s)", c.name, markerPrefix, r.line))
-			case !knownRole(r.role) || r.version != markerSchema:
-				out = append(out, fmt.Sprintf("rule in chain %q carries a marker this binary does not know (%q)", c.name, r.marker))
-			}
-		}
-		for _, line := range c.foreign {
-			out = append(out, fmt.Sprintf("object %q in chain %q carries no marker", line, c.name))
-		}
-	}
-	return out
+	c := t.chains[0]
+	return c.name == "forward" && c.marker == "goshisen:boot-v1" && len(c.rules) == 0 && len(c.foreign) == 0 &&
+		(c.typeLine == "type filter hook forward priority filter; policy drop;" || c.typeLine == "type filter hook forward priority 0; policy drop;")
 }
 
-// InspectHook classifies table inet goshisen from `nft -a list ruleset` output
-// against the ruleset the daemon wants installed. Pure: it reads text, never
-// the system.
-func InspectHook(text string, want Ruleset) (HookState, string) {
+func (t *parsedTable) conflict() string {
+	if len(t.foreign) > 0 {
+		return "unexpected object in inet goshisen carries no marker"
+	}
+	if len(t.chains) == 0 {
+		return "empty table has no ownership markers"
+	}
+	for _, c := range t.chains {
+		if !c.hasMarker {
+			return fmt.Sprintf("chain %.64q carries no goshisen: marker", c.name)
+		}
+		if c.role != roleChain || c.version != markerSchema || (c.name != "forward" && c.name != "dstnat" && c.name != "srcnat") {
+			return "chain has an unsupported name or marker"
+		}
+		if len(c.foreign) > 0 {
+			return "unexpected object in chain carries no marker"
+		}
+		for _, r := range c.rules {
+			if !r.hasMarker {
+				return "rule carries no goshisen: marker"
+			}
+			if r.version != markerSchema || !knownRole(r.role) {
+				return "rule carries a marker this binary does not know"
+			}
+			valid := false
+			switch r.role {
+			case roleCT:
+				valid = c.name == "forward" && strings.HasPrefix(r.line, "ct state ")
+			case roleQueue4, roleQueue6:
+				family := "ipv4"
+				if r.role == roleQueue6 {
+					family = "ipv6"
+				}
+				valid = c.name == "forward" && strings.HasPrefix(r.line, "meta nfproto "+family+" ") && queueRE.MatchString(r.line)
+			case roleDnat:
+				valid = c.name == "dstnat" && strings.Contains(r.line, " dnat ")
+			case roleMasq:
+				valid = c.name == "srcnat" && strings.Contains(r.line, " masquerade ")
+			}
+			if !valid {
+				return "rule marker in inappropriate role or chain"
+			}
+		}
+	}
+	return ""
+}
+
+// InspectHook returns a handle only for a positively identified table.
+func InspectHook(text string, want Ruleset) (HookState, string, uint64) {
 	tbl, err := parseAppTable(text)
 	if err != nil {
-		return HookUnverifiable, err.Error()
+		return HookUnverifiable, err.Error(), 0
 	}
 	if tbl == nil {
-		return HookAbsent, fmt.Sprintf("table inet %s is not in the ruleset", Table)
+		return HookAbsent, "table inet goshisen is not in the ruleset", 0
 	}
-	if conflicts := tbl.conflicts(); len(conflicts) > 0 {
-		return HookConflict, "not provably application-owned: " + strings.Join(conflicts, "; ")
+	if tbl.bootGuard() {
+		return HookModified, "marked boot guard", tbl.handle
+	}
+	if conflict := tbl.conflict(); conflict != "" {
+		return HookConflict, conflict, 0
 	}
 	if diffs := contentDiffs(tbl, want); len(diffs) > 0 {
-		return HookModified, strings.Join(diffs, "; ")
+		return HookModified, strings.Join(diffs, "; "), tbl.handle
 	}
-	return HookIntact, "hook present and application-owned"
+	return HookIntact, "hook present and application-owned", tbl.handle
 }
 
 // contentDiffs lists the ways the (provably application-owned) table differs

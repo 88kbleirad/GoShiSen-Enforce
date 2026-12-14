@@ -7,6 +7,7 @@
 ## Tính năng
 
 - **Fail-closed theo thiết kế**: backend NFQUEUE không bao giờ đặt `NFQA_CFG_F_FAIL_OPEN`, nên tràn hàng đợi hoặc thiếu listener không bao giờ vô hiệu hoá tường lửa.
+- **Quyền quản lý và sửa hook.** Dành riêng `inet goshisen` cho một daemon trong mỗi network namespace. Daemon từ chối khởi động nếu xung đột hoặc không xác minh được bảng. Khi chạy, daemon kiểm tra mỗi 10 giây và sửa bảng bị mất hoặc thay đổi còn đủ dấu nhận diện. Chỉnh sửa tại chỗ của bên khác vẫn có thể bị mất. Từ chối khởi động không bảo đảm chặn forward. Xem [hướng dẫn](docs/user-guide.md) và [quy trình nâng cấp ngoại tuyến](docs/installation.md) cho v0.3.1 và bảng cũ không có dấu.
 - **Engine chính sách + lọc có trạng thái** trên NFQUEUE và conntrack hạt nhân. Công bố chính sách nguyên tử, bền vững (SIGHUP và REST API) cùng các bản xem trước `policy dry-run` / `policy simulate`.
 - **NAT** qua nftables (DNAT và MASQUERADE dưới `nat:` trong cấu hình), áp dụng như một giao dịch `nft -f` duy nhất chỉ chạm vào `table inet goshisen`. Engine chính sách nhìn thấy đích sau-DNAT và nguồn trước-MASQUERADE (`docs/design/architecture.md` §8.2).
 - **Giám sát tràn hàng đợi**: metric `goshisen_queue_overflow_total{cause}` cùng cảnh báo giới hạn tần suất. Chỉnh độ sâu bằng `queue_maxlen` (mặc định 1024).
@@ -15,7 +16,7 @@
 
 ## OpenWrt
 
-`.apk` SDK-built trong `openwrt/` thêm lớp thực thi NFQUEUE fail-closed **sau** firewall4 trên đường forward; nó không bao giờ thay thế firewall4, không sửa bảng của fw4, và không bao giờ NAT. Cài đặt, tùy chọn UCI, vòng đời, phục hồi và nâng cấp (gồm bản vá upgrade-hook, issue #57): `docs/openwrt.md`. Nhị phân CLI, nâng cấp và hồi lùi: `docs/installation.md`.
+Trong phạm vi `openwrt`, queue chạy sau firewall4 trên đường forward và firewall4 quản lý NAT. Hook giữ nguyên `inet fw4`. Riêng `offload_policy=enforce` có thể xoá quy tắc flow và flowtable ở nhiều bảng, kể cả `inet fw4`. Xem [cài đặt, khởi động và phục hồi OpenWrt](docs/openwrt.md).
 
 ## Bắt đầu nhanh
 

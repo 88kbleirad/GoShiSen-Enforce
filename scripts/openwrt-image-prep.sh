@@ -274,7 +274,7 @@ EOF
 # lifecycle: the package's procd init scripts own the daemon).
 if [ "$NO_DAEMON" -ne 1 ]; then
     if ! grep -q "goshisen" "$MNT/etc/rc.local" 2>/dev/null; then
-        sed -i '/^exit 0/i for i in $(seq 1 30); do ip -o addr show dev br-lan 2>/dev/null | grep -q "10.0.3.1" && break; sleep 2; done; /usr/sbin/goshisen --config /etc/goshisen/config.yaml >/tmp/goshisen2.log 2>&1 &' \
+        sed -i '/^exit 0/i for i in $(seq 1 30); do ip -o addr show dev br-lan 2>/dev/null | grep -q "10.0.3.1" && break; sleep 2; done; /usr/sbin/goshisen hook guard && nft -a list table inet goshisen > /tmp/goshisen-guard.txt || exit 1; /usr/sbin/goshisen --config /etc/goshisen/config.yaml >/tmp/goshisen2.log 2>&1 &' \
             "$MNT/etc/rc.local"
     fi
 fi

@@ -1,23 +1,8 @@
 #!/bin/sh /etc/rc.common
-# GoShiSen-Enforce pre-firewall fail-closed boot guard.
-#
-# Runs very early (START=12, before firewall4 at S19). When the main
-# service is enabled (UCI goshisen.main.enabled=1) it installs the
-# app-owned table with a default-drop forward chain covering BOTH IPv4
-# and IPv6, so all LAN->WAN forwarding is fail-closed from before
-# firewall4 opens it. The daemon (init script goshisen, START=90) later
-# rebuilds the same table (delete+add, one transaction) with its queue
-# rules, replacing this guard atomically; the replacement table is
-# itself fail-closed until the queues bind (no listener -> kernel drop).
-#
-# Only the forward path is touched: input/output chains are not created,
-# so router-local traffic (SSH, LuCI, DNS, DHCP) is unaffected.
-#
-# If the daemon never starts, the guard remains and forwarded traffic
-# stays blocked (fail-closed). Recovery: `goshisen hook cleanup` removes
-# the whole table; `apk del` prerm does the same and disables this
-# script. When the main service is disabled, this script is a no-op and
-# must not block forwarding.
+# Run before firewall4 at S19. On verified absence, install the marked
+# dual-stack forward drop guard in one exclusive transaction. S90 can then
+# replace it atomically. Leave existing tables untouched, including on a
+# repeated start during upgrade. Failure does not guarantee a blocked path.
 
 START=12
 STOP=10
@@ -31,20 +16,12 @@ service_enabled() {
 
 start() {
 	service_enabled || return 0
-	# The guard must never disturb an existing app-owned table/chain:
-	# the daemon (or a previous guard run) may have installed the
-	# forward chain with a different declaration (e.g. `priority filter
-	# + 1; policy accept` with queue rules). Re-adding it then fails
-	# with "Chain already exists ... with different declaration", and
-	# deleting/replacing it while the daemon runs would open the
-	# fail-open window. Only create when absent; an existing chain is
-	# already fail-closed (queued, and kernel-drops while no listener).
-	if ! nft list table inet goshisen >/dev/null 2>&1; then
-		nft add table inet goshisen 2>/dev/null || true
-	fi
-	if ! nft list chain inet goshisen forward >/dev/null 2>&1; then
-		nft 'add chain inet goshisen forward { type filter hook forward priority filter; policy drop; }'
-	fi
+	local error
+	error=$(/usr/sbin/goshisen hook guard 2>&1) || {
+		logger -t goshisen-boot -p daemon.err "$error"
+		echo "goshisen-boot: $error" >&2
+		return 1
+	}
 }
 
 stop() {
