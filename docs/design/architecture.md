@@ -53,10 +53,11 @@ Sequence per packet:
 ```console
 table inet goshisen {
     chain forward {
+        comment "goshisen:marker-v1"
         type filter hook forward priority filter; policy drop;
-        ct state { new, established, related, invalid, untracked } counter
-        meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0
-        meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1
+        ct state { new, established, related, invalid, untracked } counter comment "goshisen:ct-v1"
+        meta nfproto ipv4 meta l4proto { tcp, udp } counter queue to 0 comment "goshisen:queue-v4-v1"
+        meta nfproto ipv6 meta l4proto { tcp, udp } counter queue to 1 comment "goshisen:queue-v6-v1"
     }
 }
 ```
@@ -70,6 +71,46 @@ Design notes:
 - **Chain policy `drop`**: everything that is not TCP/UDP (ICMP, IGMP, GRE, …) is dropped without consulting userspace. This realizes default-DROP for the *kernel* side; the engine implements default-DROP for the *policy* side (see §5.4). In the OpenWrt scope the policy is `accept`, because firewall4's own chain (priority 0) already drops what it does not forward.
 - The queue rules are the only user-visible hooks. NAT adds `dstnat`/`srcnat` chains in the same table — see §8.2.
 - Lab diagnostics (ping between client/server) require an explicit `ip protocol icmp accept` rule in the lab fixture only; it is not part of the product policy and is not a supported matcher in the MVP.
+
+### 2.2 Hook ownership and atomic writes
+
+Reserve `inet goshisen` for one administrative writer per network namespace.
+The daemon and cleanup use a nonblocking exclusive namespace lock. The lock
+cannot exclude independent writers. A privileged writer can copy markers or
+edit the table in place between inspection and deletion. Such edits retain
+the handle and can be lost. No ruleset generation precondition closes this gap.
+
+Use a complete, unambiguous `nft -a list ruleset` in the target namespace.
+An existing table needs a nonzero table handle and at least one recognized
+chain marked `goshisen:marker-v1`. Require supported markers on all objects
+in their proper context. Only `ct`, `queue-v4` and `queue-v6` belong in
+`forward`, `dnat` in `dstnat` and `masq` in `srcnat`. Missing expected
+objects can indicate repairable drift. Empty, mixed, unmarked or unsupported
+content and failed inspections withhold authorization. The sole additional
+shape is the OpenWrt `goshisen:boot-v1` guard on a single rule-free `forward`
+filter chain at priority 0 with policy drop and no other objects.
+
+Check ownership before startup offload changes and revalidate the operation,
+state and identity immediately before writing. Discard stale plans. Submit
+one atomic `nft -f /dev/stdin` batch according to the last verified observation.
+
+- On absence begin with `create table inet goshisen` and include the complete
+  definition. Exclusive creation rejects competing creates. S12 uses
+  `goshisen hook guard` only to create a missing guard and leaves existing
+  tables untouched.
+- For a verified replacement begin with `delete table inet handle H`, then
+  exclusively create and define the table in the same batch. A changed handle
+  invalidates deletion. Never fall back to deletion by name. Refresh even an
+  intact table at startup because runtime checks omit some NAT values.
+- After shutdown, `goshisen hook cleanup` accepts confirmed absence or deletes
+  only the verified instance by handle. Unmarked tables require
+  [offline migration](../installation.md#upgrade).
+
+Kernel rejection rolls back the batch. Reinspect after uncertain completion.
+Hook writes preserve unrelated tables and never restore them after a flush.
+Separately, `offload_policy=enforce` may delete flow rules and flowtables
+across tables including `inet fw4`, excluding a conflicting target.
+`allow_bypass` cannot override ownership. See [F1 §13](phase4-f1-contract.md).
 
 ---
 
@@ -258,9 +299,10 @@ See §4.1. Policy load failures abort startup or keep the previous policy on rel
 - If the daemon dies, the queue is unbound; the nftables rule makes the kernel drop the traffic (no verdict source). This is **fail-closed**: a crashed firewall stops traffic rather than passing it.
 - The daemon restarts under a supervisor (systemd unit — `deployments/systemd/goshisen.service` — or the lab's `scripts/supervisor.sh` restart loop). On restart it reinstalls the hook (atomic) and rebinds its queues (`queue_num` and `queue_num+1`); the durable active policy is authoritative, and the configured `policy_file` is used only when the store is genuinely empty. If the store is unusable (unreadable, corrupt/symlinked pointer or version, a pointer missing while versions exist, invalid YAML, permission failure) the daemon enforces an in-memory **deny-all** recovery policy, logs one ERROR naming the unusable version/pointer, increments `goshisen_policy_recovery_failures_total{kind="pointer"|"read"|"invalid"}`, preserves the unusable pointer, and reports `/readyz` 503 until an explicit publish replaces it. It never substitutes the configured file during recovery: the store's bytes are the authority and corruption cannot widen permissions (`docs/design/policy-recovery.md`). No userspace connection state survives a restart; the kernel's conntrack entries remain authoritative (they are NOT cleared by a daemon restart) and `NEW` connections are re-accepted by policy.
 - A backend socket that gives up (a family's netlink socket failing repeatedly) makes the backend return an error, which stops the daemon and lets the supervisor restart it — readiness stops claiming an intact enforcement path instead of leaving one family's queued packets unverdicted.
-- Hook drift: the daemon re-reads the ruleset every 10 s (the flow-offload watcher's single `nft -a list ruleset`) and classifies `table inet goshisen` from that same text as intact, absent, modified, an ownership conflict, or unverifiable (`internal/hook/inspect.go`). Ownership is a marker comment on every chain and rule the daemon writes. Absent and modified tables hold `readyHook` down and are repaired with one atomic re-install, verified by a second read before readiness may return (readiness reports the last evaluation, so up to one interval of stale 200 is inherent to the cadence and is never a claim about the current kernel state); the repair is bounded (backoff to a 300 s ceiling, 20 consecutive failures suspend it, a 5 s command timeout, rate-limited logs) and the watcher is joined at shutdown, so no `nft` child outlives the daemon. A conflict (any content in the table without a known marker) and an unverifiable read are reported and **never written**. Nothing here prevents the bypass: while the table is gone nothing is queued, so the remaining rules decide the traffic (fail-open in `openwrt` scope, where the application chain's policy is `accept`) — `/readyz` reports that gap instead of closing it (`docs/design/phase4-f1-contract.md` §10).
-- Readiness: `GET /readyz` is the conjunction of four independent facts — the backend is up (hook installed AND queue bound), the offload admission contract holds, a policy-recovery failure is not active, and the application table is still present, application-owned and what this configuration asks for (the ruleset watcher owns that component and repairs an absent or modified table). It is 503 during startup, on any startup failure, from the moment shutdown begins, while a flow-offload gap is open under `offload_policy: readiness` or `enforce` (including `unknown` under `enforce`; `allow_bypass` restores warn semantics), during deny-first recovery until an explicit publish, and while the hook has drifted — in every case until a verified re-install (absent/modified) or an operator's adjudication (an ownership conflict). Each component has exactly one owner, so an unrelated watcher cannot clear or restore readiness. Readiness is a report only — the queue keeps deciding packets while `/readyz` answers 503 (during recovery, with the deny-all policy) — and `/healthz` (liveness) stays 200 while the process is healthy. The hook is in place before the queue binds, so the firewall is failing closed throughout startup.
-- The management API and the metrics listener are best-effort: enforcement never depends on them. A listener that cannot bind is reported as such (never logged as listening) and the daemon continues enforcing.
+- Startup refusal exits nonzero before binding. A successful installation followed by failed verification permits binding with hook readiness down. Only a fresh intact observation restores it.
+- Every 10 s the offload watcher also checks the hook. Keep intact tables. Repair absence or authorized drift under §2.2. Conflicts and unverifiable reads withhold hook writes. Pre-write refusals do not count as attempts. Repairs back off to 300 s and suspend after 20 consecutive failures. Commands time out after 5 s. Shutdown cancels and joins the watcher.
+- `GET /readyz` requires a live backend, offload admission, no active policy recovery failure and a last intact hook observation. Each component has one owner. Shutdown clears readiness. While running, a 503 leaves policy decisions in effect for received packets. The API and metrics listeners are best-effort. After exit there is no persistent 503.
+- A stale 200 is possible. Detection and repair do not prevent gaps. Without the hook, remaining rules decide forwarding. With a queue rule missing, a surviving `forward-all` policy can drop traffic while `openwrt` can pass fw4-accepted traffic.
 
 ### 6.6 Policy reloads
 - Reload trigger: `SIGHUP` (the daemon reloads the policy file) and the REST API's versioned apply/activate endpoints (atomic, CAS-guarded).
@@ -344,7 +386,7 @@ NAT is implemented **entirely in the kernel** via nftables chains in the app-own
 - **DNAT (prerouting) runs before FORWARD.** The engine sees the **post-DNAT destination** (internal `target_ip:target_port`). Policy must express `dst`/`dst_port` in internal terms; rules matching the public IP would never match. The integration test `TestNATWithFiltering` proves exactly this.
 - **MASQUERADE (postrouting) runs after FORWARD.** The engine sees the **pre-MASQUERADE source** (the client's real address), never the rewritten egress address. Integration test `TestNATMasquerade` proves the server sees the masqueraded source.
 - Return traffic: conntrack un-NATs replies; `ESTABLISHED`/`RELATED` policy handles them normally.
-- **Never flush outside the application scope:** the ruleset is one `nft -f` transaction over the app-owned table only (`add table` + `delete table` + full redefinition — atomic; a failed apply changes nothing). `hook.Cleanup` deletes only `table inet goshisen`; it is exposed to operators as `goshisen hook cleanup` (root required). The daemon itself never flushes any table.
+- Filter and NAT share the guarded transaction in §2.2. Removing the verified table removes both.
 
 ---
 

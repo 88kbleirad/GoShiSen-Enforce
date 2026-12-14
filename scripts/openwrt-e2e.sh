@@ -332,6 +332,8 @@ if [ "$daemon_ready" -ne 1 ]; then
     done
 fi
 [ "$daemon_ready" -eq 1 ] || denv "daemon not ready (no NFQUEUE bound in /tmp/goshisen2.log; explicit start also failed — see failure-diagnostics.txt)"
+vm "grep -q goshisen:boot-v1 /tmp/goshisen-guard.txt && nft list table inet goshisen | grep -q goshisen:queue-v4-v1 && echo HANDOFF_OK" \
+    | grep -aq '^HANDOFF_OK' || fail "marked boot guard handoff to IPv4 queue missing"
 
 snapshot baseline
 peer=$(snap_or_zero baseline peer_portid)

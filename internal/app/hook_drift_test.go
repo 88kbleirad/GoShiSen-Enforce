@@ -32,14 +32,10 @@ func hookDriftDaemon(t *testing.T, fn func() hook.HookState) (*Daemon, *syncWrit
 	w := &syncWriter{}
 	d.log = newLoggerTo(w, d.opts)
 	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
-		return rulesetObservation{
-			Offload:    hook.FlowOffloadReport{State: hook.FlowOffloadDisabled},
-			Hook:       fn(),
-			HookDetail: "scripted",
-		}
+		return scriptedHook(fn(), "scripted")
 	}
 	installs := &atomic.Int64{}
-	d.installHook = func(context.Context, hook.Ruleset) error {
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error {
 		installs.Add(1)
 		return nil
 	}
@@ -104,7 +100,7 @@ func TestHookRepairIsVerifiedBeforeReadiness(t *testing.T) {
 	})
 	installing := make(chan struct{})
 	release := make(chan struct{})
-	d.installHook = func(context.Context, hook.Ruleset) error {
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error {
 		installs.Add(1)
 		installed.Store(true)
 		close(installing)
@@ -414,7 +410,8 @@ func TestStartupInstallIsBoundToTheRunContext(t *testing.T) {
 		t.Fatal(err)
 	}
 	called := make(chan bool, 1)
-	d.installHook = func(ictx context.Context, _ hook.Ruleset) error {
+	scriptHook(d, hook.HookAbsent, "no table")
+	d.installHook = func(ictx context.Context, _ hook.Ruleset, _ hook.HookState, _ uint64) error {
 		_, hasDeadline := ictx.Deadline()
 		called <- hasDeadline
 		<-ictx.Done() // a wedged nft: only cancellation ends it
@@ -457,7 +454,7 @@ func TestStartupVerificationGatesHookReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
+	d.installHook = func(context.Context, hook.Ruleset, hook.HookState, uint64) error { return nil }
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 	// The install leaves a table the verification read rejects (the legacy

@@ -2,8 +2,13 @@
 
 GoShiSen-Enforce is a fail-closed, stateful nftables/NFQUEUE firewall
 daemon. This guide covers installing from official release binaries.
-The daemon manages only its own nftables table (`inet goshisen`); it
-never touches other firewall rules.
+Hook operations target `inet goshisen` in the current network namespace.
+Separately, `offload_policy: enforce` can remove offload rules and flowtables
+across tables, including `inet fw4`.
+
+**Upgrading from v0.3.1 or another unmarked release?** Read [Upgrade](#upgrade)
+before running package scripts. The ownership checks below apply to builds
+with the new marked hook and boot guard. The v0.3.1 download example predates them.
 
 ## Supported platforms
 
@@ -36,8 +41,9 @@ if missing:
 
 ### Required utilities
 
-- `nft` (nftables userspace) — the daemon executes it to install/list/
-  clean its table.
+- The `nft` and kernel combination must support `nft -a list ruleset` with
+  comments and table handles, exclusive creation and strict deletion by table
+  handle in atomic batches. Check support in an isolated namespace before use.
 - For `--interface` validation, the OS network interface list
   (no extra package).
 
@@ -195,8 +201,8 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now goshisen
 ```
 
-The service uses `Restart=always` — after a crash the daemon restarts
-and reinstalls its hook (fail-closed by design).
+With `Restart=always`, every restart repeats the ownership checks. Stop the
+service to interrupt repeated refusals while investigating.
 
 ### Hardening (F-02)
 
@@ -259,39 +265,61 @@ behaviour justifies; check the current exposure with
 - **Verify**: `systemd-analyze verify deployments/systemd/goshisen.service`
   and `systemd-analyze security goshisen.service`, then
   `sudo systemctl start goshisen` and
-  `nft list table inet goshisen`.
-
-Hardening does not change the fail-closed model: on a crash systemd
-restarts the daemon while the kernel keeps dropping traffic until the
-hook is reinstalled and the queue rebound.
+  `sudo ip netns exec gsh_fw nft -a list ruleset`.
 
 ## Safe firewall activation
 
-The daemon is fail-closed by default: an empty policy or an unstarted
-daemon drops all traffic. To activate safely:
+Reserve `inet goshisen` for one daemon per network namespace. Keep all
+independent writers off the table. The namespace lock coordinates the daemon
+and cleanup, but cannot stop an external edit. An in-place change between
+inspection and deletion can keep the same handle and be lost. If exclusive
+administration is impossible, keep the daemon stopped and protect forwarding
+independently.
 
-1. Start with a permissive policy first (e.g. ACCEPT all) and verify
-   the API is reachable, then apply the restrictive policy via the API
-   (`PUT /v1/policy`) or reload.
-2. On any error, the previous policy stays active; the daemon never
-   silently fails open.
+Validate the intended policy before starting. Keep traffic isolated or use an
+independent firewall until you have verified enforcement. A surviving queue
+rule without a listener drops matching traffic. Without the hook, remaining
+rules govern forwarding. Startup refusal alone blocks no packets.
 
 ## Upgrade
 
-1. Download and verify the new release binaries as above.
-2. Stop the service: `sudo systemctl stop goshisen`.
-3. Replace the binary: `sudo install -m 0755 ... /usr/local/bin/goshisen`.
-4. Start and verify: `sudo systemctl start goshisen`; check
-   `goshisen --version` and the health API.
-
-The durable policy store (`/var/lib/goshisen`) survives upgrades; the
-current active policy is reapplied on restart.
+1. Verify the new binary and keep the previous one. **Before any package
+   action**, review outgoing and incoming scripts, especially automatic
+   cleanup and restart. Older versions can overwrite or delete a table by
+   name. Back up the configuration and durable store (`/var/lib/goshisen`).
+2. Protect forwarding independently or isolate traffic. Pause supervisors,
+   boot scripts and all other writers to the target. Stop the daemon
+   (`sudo systemctl stop goshisen` for systemd) and wait for exit.
+3. Work in the daemon's network namespace throughout. For the shipped unit
+   prefix commands with `sudo ip netns exec gsh_fw`. Inspect `nft -a list
+   ruleset`. A failed or incomplete listing cannot establish absence. If
+   present, save `nft -a list table inet goshisen` securely. Check the
+   namespace, nonzero **table** handle, full contents and provenance against
+   your installation records, release and configuration.
+4. Leave a verified supported marked table or guard for the daemon to refresh.
+   **Legacy migration is manual and offline.** For a confirmed unmarked daemon
+   table or old OpenWrt drop guard, explicitly authorize retirement of that
+   single instance. Immediately repeat the inspection. Any change voids
+   approval. Only if everything still matches, manually run
+   `nft delete table inet handle H` with the verified table handle in place of
+   `H`. Confirm absence with a fresh successful ruleset listing. Never delete
+   by name, add markers, run blind cleanup or rely on a matching shape. If
+   unsure, leave the table intact and contact its owner.
+5. Install the verified binary. Start it once under maintenance control,
+   against absence for a legacy migration. Verify the marked table, active
+   policy, offload state, both queue listeners in
+   `/proc/net/netfilter/nfnetlink_queue`, and allowed **and** denied IPv4 and
+   IPv6 traffic. Check `/readyz` if enabled. Resume supervision and remove
+   temporary protection only after these checks pass.
 
 ## Rollback
 
-1. Keep the previous release archive (checksums verified).
-2. Stop, install the previous binary, start — same as upgrade.
-3. Verify version output matches the rolled-back release.
+If verification fails, retain protection, stop the daemon and inspect again.
+Restore the reviewed backup only under exclusive control after resolving any
+collision. Never replay a whole ruleset over unrelated tables. Before running
+older scripts or binaries, repeat the protected review above and confirm they
+can safely operate on the target. Never use a downgrade to resolve a conflict.
+Repeat the traffic and queue checks after rollback.
 
 ## Troubleshooting
 
@@ -303,29 +331,28 @@ current active policy is reapplied on restart.
   is wrong or not up; use `--interface` with a real interface.
 - **Queue overflow warnings** — the daemon logs rate-limited warnings
   when kernel queue drops occur; see `docs/user-guide.md` for settings.
-- **Firewall appears to block everything** — verify the daemon is
-  running (`systemctl status goshisen`), the hook is installed
-  (`nft list table inet goshisen`), and the policy default action is
-  ACCEPT if that is intended.
+- **`refusing to write table inet goshisen`** — enforcement is unconfirmed.
+  Check the namespace, permissions and complete ruleset before retrying. Leave
+  empty, foreign or mixed tables to their owner. See [Upgrade](#upgrade) for
+  legacy tables and [Hook drift](user-guide.md#hook-drift) for runtime failures.
 
 ## Safe removal
 
-```bash
-sudo systemctl stop goshisen
-sudo rm /usr/local/bin/goshisen
-sudo rm -rf /etc/goshisen /var/lib/goshisen
-sudo systemctl disable goshisen 2>/dev/null || true
-sudo rm /etc/systemd/system/goshisen.service
-sudo systemctl daemon-reload
-```
-
-The hook (nftables table) is not removed on daemon shutdown — by
-design the daemon leaves the hook in place for fail-closed behavior.
-Remove it explicitly with:
+Protect forwarding independently and save the configuration and policy store.
+Stop supervision and wait for the daemon to exit. Shutdown leaves the hook
+installed. With an ownership-aware binary and the shipped unit, run
 
 ```bash
-sudo goshisen hook cleanup
+sudo systemctl disable --now goshisen
+sudo ip netns exec gsh_fw goshisen hook cleanup
+sudo ip netns exec gsh_fw nft -a list ruleset
 ```
+
+Cleanup fails immediately while the daemon holds the network namespace lock.
+It accepts proven absence and deletes only a verified instance by handle.
+On error, keep protection and investigate before proceeding. Confirm the
+remaining rules and traffic before removing the binary, unit and temporary
+protection. Retain backups for rollback.
 
 ## Reproducing a release apk
 

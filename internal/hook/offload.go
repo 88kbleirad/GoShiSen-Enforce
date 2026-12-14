@@ -429,6 +429,18 @@ func DisableFlowOffloadContext(ctx context.Context) FlowOffloadReport {
 	if len(rules) == 0 && len(tables) == 0 {
 		return FlowOffloadReport{State: FlowOffloadDisabled}
 	}
+	// The offload policy never authorizes mutations of the reserved hook
+	// table. Refuse the entire operation if its target list overlaps.
+	for _, r := range rules {
+		if r.family == "inet" && r.table == Table {
+			return FlowOffloadReport{State: FlowOffloadFailed, Active: true, Detail: "refusing offload rule deletion in inet goshisen"}
+		}
+	}
+	for _, t := range tables {
+		if t.family == "inet" && t.table == Table {
+			return FlowOffloadReport{State: FlowOffloadFailed, Active: true, Detail: "refusing flowtable deletion in inet goshisen"}
+		}
+	}
 	prog := disableProgram(rules, tables)
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(prog)
@@ -448,6 +460,9 @@ func DisableFlowOffloadContext(ctx context.Context) FlowOffloadReport {
 			Active: true,
 			Detail: "disable applied but offload still present: " + rep.Detail,
 		}
+	}
+	if rep.State == FlowOffloadUnknown {
+		return rep
 	}
 	return FlowOffloadReport{State: FlowOffloadDisabled, Detail: "flow offload disabled"}
 }

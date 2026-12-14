@@ -259,8 +259,8 @@ lại và queue được bind lại.
 
 ## Kích hoạt tường lửa an toàn
 
-Daemon fail-closed theo mặc định: chính sách rỗng hoặc daemon chưa
-khởi động sẽ DROP mọi lưu lượng. Để kích hoạt an toàn:
+Chính sách DROP chỉ áp dụng cho gói đi qua queue. Nếu chưa có hook,
+việc daemon từ chối khởi động không chặn chuyển tiếp. Để kích hoạt an toàn:
 
 1. Bắt đầu với chính sách cho phép trước (vd: ACCEPT tất cả) và xác
    minh API truy cập được, sau đó áp dụng chính sách hạn chế qua API
@@ -269,6 +269,23 @@ khởi động sẽ DROP mọi lưu lượng. Để kích hoạt an toàn:
    giờ âm thầm fail open.
 
 ## Nâng cấp
+
+**Thay đổi không tương thích từ R7.** Bảng `inet goshisen` rỗng, không có
+nhãn (kể cả bản v0.3.1), lẫn nhãn hoặc không đọc được sẽ không được thay
+tự động. Đừng thử ép bằng cách khởi động lại. Chỉ một bên được quản lý bảng.
+
+1. Cô lập lưu lượng hoặc dùng lớp bảo vệ chuyển tiếp độc lập. Dừng trình giám sát,
+   daemon và mọi công cụ ghi vào bảng trong đúng network namespace.
+2. Sao lưu `nft -a list table inet goshisen`. Đối chiếu chủ sở hữu, handle và
+   toàn bộ nội dung với phiên bản và cấu hình cũ. Nếu chưa rõ, giữ nguyên bảng.
+3. Chỉ khi người vận hành đã xác nhận và phê duyệt riêng lần chuyển đổi này,
+   kiểm tra lại ngay rồi tự gỡ bảng cũ bằng `nft delete table inet handle H`
+   với H vừa xác minh. Mọi thay đổi đều huỷ phê duyệt. Không dùng cleanup cũ.
+4. Khởi động bản mới khi bảng không còn. Kiểm tra cả luồng cho phép và từ chối
+   trên IPv4 và IPv6 trước khi bỏ bảo vệ. Nếu lỗi, giữ bảo vệ và phục hồi bản
+   sao đã kiểm tra. Khi hạ cấp, rà soát trước các script cũ có thể xoá theo tên.
+
+Với bảng đã có nhãn hợp lệ:
 
 1. Tải và xác minh nhị phân phát hành mới như trên.
 2. Dừng dịch vụ: `sudo systemctl stop goshisen`.
@@ -304,6 +321,7 @@ chính sách đang hoạt động được áp dụng lại khi khởi động l
 
 ```bash
 sudo systemctl stop goshisen
+sudo goshisen hook cleanup || exit 1
 sudo rm /usr/local/bin/goshisen
 sudo rm -rf /etc/goshisen /var/lib/goshisen
 sudo systemctl disable goshisen 2>/dev/null || true
@@ -311,13 +329,8 @@ sudo rm /etc/systemd/system/goshisen.service
 sudo systemctl daemon-reload
 ```
 
-Hook (bảng nftables) không bị gỡ khi daemon tắt — theo thiết kế
-daemon để hook ở nguyên để có hành vi fail-closed. Gỡ nó một cách
-tường minh với:
-
-```bash
-sudo goshisen hook cleanup
-```
+Cleanup chỉ gỡ bảng đã xác minh sau khi daemon dừng. Nếu có xung đột, giữ
+nguyên bảng và liên hệ chủ sở hữu trước khi tiếp tục.
 
 ## Tái tạo apk phát hành
 

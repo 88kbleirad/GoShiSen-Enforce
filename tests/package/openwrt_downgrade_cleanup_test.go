@@ -175,7 +175,7 @@ func TestOpenWrtDocsDowngradeProcedure(t *testing.T) {
 	if !strings.Contains(s, "unlink /etc/rc.d/S12goshisen-boot") {
 		t.Fatal("docs must document the unlink rescue for dangling guard links")
 	}
-	if !strings.Contains(s, "rc.d links (verified)") {
-		t.Fatal("docs must state uninstall removes all four rc.d links")
+	if !strings.Contains(s, "all four rc.d links") || !strings.Contains(s, "stops the service before guarded cleanup") {
+		t.Fatal("document rc.d cleanup and stop-before-cleanup ordering")
 	}
 }

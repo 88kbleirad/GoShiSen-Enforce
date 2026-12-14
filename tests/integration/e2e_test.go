@@ -590,10 +590,7 @@ func TestHookCleanupScope(t *testing.T) {
 	buildProbe(t)
 	runLab(t, true)
 	defer runLab(t, false)
-	startFirewall(t, `
-version: 1
-rules: []
-`)
+	d := startDriftDaemon(t, driftDaemonArgs(t, firewallPolicy(t, denyAllPolicyDoc))...)
 
 	// A foreign table with a rule; must survive cleanup.
 	foreign := `
@@ -612,16 +609,12 @@ table ip gsh_foreign {
 		}
 	}
 
-	// Run `goshisen hook cleanup` inside the router namespace.
-	bin := filepath.Join(t.TempDir(), "goshisen")
-	{
-		cmd := exec.Command("go", "build", "-o", bin, "./cmd/goshisen")
-		cmd.Dir = repoRoot(t)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("build daemon: %v: %s", err, out)
-		}
-	}
-	if out, err := runNs(t, "gsh_fw", bin, "hook", "cleanup"); err != nil {
+	// Even a verified hook must survive cleanup while its writer is live.
+	before := ownershipSnapshot(t)
+	ownershipCLI(t, "", false, "hook", "cleanup")
+	before.assertUnchanged(t)
+	d.stop(t)
+	if out, err := runNs(t, "gsh_fw", d.bin, "hook", "cleanup"); err != nil {
 		t.Fatalf("hook cleanup: %v (%s)", err, out)
 	}
 

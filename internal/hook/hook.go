@@ -2,14 +2,12 @@
 // forward filter chain (default drop, queue TCP/UDP) plus optional NAT
 // chains (dstnat: DNAT; srcnat: MASQUERADE). The entire ruleset is
 // applied as one transaction via a single `nft -f` program, so a failed
-// apply changes nothing (automatic rollback). Only the table `inet
-// goshisen` is ever touched; no other table is listed, flushed, or
-// modified.
+// apply changes nothing (automatic rollback). Hook management reads the
+// namespace ruleset and mutates only the inspected inet goshisen table.
 package hook
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/netip"
 	"os/exec"
@@ -17,12 +15,6 @@ import (
 
 	"github.com/88kbleirad/GoShiSen-Enforce/internal/config"
 )
-
-// runNft runs nft with args and returns its combined output. It is a var so
-// tests can exercise the failure paths without a kernel.
-var runNft = func(args ...string) ([]byte, error) {
-	return exec.Command("nft", args...).CombinedOutput() // #nosec G204 -- fixed binary "nft"; every call site passes a literal verb list plus the constant table name, never operator input
-}
 
 // Table is the nftables table name the application owns.
 const Table = "goshisen"
@@ -139,34 +131,31 @@ func Build(rs Ruleset) string {
 	return b.String()
 }
 
-// InstallContext replaces the application-owned ruleset atomically in the
-// current network namespace, killed when ctx is done: a wedged `nft` must not
-// outlive the daemon or block shutdown, and a command killed by the context
-// applies nothing (the program is one transaction). The caller decides the
-// bound — startup passes the process's signal context (no deadline: the
-// process is not ready until the install returns), the runtime reconciler a
-// 5 s one.
-//
-// The program is a single transaction: re-create the table (idempotent;
-// absent is normal) and define the whole ruleset. If any line fails, the
-// kernel applies none of it — the previous ruleset (or its absence) is
-// preserved untouched. Only the table `inet goshisen` is ever touched.
-func InstallContext(ctx context.Context, rs Ruleset) error {
-	if _, err := exec.LookPath("nft"); err != nil {
-		return fmt.Errorf("hook: nft binary not found in PATH: %w", err)
-	}
+// InstallContext submits a conditional batch. A handle identifies an instance,
+// not its contents. Administrators must exclude concurrent in-place edits.
+func InstallContext(ctx context.Context, rs Ruleset, state HookState, handle uint64) error {
 	var b strings.Builder
-	fmt.Fprintf(&b, "add table inet %s\n", Table)
-	fmt.Fprintf(&b, "delete table inet %s\n", Table)
+	switch {
+	case state == HookAbsent && handle == 0:
+	case (state == HookIntact || state == HookModified) && handle != 0:
+		fmt.Fprintf(&b, "delete table inet handle %d\n", handle)
+	default:
+		return fmt.Errorf("hook: refusing unverified install (%s, handle %d)", state, handle)
+	}
+	b.WriteString("create ")
 	b.WriteString(Build(rs))
+	return applyBatch(ctx, b.String())
+}
+
+func applyBatch(ctx context.Context, program string) error {
 	cmd := exec.CommandContext(ctx, "nft", "-f", "/dev/stdin")
-	cmd.Stdin = strings.NewReader(b.String())
+	cmd.Stdin = strings.NewReader(program)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return fmt.Errorf("hook: nft install aborted: %w (no changes applied)", ctxErr)
+			return fmt.Errorf("hook: nft interrupted, reinspect before retry: %w", ctxErr)
 		}
-		return fmt.Errorf("hook: nft install failed (no changes applied): %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("hook: conditional nft transaction failed: %w: %.512s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }
@@ -181,30 +170,6 @@ func Verify() error {
 	// nft >= 1.1 prints "queue to N"; older prints "queue num N".
 	if !strings.Contains(string(out), "queue num") && !strings.Contains(string(out), "queue to") {
 		return fmt.Errorf("hook: table %s exists but queue rule not found", Table)
-	}
-	return nil
-}
-
-// Cleanup removes the application-owned table entirely (best-effort).
-// This is the only cleanup path; it never touches other tables.
-func Cleanup() error {
-	if _, err := exec.LookPath("nft"); err != nil {
-		return fmt.Errorf("hook: nft binary not found in PATH: %w", err)
-	}
-	// A missing table means there is nothing to remove, so cleanup stays
-	// idempotent. Check first: `nft delete` on an absent table exits
-	// non-zero, which must not be reported as a real failure (the operator
-	// uses this to confirm the hook is gone). Any other listing error is
-	// surfaced.
-	if _, err := runNft("list", "table", "inet", Table); err != nil {
-		var ee *exec.ExitError
-		if errors.As(err, &ee) {
-			return nil
-		}
-		return fmt.Errorf("hook: cleanup: %w", err)
-	}
-	if out, err := runNft("delete", "table", "inet", Table); err != nil {
-		return fmt.Errorf("hook: delete table inet %s: %w: %s", Table, err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

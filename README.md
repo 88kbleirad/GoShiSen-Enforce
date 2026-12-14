@@ -8,7 +8,7 @@
 
 - **Fail-closed by design**: the NFQUEUE backend never sets `NFQA_CFG_F_FAIL_OPEN`, so queue overflow or a missing listener never bypasses the firewall.
 - **Flow-offload aware**: software/hardware flow offloading makes established flows skip the queue entirely; the daemon detects it, warns, exposes `goshisen_flow_offload_active`, and `offload_policy` can refuse to start or hold readiness while the gap exists. See [Residual gaps](SECURITY.md#residual-gaps) and [`docs/design/offload-observability.md`](docs/design/offload-observability.md).
-- **Hook drift detected and repaired**: nothing in the kernel announces the loss of `table inet goshisen`, so the daemon re-reads it every 10 s (the same pass the offload check makes) and holds `/readyz` at 503 while it is absent, edited, or not provably the daemon's own (`goshisen_hook_present`); absent/modified tables are reinstalled atomically and verified, a table holding anything the daemon cannot prove is its own is reported and never overwritten. See [`docs/design/phase4-f1-contract.md`](docs/design/phase4-f1-contract.md).
+- **Hook ownership and repair.** Reserve `inet goshisen` for one daemon per network namespace. Startup refuses conflicts and unverifiable listings. Runtime checks every 10 s and repairs absence or recognized drift. An external in-place edit can still be lost. Refusal alone cannot block forwarding. See [Hook drift](docs/user-guide.md#hook-drift) and the [offline migration procedure](docs/installation.md#upgrade) for v0.3.1 and other unmarked tables.
 - **Policy engine + stateful filtering** over NFQUEUE and kernel conntrack. Atomic, durable policy publishes (SIGHUP and REST API) and `policy dry-run` / `policy simulate` previews.
 - **NAT** via nftables (DNAT and MASQUERADE under `nat:` in the config), applied as a single `nft -f` transaction that touches only `table inet goshisen`. The policy engine sees the post-DNAT destination and pre-MASQUERADE source (`docs/design/architecture.md` §8.2).
 - **Queue overflow monitoring**: `goshisen_queue_overflow_total{cause}` metric plus rate-limited warnings. Tune depth with `queue_maxlen` (default 1024).
@@ -17,7 +17,7 @@
 
 ## OpenWrt
 
-The `openwrt/` SDK-built `.apk` adds a fail-closed NFQUEUE enforcement layer after firewall4 on the forward path; it never replaces firewall4, never modifies fw4's tables, and never NATs. Install, UCI options, lifecycle, recovery and upgrade (incl. the upgrade-hook fix, issue #57): `docs/openwrt.md`. CLI binaries, upgrade and rollback: `docs/installation.md`.
+In `openwrt` scope the queue follows firewall4 on the forward path and firewall4 owns NAT. Hook operations preserve `inet fw4`. Separately, `offload_policy=enforce` can remove flow rules and flowtables across tables including `inet fw4`. See [OpenWrt installation, boot and recovery](docs/openwrt.md).
 
 ## Quick start
 

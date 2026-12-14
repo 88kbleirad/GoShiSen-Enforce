@@ -63,7 +63,7 @@ func TestParseFlagsAfterCommandIgnored(t *testing.T) {
 func TestParseHookSubcommand(t *testing.T) {
 	// Regression: `hook cleanup` must parse its subcommand; otherwise the
 	// daemon silently runs `hook status` instead of deleting the table.
-	for _, sub := range []string{"status", "cleanup"} {
+	for _, sub := range []string{"status", "cleanup", "guard"} {
 		o, err := Parse([]string{"hook", sub}, &bytes.Buffer{})
 		if err != nil {
 			t.Fatalf("Parse hook %s: %v", sub, err)
@@ -106,6 +106,7 @@ func TestValidateCommand(t *testing.T) {
 		{"hook", "", false},
 		{"hook", "status", false},
 		{"hook", "cleanup", false},
+		{"hook", "guard", false},
 		{"hook", "what", true},
 		{"run", "", true},
 	}

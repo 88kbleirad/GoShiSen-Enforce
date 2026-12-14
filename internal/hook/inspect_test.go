@@ -148,11 +148,11 @@ func TestInspectHookClassifies(t *testing.T) {
 			detail: "not in the ruleset",
 		},
 		{
-			name:   "modified: empty table",
-			text:   "table inet goshisen {\n}\n",
+			name:   "conflict: empty table",
+			text:   "table inet goshisen { # handle 1\n}\n",
 			want:   filter,
-			state:  HookModified,
-			detail: `chain "forward" is missing`,
+			state:  HookConflict,
+			detail: "empty table",
 		},
 		{
 			name:   "modified: IPv4 queue rule deleted",
@@ -192,11 +192,11 @@ func TestInspectHookClassifies(t *testing.T) {
 			detail: "conntrack rule is missing",
 		},
 		{
-			name:   "modified: conntrack rule no longer matches on ct state",
+			name:   "conflict: conntrack marker on counter only",
 			text:   strings.Replace(healthyRuleset, "ct state { invalid, established, related, new, untracked } counter", "counter", 1),
 			want:   filter,
-			state:  HookModified,
-			detail: "no longer activates connection tracking",
+			state:  HookConflict,
+			detail: "inappropriate role",
 		},
 		{
 			name:   "modified: a DNAT rule deleted",
@@ -265,7 +265,10 @@ func TestInspectHookClassifies(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			state, detail := InspectHook(tc.text, tc.want)
+			state, detail, handle := InspectHook(tc.text, tc.want)
+			if (handle != 0) != (tc.state == HookModified || tc.state == HookIntact) {
+				t.Errorf("unexpected handle %d for %s", handle, tc.state)
+			}
 			if state != tc.state {
 				t.Fatalf("InspectHook = %s (%s), want %s", state, detail, tc.state)
 			}
@@ -315,7 +318,7 @@ func TestHookStateString(t *testing.T) {
 // the application table: every other table in the ruleset may be unmarked.
 func TestInspectHookIgnoresForeignTables(t *testing.T) {
 	text := healthyRuleset + "table inet fw4 { # handle 77\n\tchain forward { # handle 1\n\t\tcounter accept # handle 2\n\t}\n}\n"
-	if state, detail := InspectHook(text, wantNAT()); state != HookIntact {
+	if state, detail, _ := InspectHook(text, wantNAT()); state != HookIntact {
 		t.Fatalf("InspectHook = %s (%s), want intact: a foreign table must not make ours a conflict", state, detail)
 	}
 }

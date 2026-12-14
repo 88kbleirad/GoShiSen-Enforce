@@ -202,8 +202,11 @@ Xác minh với `goshisen_packets_by_state_total{state="invalid"}`.
 
 ## Phục hồi (LAN→WAN bị chặn)
 
-Hook được cố ý để nguyên khi daemon dừng, nên việc forward vẫn bị chặn
-(fail-closed) thay vì được phép im lặng.
+S12 gọi `goshisen hook guard` để tạo độc quyền chain `forward` có chính sách
+DROP và nhãn `goshisen:boot-v1`. S90 thay bảng đã xác minh bằng một giao dịch
+nguyên tử theo handle. Nếu không có hook, từ chối khởi động không ngăn chuyển
+tiếp. Khi daemon dừng, chỉ lưu lượng đến queue không có listener hoặc gặp
+chính sách DROP còn lại mới bị chặn theo cơ chế này.
 
 **Thiếu cấu hình (`/etc/config/goshisen` không tồn tại/bị xoá) chặn
 forward.** Script init xem cấu hình thiếu là "dịch vụ tắt" và từ chối
@@ -228,8 +231,8 @@ Các lựa chọn phục hồi, theo thứ tự:
 # 1. Khởi động/khởi động lại dịch vụ (ưu tiên)
 /etc/init.d/goshisen start
 
-# 2. Gỡ hook để chỉ firewall4 điều hành forward
-goshisen hook cleanup
+# 2. Dừng daemon trước khi gỡ hook đã xác minh
+/etc/init.d/goshisen stop && goshisen hook cleanup
 
 # 3. Tắt dịch vụ vĩnh viễn
 uci set goshisen.main.enabled='0'; uci commit goshisen
@@ -239,14 +242,15 @@ uci set goshisen.main.enabled='0'; uci commit goshisen
 
 ## Nâng cấp và gỡ bỏ
 
-- **Nâng cấp** (`apk add` rN mới hơn): daemon đang chạy giữ chính sách
-  trong bộ nhớ; bind queue và hook vẫn ở nguyên, nên không có cửa sổ
-  fail-open. Khởi động lại dịch vụ để chạy nhị phân mới. Cấu hình người
-  dùng (`/etc/config/goshisen`, `/etc/goshisen/policy.yaml`) được giữ
-  như conffile; gói ghi tệp `.apk-new` khi mặc định đi kèm khác.
-- **Gỡ bỏ** (`apk del goshisen`): `prerm` chạy `goshisen hook cleanup`
-  và dừng dịch vụ, nên bảng do ứng dụng sở hữu bị xoá và forward không
-  bị chặn bởi quy tắc queue mồ côi.
+- **Nâng cấp** cần [chuyển đổi ngoại tuyến](installation.md#nâng-cấp) nếu
+  còn bảng hoặc guard không nhãn. Duy trì bảo vệ độc lập, xác nhận nguồn gốc
+  và phê duyệt thủ công trước khi gỡ. Script khởi động lại không cấp quyền này.
+- **Gỡ bỏ** (`apk del goshisen`) yêu cầu dừng dịch vụ trước khi kiểm tra và
+  gỡ theo handle. Bảng xung đột được giữ lại. Khi hạ cấp hãy kiểm tra cả
+  script của gói cũ và tắt guard theo hướng dẫn trên.
+- Chỉ một bên quản lý `inet goshisen`. Handle không phát hiện sửa đổi tại chỗ.
+  Không can thiệp bảng này khi dịch vụ hoạt động. Hook không sửa `inet fw4`.
+  Riêng `offload_policy=enforce` có thể gỡ đối tượng offload ở bảng khác.
 
 ## Ký
 

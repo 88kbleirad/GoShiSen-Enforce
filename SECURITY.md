@@ -15,9 +15,8 @@ Include: affected version or commit, a description, reproduction steps, and the 
 
 ## Scope notes for reviewers
 
-- The daemon runs as **root** (or with `CAP_NET_ADMIN`/`CAP_NET_RAW`) inside a dedicated network namespace; it modifies only the app-owned nftables table `inet goshisen` in the current namespace and never touches the host firewall.
-- Fail-closed behavior is a core property: a stopped, crashed, or overloaded engine (queue overflow) must result in dropped traffic, never bypassed traffic. The backend never sets `NFQA_CFG_F_FAIL_OPEN`.
-- **Startup failure is not a drop.** If the hook cannot be installed — no `nft` binary, or the `nfnetlink_queue`/`nft_queue` kernel modules are missing — the daemon exits before it serves (`internal/app/app.go:391-393`) and leaves **no** `inet goshisen` table: there is **no enforcement**, which is not the same as the fail-closed drop above. Firewall4 (OpenWrt scope) or the host's own rules stay in charge. Check with `nft list table inet goshisen` (no output = the hook is not loaded). When the queue bind fails *after* the hook was installed (`internal/app/app.go:408-410`) the daemon also exits, but the installed hook stays and queued packets are dropped.
+- Run the daemon as root or with `CAP_NET_ADMIN`/`CAP_NET_RAW` in the intended network namespace. Hook writes target only `inet goshisen`. Offload disable has separate authority across tables.
+- **Startup failure does not guarantee a drop.** A pre-write refusal exits before binding and leaves any existing hook in place. Without a hook, remaining rules decide forwarding. If binding fails after installation, surviving queue rules without listeners drop matching traffic.
 - The API binds to loopback by default; administrative mutations require a bearer token that is never accepted via argv, never logged, and redacted in `config show`.
 - Metric labels are bounded enums; no IPs, ports, or flow IDs appear as labels.
 - Reports about the design (not only the code) are welcome against `docs/design/architecture.md`.
@@ -33,10 +32,9 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   queue `100`, IPv6 queue `101`) and decided by policy before it is
   forwarded. A DROP verdict drops the packet; ACCEPT lets firewall4
   continue.
-- **Fail-closed in every state**: daemon stopped, crashed, crash-
-  looping, queue overflow, malformed packet, or missing conntrack
-  attributes all result in DROP (never ACCEPT). `NFQA_CFG_F_FAIL_OPEN`
-  is never set; the nft queue rule never uses `bypass`.
+- **Packets that reach the queue rule fail closed** on daemon stop,
+  crash, missing listener or queue overflow. The backend never requests
+  `NFQA_CFG_F_FAIL_OPEN` and the queue rule never uses `bypass`.
 - **Router-local traffic** (SSH to the router, LuCI, DNS, DHCP) never
   traverses the forward hook, so management stays reachable even when
   forwarding is fully blocked.
@@ -68,7 +66,7 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   richer `goshisen_flow_offload_state`), re-checked every 10 s.
   `offload_policy` decides what happens to that gap: `warn` (default)
   only reports; `refuse` aborts startup before the hook is installed
-  (fail-closed by absence, system untouched); `readiness` keeps
+  without providing a packet verdict. The `readiness` mode keeps
   enforcing but keeps `/readyz` at 503 while offloading is active; and
   `enforce` actively deletes the detected flow-offload objects at
   startup — and refuses to start when the delete does not take effect,
@@ -89,45 +87,33 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
   that rely on GoShiSen enforcement.
-- **Hook drift is detected and repaired, never prevented**: nothing in the
-  kernel announces that `table inet goshisen` was removed, so `nft delete
-  table inet goshisen`, a ruleset-wide `nft flush ruleset`, or an operator or
-  tool editing the table takes enforcement away while the daemon keeps
-  running. The daemon re-reads the ruleset every 10 s — the read the
-  flow-offload check already made, one `nft -a list ruleset`, no extra
-  process — and classifies its own table: **intact**, **absent**,
-  **modified**, an **ownership conflict**, or **unverifiable**. Ownership is
-  proven by a marker comment (`comment "goshisen:<role>-v1"`) on every chain
-  and rule the daemon writes. Absent and modified tables hold `/readyz` at 503
-  and are repaired with one atomic re-install whose result is verified by a
-  second read before readiness may return; the repair is bounded (backoff to a
-  300 s ceiling, 20 consecutive failures suspend it, a 5 s command timeout,
-  rate-limited logs). An ownership conflict — any chain, rule or set in the
-  table without a known marker, or a marker this binary does not know — and an
-  unverifiable read are reported and **never written**: the daemon does not
-  overwrite what it cannot prove is its own. **This is detection and repair,
-  not prevention**: while the table is gone, packets are not queued at all and
-  the remaining rules decide them — fail-open in `openwrt` scope (the
-  application chain's policy is `accept`), fail-closed only for traffic a
-  surviving `policy drop` still catches in `forward-all` scope. `/readyz` 503
-  stops the daemon from *claiming* an intact enforcement path; it prevents no
-  packet from being forwarded. The 10 s cadence is a design parameter, not a
-  bound: detection costs an interval plus the command, and repair is unbounded
-  while it keeps failing (the cap hands the problem back to the operator).
-  Readiness reflects the **last** evaluation and the daemon looks once per interval,
-  so for up to 10 s after a drift `/readyz` can still answer 200 from the previous,
-  intact ruleset: detection costs an interval plus the command, which is what makes
-  the 503 a report rather than a guard. Metrics: `goshisen_hook_present`,
-  `goshisen_hook_reconcile_total{outcome}`.
-  **One exception, recorded as R7**: the *startup* install replaces the table
-  unconditionally — that is the migration path from pre-marker releases, and
-  before its first read this binary cannot tell a legacy unmarked table (which it
-  owns by convention) from a stranger's table of the same name. The runtime
-  reconciler never writes a table it cannot prove is its own; gating startup needs
-  a legacy-vs-foreign discriminator and is an open maintainer decision.
-  States, investigations and the explicit non-guarantees:
-  `docs/design/phase4-f1-contract.md`; the privileged regression suite is
-  `tests/integration/hook_drift_test.go`.
+- **Hook ownership** in builds with the [R7 checks](docs/design/phase4-f1-contract.md)
+  requires a complete ruleset listing and recognized chain and rule markers
+  in their supported roles, or the exact marked OpenWrt guard. Empty, mixed,
+  unknown and unmarked tables are conflicts, including v0.3.1 and legacy
+  drop guards. Startup checks before automatic offload changes and again
+  immediately before installation. Automatic offload disable excludes a
+  conflicting target even at runtime. `allow_bypass` cannot override ownership.
+  A conflict or unverifiable read withholds the hook write. Follow the
+  [offline migration procedure](docs/installation.md#upgrade) only after
+  establishing provenance and arranging independent forwarding protection.
+- **Exclusive administration is required.** Reserve the table for one daemon
+  per network namespace. The daemon and cleanup share a nonblocking exclusive
+  lock. Independent tools can copy markers or change the table. Exclusive
+  creation rejects a competing creator. Strict deletion by handle rejects a
+  replacement with a different handle. An in-place edit between the last
+  inspection and deletion can retain the handle and be lost. The CLI batch
+  has no ruleset generation precondition. If you cannot exclude other writers,
+  keep automatic replacement offline.
+- **Hook drift** is checked every 10 s with `nft -a list ruleset`. Absence
+  or drift with valid markers permits atomic repair and fresh verification.
+  Failed verification after installation allows serving surviving queues
+  with hook readiness down. Conflicts and unreadable listings also hold
+  `/readyz` at 503 and `goshisen_hook_present` at 0 while running. Readiness
+  reflects the last observation. No deadline for detection or repair is
+  guaranteed. Without queue rules a surviving `forward-all` chain can still
+  drop traffic while `openwrt` can pass traffic accepted by fw4. See
+  [Hook drift](docs/user-guide.md#hook-drift) for limits and recovery.
 - **Policy recovery is deny-first**: the durable active policy is
   authoritative. The configured `policy_file` decides only when the store is
   genuinely empty (first initialization); if the store is unusable —
@@ -149,26 +135,20 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - **Stateful IPv6**: on kernels whose `nfnetlink_queue` does not
   deliver conntrack attributes for IPv6, IPv6 packets arrive as INVALID
   and are dropped (fail-closed). Stateless IPv6 rules still work.
-- **Boot window**: before the daemon starts (START=90, after firewall),
-  only firewall4's own policy applies. During startup the hook is
-  installed before the queue binds, so that sub-window is fail-closed.
-- **SIGTERM / service stop**: the hook is intentionally left in place
-  (fail-closed), so a stopped service blocks forwarding until the hook
-  is removed (`goshisen hook cleanup`) or the service restarts. This is
-  by design; see `docs/openwrt.md#recovery-lanwan-blocked` for the exact recovery
-  commands.
-- **uninstall**: `apk del goshisen` runs `hook cleanup` (prerm), so
-  removal does not leave an orphaned queue rule that blocks forwarding.
+- **OpenWrt boot and stop.** When enabled, S12 uses `goshisen hook guard`
+  to create a marked drop guard on proven absence. A failed guard gives no
+  forwarding assurance. S90 replaces a verified guard atomically. Stop leaves
+  the table installed. Wait for exit before `goshisen hook cleanup`. Removal
+  can leave a blocking table after refusal. Inspect the result and follow
+  [OpenWrt recovery](docs/openwrt.md#recovery-lanwan-blocked).
 
-### Security invariants (pinned by tests)
+### Security invariants
 
 - `NFQA_CFG_F_FAIL_OPEN` never requested.
 - Parser never panics on arbitrary input (`FuzzParse`, `FuzzParseAttrs`).
-- The hook touches only the app-owned `inet goshisen` table; firewall4
-  and other tables are never listed, flushed, or modified. Ownership is proven
-  by marker comments, and a table holding anything without a known marker is
-  reported (`/readyz` 503, `goshisen_hook_present 0`) and never written
-  (`internal/hook/inspect_test.go`, `internal/app/hook_drift_test.go`).
+- Hook inspection reads the whole ruleset. Hook transactions never flush
+  unrelated state or delete by name. The separate `offload_policy=enforce`
+  option can remove offload rules and flowtables even in `inet fw4`.
 - Metric label cardinality bounded; no addresses or flow IDs as labels.
 - Recovery never widens: `internal/app/recovery_test.go` pins deny-first on
   every corruption class (and the privileged IPv4/IPv6 lab tests prove it

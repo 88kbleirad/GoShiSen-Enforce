@@ -42,6 +42,8 @@ COMMANDS:
                 action change. Reads the store, writes nothing
   hook status   Print whether the app-owned nftables table (inet goshisen)
                 is installed. Read-only, no changes
+  hook guard    Install the early boot drop guard only on verified absence
+                of inet goshisen. Requires CAP_NET_ADMIN
   hook cleanup  Delete the app-owned nftables table (inet goshisen) only.
                 Never touches any other nftables state. Requires root
                 (CAP_NET_ADMIN)
@@ -124,7 +126,7 @@ func (p *portFlag) Set(s string) error {
 type Options struct {
 	ConfigFile string
 	Command    string // "" | "config" | "policy" | "hook" | "offload"
-	Subcommand string // "" | "show" | "check" | "validate" | "simulate" | "status" | "cleanup" | "disable"
+	Subcommand string
 	ShowHelp   bool
 	ShowVer    bool
 	Overrides  config.Overrides
@@ -275,7 +277,7 @@ func (o *Options) ValidateCommand() error {
 		}
 	case "hook":
 		switch o.Subcommand {
-		case "", "status", "cleanup":
+		case "", "status", "cleanup", "guard":
 			return nil
 		}
 	case "offload":

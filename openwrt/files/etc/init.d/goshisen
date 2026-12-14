@@ -5,11 +5,8 @@
 # Enable with `uci set goshisen.main.enabled='1'; uci commit goshisen;
 # /etc/init.d/goshisen enable` then start.
 #
-# The hook is installed only after the config validates; a failed
-# start leaves the firewall untouched (fail-closed by absence). When
-# the main service is enabled, the boot guard (goshisen-boot, START=12)
-# has already installed the fail-closed forward chain, so a start
-# failure means "forwarding stays blocked", never "forwarding opens".
+# S12 may already have installed the forward drop guard. A failed start
+# alone says nothing about forwarding. Check the surviving ruleset.
 #
 # Ports: api_port / metrics_port are ALWAYS rendered explicitly. An
 # absent or empty UCI option is treated as 0 (= listener disabled) with
@@ -314,12 +311,20 @@ start_service() {
 	procd_close_instance
 }
 
-stop_service() {
-	# procd sends SIGTERM and waits; nothing else to do. The kernel
-	# keeps the hook in place (fail-closed) until the daemon is
-	# restarted or `goshisen hook cleanup` is run explicitly.
-	service_enabled || return 0
-	return 0
+service_stopped() {
+	# rc.common calls this after requesting deletion. procd keeps the
+	# service registered until the last instance exits. Wait beyond its
+	# default five-second TERM grace period before restart or cleanup.
+	local state remaining=10
+	while :; do
+		state=$(ubus -S -t 2 call service list '{"name":"goshisen"}') || break
+		[ "$state" = '{}' ] && return 0
+		[ "$remaining" -gt 0 ] || break
+		remaining=$((remaining - 1))
+		sleep 1
+	done
+	uci_err "could not confirm daemon exit via procd"
+	return 1
 }
 
 service_triggers() {

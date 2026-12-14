@@ -177,104 +177,58 @@ func TestPostinstNoRestartWhenDisabled(t *testing.T) {
 	}
 }
 
-// TestBootGuardStartIdempotent renders goshisen-boot's start() with a
-// mocked nft that reports the table/chain present, and asserts no
-// `add chain` attempt occurs (and no error).
-func TestBootGuardStartIdempotent(t *testing.T) {
-	boot := readPackagedFile(t, filepath.Join("etc", "init.d", "goshisen-boot"))
-
-	// Extract the start() body.
-	startIdx := strings.Index(boot, "start() {")
-	if startIdx < 0 {
-		t.Fatal("start() not found in goshisen-boot")
-	}
-	startIdx += len("start() {")
-	endIdx := strings.Index(boot[startIdx:], "\n}")
-	if endIdx < 0 {
-		t.Fatal("end of start() not found")
-	}
-	startBody := boot[startIdx : startIdx+endIdx]
-	// Rewrite the absolute /etc paths and nft to a sandbox.
-	root := t.TempDir()
-	initd := filepath.Join(root, "etc", "init.d")
-	if err := os.MkdirAll(initd, 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// Mock nft: table and chain both exist -> list returns 0, add
-	// would be recorded. We assert add never runs.
-	log := filepath.Join(root, "nft.log")
-	mockNft := `#!/bin/sh
-arg="$1"
-if [ "$arg" = "list" ]; then
-  exit 0
-elif [ "$arg" = "add" ]; then
-  echo "ADD" >> "$NFT_LOG"
-  exit 0
-fi
-exit 0
-`
-	nftPath := filepath.Join(root, "nft")
-	if err := os.WriteFile(nftPath, []byte(mockNft), 0o755); err != nil {
-		t.Fatal(err)
-	}
-
-	// service_enabled returns 0 (service enabled).
-	script := "service_enabled() { return 0; }\n" +
-		"nft() { PATH=\"$SANDBOX_DIR:$PATH\" \"$SANDBOX_DIR/nft\" \"$@\"; }\n" +
-		"export NFT_LOG=" + log + "\n" +
-		"export SANDBOX_DIR=" + root + "\n" +
-		startBody + "\n"
-	scriptPath := filepath.Join(root, "boot-start.sh")
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("sh", scriptPath).CombinedOutput()
-	if err != nil {
-		t.Fatalf("boot start with existing chain failed: %v: %s", err, out)
-	}
-	data, _ := os.ReadFile(log)
-	if strings.Contains(string(data), "ADD") {
-		t.Fatalf("boot start must not re-add an existing chain: %s", data)
+// S12 delegates the atomic decision to the CLI. A disabled install must
+// leave forwarding alone and a failed guard must surface to the operator.
+func TestBootGuardLifecycle(t *testing.T) {
+	guard := readPackagedFile(t, filepath.Join("etc", "init.d", "goshisen-boot"))
+	guard = strings.ReplaceAll(guard, "/usr/sbin/goshisen", "run_cli")
+	for _, tc := range []struct {
+		name                string
+		enabled, fail, want string
+	}{
+		{"disabled", "1", "0", ""}, {"enabled", "0", "0", "hook guard\nhook guard\n"}, {"conflict", "0", "1", "hook guard\nconflict\ngoshisen-boot: conflict\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", guard+`
+service_enabled() { return "$enabled"; }
+run_cli() { echo "$*" >> "$log"; if [ "$fail" = 1 ]; then echo conflict; return 1; fi; }
+logger() { echo "$5"; }
+start && start
+`)
+			// The guard captures the command's output, so record calls independently.
+			log := filepath.Join(t.TempDir(), "calls")
+			cmd.Env = []string{"enabled=" + tc.enabled, "fail=" + tc.fail, "log=" + log}
+			out, err := cmd.CombinedOutput()
+			calls, _ := os.ReadFile(log)
+			if (err != nil) != (tc.fail == "1") || string(calls)+string(out) != tc.want {
+				t.Fatalf("calls=%q output=%q err=%v", calls, out, err)
+			}
+		})
 	}
 }
 
-// TestBootGuardStartCreatesWhenAbsent asserts the chain is created when
-// the table/chain do not exist (nft list fails).
-func TestBootGuardStartCreatesWhenAbsent(t *testing.T) {
-	boot := readPackagedFile(t, filepath.Join("etc", "init.d", "goshisen-boot"))
-	startIdx := strings.Index(boot, "start() {")
-	startIdx += len("start() {")
-	endIdx := strings.Index(boot[startIdx:], "\n}")
-	startBody := boot[startIdx : startIdx+endIdx]
-
-	root := t.TempDir()
-	log := filepath.Join(root, "nft.log")
-	mockNft := `#!/bin/sh
-case "$1" in
-  list*) exit 1 ;;
-  add*) echo "ADD:$*" >> "$NFT_LOG"; exit 0 ;;
-  *) exit 0 ;;
-esac
-`
-	nftPath := filepath.Join(root, "nft")
-	if err := os.WriteFile(nftPath, []byte(mockNft), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	script := "service_enabled() { return 0; }\n" +
-		"nft() { PATH=\"$SANDBOX_DIR:$PATH\" \"$SANDBOX_DIR/nft\" \"$@\"; }\n" +
-		"export NFT_LOG=" + log + "\n" +
-		"export SANDBOX_DIR=" + root + "\n" +
-		startBody + "\n"
-	scriptPath := filepath.Join(root, "boot-start.sh")
-	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if out, err := exec.Command("sh", scriptPath).CombinedOutput(); err != nil {
-		t.Fatalf("boot start failed: %v: %s", err, out)
-	}
-	data, _ := os.ReadFile(log)
-	if !strings.Contains(string(data), "ADD:add chain") {
-		t.Fatalf("boot start should add the chain when absent: %q", data)
+func TestStopBeforeHookCleanup(t *testing.T) {
+	lib := readPackagedFile(t, filepath.Join("lib", "goshisen-lifecycle.sh"))
+	lib = strings.NewReplacer("/etc/init.d/goshisen ", "service ", "/usr/sbin/goshisen ", "run_cli ").Replace(lib)
+	for _, tc := range []struct {
+		name, stop, cleanup, want string
+		fail                      bool
+	}{
+		{"owned", "0", "0", "stop\nhook cleanup\n", false},
+		{"still running", "1", "0", "stop\n", true},
+		{"foreign", "0", "1", "stop\nhook cleanup\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := exec.Command("sh", "-c", lib+`
+service() { echo "$*"; return "$stop"; }
+run_cli() { echo "$*"; return "$cleanup"; }
+goshisen_stop_and_cleanup
+`)
+			cmd.Env = []string{"stop=" + tc.stop, "cleanup=" + tc.cleanup}
+			out, err := cmd.Output()
+			if (err != nil) != tc.fail || string(out) != tc.want {
+				t.Fatalf("operations=%q err=%v", out, err)
+			}
+		})
 	}
 }

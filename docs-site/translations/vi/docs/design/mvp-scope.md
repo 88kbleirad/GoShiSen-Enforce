@@ -97,7 +97,7 @@ Mỗi kịch bản chạy trên cấu trúc liên kết lab (`fw`/`client`/`serv
 - [x] Hook nftables (`internal/hook`): luật `ip goshisen` + forward chain (policy drop) + luật queue; chỉ được tạo trong namespace router; tường lửa máy chủ không bao giờ bị đụng tới
 - [x] Lab cô lập `scripts/lab.sh`: namespaces/veths `gsh_` duy nhất, up/down/status, yêu cầu root, dọn dẹp tất định
 - [x] Test tích hợp (lưu lượng thật, không mock): TCP được cho phép, UDP được cho phép, lưu lượng bị từ chối, DROP mặc định, queue-không-có-listener, tắt máy sạch — cả sáu đều có mặt; **yêu cầu đặc quyền** (`checkPrereqs`), bị bỏ qua ở đây kèm lý do tường minh vì máy này chạy với tư cách non-root
-- [x] Kết nối daemon: chính sách được nạp trước khi cài hook; fail-closed ở mọi bước; tắt máy SIGINT/SIGTERM nhẹ nhàng kèm tóm tắt counter
+- [x] Nạp chính sách trước khi cài hook, sau đó mới bind queue. Quy tắc queue còn lại sẽ DROP gói khớp khi thiếu listener. Từ chối khởi động không bảo đảm chặn forward. Tắt bằng SIGINT/SIGTERM kèm tóm tắt bộ đếm.
 - [ ] Nghiệm thu: chạy `sudo make integration` trên host/runner đặc quyền để thực thi sáu kịch bản (không thể thỏa mãn trong phiên này — không có root)
 
 ### Giai đoạn 4 — Lọc có trạng thái (HOÀN TẤT; chờ xác minh lab)
@@ -125,7 +125,7 @@ Mỗi kịch bản chạy trên cấu trúc liên kết lab (`fw`/`client`/`serv
 
 ### Giai đoạn 6 — NAT + đóng gói (HOÀN TẤT; chờ xác minh lab)
 - [x] NAT hoàn toàn phía kernel: chain nftables `dstnat` (DNAT) + `srcnat` (MASQUERADE) trong bảng do ứng dụng sở hữu; không ghi lại địa chỉ/checksum bằng Go
-- [x] Áp dụng nguyên tử: một giao dịch `nft -f` cho mỗi lần cài (`add table` + `delete table` + định nghĩa lại đầy đủ trong một batch); áp dụng thất bại không thay đổi gì; `Cleanup` (và lệnh `goshisen hook cleanup`) chỉ xóa bảng của ứng dụng; không flush ngoài phạm vi
+- [ ] Xác minh giao dịch nguyên tử theo [kiến trúc §2.2](architecture.md) khi chỉ có một bên quản trị bảng. Khi chắc chắn chưa có bảng, dùng `create table inet goshisen` độc quyền. Với bảng đã xác minh, dùng `delete table inet handle H` rồi tạo lại độc quyền toàn bộ bảng trong cùng giao dịch `nft -f /dev/stdin`. Kiểm tra rollback khi bị từ chối, đọc lại sau giao dịch và giữ nguyên trạng thái ngoài phạm vi. Từ chối xung đột hoặc kết quả không xác minh được khi khởi động, sửa và dọn dẹp. Từ chối dọn dẹp khi daemon giữ khóa namespace. Kiểm tra boot guard có dấu, di chuyển ngoại tuyến và rủi ro sửa tại chỗ giữ nguyên handle theo F1 §13.
 - [x] Ngữ nghĩa địa chỉ đã được ghi lại: engine thấy dst sau DNAT (prerouting diễn ra trước FORWARD) và src trước MASQUERADE (postrouting theo sau FORWARD); lưu lượng trả về nhờ conntrack; được chứng minh bằng test tích hợp
 - [x] Cấu hình: `nat.enabled`, `nat.masquerade.{enabled,out_iface}`, `nat.dnat[]` (name/protocol/pub_ip/pub_port/target_ip/target_port) kèm xác thực
 - [x] Đã thêm test tích hợp (tất cả yêu cầu root, bị bỏ qua ở đây kèm lý do): DNAT, MASQUERADE, lưu lượng trả về, NAT+lọc (góc nhìn sau-DNAT), reload-while-NAT-connections (hold probe sống sót qua SIGHUP)
@@ -142,7 +142,7 @@ Mỗi kịch bản chạy trên cấu trúc liên kết lab (`fw`/`client`/`serv
 
 ### Giai đoạn 14 — Chính sách Flow-offload (Issue #6)
 - [x] Cấu hình: `offload_policy` (`warn` mặc định | `refuse` | `readiness`) được xác thực khi nạp; nguồn file/env kèm thứ tự ưu tiên được ghi lại; không có flag (hiển thị trong `config show`).
-- [x] `refuse`: khởi động thất bại với lỗi có thể hành động TRƯỚC khi cài hook khi phát hiện offloading — fail-closed nhờ vắng mặt, hệ thống không bị đụng tới (unit test: hook/queue không bao giờ bị đụng tới).
+- [x] `refuse` dừng khởi động trước khi cài hook nếu phát hiện offload. Các quy tắc hiện có vẫn quyết định forward.
 - [x] `readiness`: daemon vẫn thực thi nhưng không bao giờ trở thành ready khi offloading đang hoạt động; watcher 10 giây gỡ bỏ readiness khi offloading xuất hiện muộn hơn và khôi phục nó khi ruleset sạch (unit test cho cả hai cạnh).
 - [x] `warn` (mặc định): hành vi không đổi — nhật ký WARN + gauge `goshisen_flow_offload_active`.
 - [x] Gói OpenWrt: tùy chọn UCI `offload_policy` được init script xác thực và đưa vào YAML daemon; test hồi quy trong `tests/package`.

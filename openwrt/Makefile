@@ -28,8 +28,8 @@ PKG_SOURCE_PROTO:=git
 PKG_SOURCE_URL:=https://github.com/88kbleirad/GoShiSen-Enforce.git
 # Daemon source SHA = the v0.3.1 tag commit (13f930c2c035ef07528d22b753b52a52cf4c8302, tag object dd093d4),
 # set by this post-tag pin PR.
-# This is the ONLY daemon source pin; the packaging recipe lives in this
-# checkout (Makefile + files/) and is versioned independently.
+# The daemon, init scripts and lifecycle helpers must come from the same
+# source pin. Older daemons lack the marked guard and guarded cleanup.
 PKG_SOURCE_VERSION:=13f930c2c035ef07528d22b753b52a52cf4c8302
 # sha256 of the source tarball the SDK produces from a git clone of the
 # pinned commit (PKG_SOURCE_PROTO=git); lets the SDK verify the download
@@ -83,14 +83,14 @@ define Package/goshisen/install
 	$(INSTALL_DIR) $(1)/usr/sbin
 	$(INSTALL_BIN) $(PKG_BUILD_DIR)/goshisen $(1)/usr/sbin/goshisen
 	$(INSTALL_DIR) $(1)/etc/init.d
-	$(INSTALL_BIN) ./files/etc/init.d/goshisen $(1)/etc/init.d/goshisen
-	$(INSTALL_BIN) ./files/etc/init.d/goshisen-boot $(1)/etc/init.d/goshisen-boot
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/openwrt/files/etc/init.d/goshisen $(1)/etc/init.d/goshisen
+	$(INSTALL_BIN) $(PKG_BUILD_DIR)/openwrt/files/etc/init.d/goshisen-boot $(1)/etc/init.d/goshisen-boot
 	$(INSTALL_DIR) $(1)/etc/config
 	$(INSTALL_DATA) ./files/etc/config/goshisen $(1)/etc/config/goshisen
 	$(INSTALL_DIR) $(1)/etc/goshisen
 	$(INSTALL_DATA) ./files/etc/goshisen/policy.yaml $(1)/etc/goshisen/policy.yaml
 	$(INSTALL_DIR) $(1)/lib/goshisen
-	$(INSTALL_DATA) ./files/lib/goshisen-lifecycle.sh $(1)/lib/goshisen/goshisen-lifecycle.sh
+	$(INSTALL_DATA) $(PKG_BUILD_DIR)/openwrt/files/lib/goshisen-lifecycle.sh $(1)/lib/goshisen/goshisen-lifecycle.sh
 endef
 
 # The daemon service stays disabled at install. The pre-firewall boot
@@ -103,12 +103,9 @@ define Package/goshisen/postinst
 	# but procd's `start` is a no-op for an already-running instance —
 	# so without this the OLD daemon binary keeps running the deleted
 	# inode until a manual restart (issue #57). Restart here instead:
-	# rc.common `restart` = `stop` + `start`. During the gap the
-	# kernel NFQUEUE rule persists with no listener and kernel-drops
-	# (fail-closed); the daemon's start reinstalls the hook atomically
-	# (delete+add, one transaction) before/at bind. Never stop without
-	# immediately starting; a failed restart is loud but must not
-	# abort the apk transaction (the old process keeps enforcing).
+	# rc.common `restart` = `stop` + `start`. Preserve the hook across
+	# restart. An upgrade never authorizes adoption of a legacy table.
+	# Report restart failure without aborting the apk transaction.
 	if [ -z "$${IPKG_INSTROOT}" ]; then
 		/etc/init.d/goshisen enabled || true
 		[ -x /etc/init.d/goshisen-boot ] && /etc/init.d/goshisen-boot enable || true
@@ -133,32 +130,21 @@ define Package/goshisen/postinst-notify-listener-defaults
 endef
 
 define Package/goshisen/prerm
-	# On uninstall OR downgrade the app-owned nftables table must be
-	# removed and the package-owned rc.d symlinks cleaned unconditionally
-	# (the init scripts are package files removed by apk, but the rc.d
-	# links are runtime state created by `enable` and would otherwise
-	# dangle when a downgrade to a release that does not ship the script
-	# happens). The cleanup never follows symlinks, never does recursive
-	# deletion, and only touches paths owned by this package.
-	if [ -z "$${IPKG_INSTROOT}" ]; then
-		if [ -x /usr/sbin/goshisen ]; then
-			/usr/sbin/goshisen hook cleanup || true
+	# Only uninstall retires the hook. apk does not run pre-deinstall
+	# on package replacement, including downgrade. Preserve links and
+	# enforcement if another package manager invokes prerm on upgrade.
+	if [ -z "$${IPKG_INSTROOT}" ] && [ "$${PKG_UPGRADE:-0}" != "1" ]; then
+		. /lib/goshisen/goshisen-lifecycle.sh || exit 1
+		rc=0
+		if type goshisen_stop_and_cleanup >/dev/null 2>&1; then
+			goshisen_stop_and_cleanup || rc=1
+		else
+			# Pre-R7 source pins have only name-based cleanup.
+			/etc/init.d/goshisen stop || rc=1
+			echo "goshisen: legacy hook cleanup withheld, review table inet goshisen offline" >&2
 		fi
-		/etc/init.d/goshisen stop || true
-		/etc/init.d/goshisen disable || true
-		if [ -x /etc/init.d/goshisen-boot ]; then
-			/etc/init.d/goshisen-boot stop || true
-			/etc/init.d/goshisen-boot disable || true
-		fi
-		# Unconditional: remove package-owned rc.d links even when the
-		# target init script is already gone (downgrade case).
-		if [ -r /lib/goshisen/goshisen-lifecycle.sh ]; then
-			. /lib/goshisen/goshisen-lifecycle.sh
-			goshisen_remove_links || {
-				echo "goshisen: prerm could not clean rc.d links" >&2
-				exit 1
-			}
-		fi
+		goshisen_remove_links || rc=1
+		[ "$$rc" = 0 ] || exit 1
 	fi
 endef
 
