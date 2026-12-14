@@ -64,10 +64,11 @@ enforces both the load contract and the absence of build/CI wiring.
 
 ## Audit method
 
-Static review only; no bundled script was executed. The audit covered all 141
-files: frontmatter and instruction headings for each `SKILL.md`, Python
-imports and every `subprocess`/`os.system` call site, network-capable code,
-file writes, credential reads, and git/gh/release/deploy instructions. The
+Static review only; no bundled script was executed. The audit covered all 140
+imported files (139 under the 15 skill trees plus upstream `LICENSE`):
+frontmatter and instruction headings for each `SKILL.md`, Python imports and
+every `subprocess`/`os.system` call site, network-capable code, file writes,
+credential reads, and git/gh/release/deploy instructions. The
 imported trees match upstream byte-for-byte (`diff -qr`), and the license is
 preserved. The only subprocess use is read-only `git log` in the changelog
 scripts and `terraform fmt|init|validate` in the scaffolder; no skill runs
