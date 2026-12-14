@@ -39,7 +39,7 @@ func hookDriftDaemon(t *testing.T, fn func() hook.HookState) (*Daemon, *syncWrit
 		}
 	}
 	installs := &atomic.Int64{}
-	d.installHookCtx = func(context.Context, hook.Ruleset) error {
+	d.installHook = func(context.Context, hook.Ruleset) error {
 		installs.Add(1)
 		return nil
 	}
@@ -104,7 +104,7 @@ func TestHookRepairIsVerifiedBeforeReadiness(t *testing.T) {
 	})
 	installing := make(chan struct{})
 	release := make(chan struct{})
-	d.installHookCtx = func(context.Context, hook.Ruleset) error {
+	d.installHook = func(context.Context, hook.Ruleset) error {
 		installs.Add(1)
 		installed.Store(true)
 		close(installing)
@@ -371,6 +371,81 @@ func TestRulesetReadIsBoundByTheCommandTimeout(t *testing.T) {
 	}
 }
 
+// TestWatchRulesetDoesNothingOnceShutdownBegan pins the guard: a tick that fires
+// after shutdown began must not read, repair or write. The join only waits for a
+// tick that is already inside a command, which cancellation ends.
+func TestWatchRulesetDoesNothingOnceShutdownBegan(t *testing.T) {
+	var reads atomic.Int64
+	d, _, installs := hookDriftDaemon(t, func() hook.HookState { return hook.HookAbsent })
+	d.observeRuleset = func(context.Context, hook.Ruleset) rulesetObservation {
+		reads.Add(1)
+		return rulesetObservation{
+			Offload:    hook.FlowOffloadReport{State: hook.FlowOffloadDisabled},
+			Hook:       hook.HookAbsent,
+			HookDetail: "scripted",
+		}
+	}
+	readyUp(d)
+	d.shuttingDown.Store(true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
+	time.Sleep(60 * time.Millisecond)
+
+	if got := reads.Load(); got != 0 {
+		t.Fatalf("ruleset reads = %d after shutdown began, want 0", got)
+	}
+	if got := installs.Load(); got != 0 {
+		t.Fatalf("repairs = %d after shutdown began, want 0", got)
+	}
+}
+
+// TestStartupInstallIsBoundToTheRunContext pins the property the signal path
+// relies on: the startup install is cancelled with the daemon (no deadline —
+// the process is not ready until it returns), so a wedged `nft` cannot outlive
+// it and a SIGTERM during startup reaches the command.
+func TestStartupInstallIsBoundToTheRunContext(t *testing.T) {
+	opts := testOptions(t)
+	opts.APIPort = 0
+	opts.MetricsPort = 0
+	d, err := New(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	called := make(chan bool, 1)
+	d.installHook = func(ictx context.Context, _ hook.Ruleset) error {
+		_, hasDeadline := ictx.Deadline()
+		called <- hasDeadline
+		<-ictx.Done() // a wedged nft: only cancellation ends it
+		return ictx.Err()
+	}
+	fq := newFakeQueue()
+	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- d.Run(ctx) }()
+
+	select {
+	case hasDeadline := <-called:
+		if hasDeadline {
+			t.Fatal("the startup install was given a deadline; startup keeps no timeout")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the startup install was never called")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("Run returned nil although its startup install was cancelled")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Run did not return when the startup install was cancelled")
+	}
+}
+
 // TestStartupVerificationGatesHookReadiness pins startup: a daemon whose install
 // succeeds but whose verification read does not accept the table must not
 // report ready, even though the backend and queue are up.
@@ -382,7 +457,7 @@ func TestStartupVerificationGatesHookReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.installHook = func(hook.Ruleset) error { return nil }
+	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
 	fq := newFakeQueue()
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 	// The install leaves a table the verification read rejects (the legacy

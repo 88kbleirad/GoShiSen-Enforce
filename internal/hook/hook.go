@@ -139,21 +139,18 @@ func Build(rs Ruleset) string {
 	return b.String()
 }
 
-// Install replaces the application-owned ruleset atomically in the
-// current network namespace. The program is a single transaction:
-// re-create the table (idempotent; absent is normal) and define the
-// whole ruleset. If any line fails, the kernel applies none of it —
-// the previous ruleset (or its absence) is preserved untouched. Only
-// the table `inet goshisen` is ever touched. It is the startup path
-// and keeps no timeout: the process is not ready until it returns.
-func Install(rs Ruleset) error {
-	return InstallContext(context.Background(), rs)
-}
-
-// InstallContext is Install with a caller-supplied deadline, used by the
-// runtime reconciler: a wedged `nft` must not outlive the daemon or block
-// shutdown. A command killed by the context applies nothing (the program is
-// one transaction).
+// InstallContext replaces the application-owned ruleset atomically in the
+// current network namespace, killed when ctx is done: a wedged `nft` must not
+// outlive the daemon or block shutdown, and a command killed by the context
+// applies nothing (the program is one transaction). The caller decides the
+// bound — startup passes the process's signal context (no deadline: the
+// process is not ready until the install returns), the runtime reconciler a
+// 5 s one.
+//
+// The program is a single transaction: re-create the table (idempotent;
+// absent is normal) and define the whole ruleset. If any line fails, the
+// kernel applies none of it — the previous ruleset (or its absence) is
+// preserved untouched. Only the table `inet goshisen` is ever touched.
 func InstallContext(ctx context.Context, rs Ruleset) error {
 	if _, err := exec.LookPath("nft"); err != nil {
 		return fmt.Errorf("hook: nft binary not found in PATH: %w", err)

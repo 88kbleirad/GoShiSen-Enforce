@@ -126,11 +126,18 @@ rule inside it carries an app marker of a known schema version.
   a third-party tool putting objects into the application table is a decision the
   daemon must not silently undo, and an `accept` rule there is an enforcement
   hole that only a human can adjudicate.
-- **Migration.** `Install` runs unconditionally on every start (`app.go:731`), so
-  the first start of the new binary rewrites the table with markers. There is no
+- **Migration.** The startup install runs unconditionally on every start, so the
+  first start of the new binary rewrites the table with markers. There is no
   mixed-version table to reconcile; an older binary reading a newer marker
   version reports conflict and refuses to write (fail-closed, never
-  repair-by-overwrite).
+  repair-by-overwrite). **Consequence, accepted here and open for a decision:**
+  a *foreign* table bearing the application's name is therefore replaced at
+  startup without an ownership check — a legacy unmarked table (the owner of the
+  name this daemon has always created) and a stranger's table classify the same
+  way at that point, so gating the startup install needs a legacy-vs-foreign
+  discriminator first. The runtime reconciler never does this (§6); the risk is
+  recorded as R7 in
+  [`phase4-reliability-investigation.md`](../design/phase4-reliability-investigation.md#7-residual-risk-register-updated).
 
 ## 6. Reconciliation contract
 
@@ -152,12 +159,15 @@ rule inside it carries an app marker of a known schema version.
   `readyRecovery` and `readyBackend` (§7). This is what separates "installed"
   from "effective" — the legacy `queue num` syntax installs a table with no
   queue rule, which is exactly the state that must not restore readiness.
-- **Bounded command**: the reconcile `nft -f` runs with a 5 s timeout
-  (`InstallContext`); today's `hook.Install` has no timeout and a wedged `nft`
-  would block shutdown. The same bound covers every ruleset read and the
-  enforce-mode offload disable the watcher runs (`ListRulesetContext`,
-  `DisableFlowOffloadContext`, through the daemon's `nftContext`): the watcher
-  is joined at shutdown, so no command it can be inside may be uncancellable.
+- **Bounded command**: `InstallContext` is the only install entry point; the
+  reconcile `nft -f` runs with a 5 s timeout. The startup install keeps no
+  *deadline* (the process is not ready until it returns) but runs under the
+  process's context, which the signal handler cancels — so a wedged `nft` cannot
+  outlive the daemon or block shutdown there either. The same treatment covers
+  every ruleset read and the enforce-mode offload disable the watcher runs
+  (`ListRulesetContext`, `DisableFlowOffloadContext`, through the daemon's
+  `nftContext`): the watcher is joined at shutdown, so no command it can be
+  inside may be uncancellable.
 - **Rate-limited logs**: one `WARN` on losing the hook, one `INFO` on recovery
   (once per state change), `ERROR` at most once per backoff ceiling while repair
   keeps failing, one `ERROR` on suspension.
@@ -309,7 +319,7 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 |---|---|---|
 | A1 | `Build` emits the marker comments of §5; statements otherwise unchanged | existing `Build` tests + the nft syntax check (`hook_test.go`) stay green; a diff of the rendered programs shows comment lines only |
 | A2 | new `InspectHook(text string, want Ruleset) (State, Detail)`: pure parse of `nft -a list ruleset` output → absent/modified/ownership-conflict/unverifiable(parse) plus what differed | table-driven unit tests over fixtures captured from a real kernel (including the kernel's reordered set rendering and the `# Warning: table … is managed by iptables-nft` lines) and over the four #269 injections |
-| A3 | `InstallContext(ctx, rs)` with a bounded command; `Install` keeps its signature for startup; `Verify`/`Cleanup` behaviour unchanged | timeout test with a stub binary that hangs; failure paths keep the error text |
+| A3 | `InstallContext(ctx, rs)` is the only install entry point (the unbounded `Install` wrapper is gone); startup passes the process context, the reconciler a 5 s one; `Verify`/`Cleanup` behaviour unchanged | timeout test with a stub binary that hangs; the startup install receives a context without a deadline that cancellation ends; failure paths keep the error text |
 
 **Phase B — `internal/app` wiring**
 

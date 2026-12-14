@@ -119,6 +119,12 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   intact ruleset: detection costs an interval plus the command, which is what makes
   the 503 a report rather than a guard. Metrics: `goshisen_hook_present`,
   `goshisen_hook_reconcile_total{outcome}`.
+  **One exception, recorded as R7**: the *startup* install replaces the table
+  unconditionally — that is the migration path from pre-marker releases, and
+  before its first read this binary cannot tell a legacy unmarked table (which it
+  owns by convention) from a stranger's table of the same name. The runtime
+  reconciler never writes a table it cannot prove is its own; gating startup needs
+  a legacy-vs-foreign discriminator and is an open maintainer decision.
   States, investigations and the explicit non-guarantees:
   `docs/design/phase4-f1-contract.md`; the privileged regression suite is
   `tests/integration/hook_drift_test.go`.

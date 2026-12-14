@@ -371,6 +371,12 @@ func (d *Daemon) watchRuleset(ctx context.Context, interval time.Duration, rs ho
 			return
 		case <-ticker.C:
 		}
+		if d.shuttingDown.Load() {
+			// Shutdown began: nothing may be read, repaired or written from
+			// here on (the join only waits for a tick that is already inside
+			// a command, which the cancelled context ends).
+			return
+		}
 		obs := d.readRuleset(ctx, rs)
 		rep := obs.Offload
 		// Hit counters come from the pre-disable detection (a successful
@@ -506,7 +512,7 @@ func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval ti
 		return
 	}
 	actx, cancel := d.nftContext(ctx)
-	err := d.installHookCtx(actx, rs)
+	err := d.installHook(actx, rs)
 	cancel()
 	if err == nil {
 		post := d.readRuleset(ctx, rs)
@@ -614,11 +620,12 @@ type Daemon struct {
 	metricsAddr atomic.Value // string
 
 	// Seams (defaults set by New; overridable in tests).
-	installHook func(hook.Ruleset) error
-	// installHookCtx is the bounded install the runtime reconciler uses: a
-	// wedged nft must not outlive the daemon or block shutdown.
-	installHookCtx func(context.Context, hook.Ruleset) error
-	openQueue      func(packet.Options) (Queue, error)
+	// installHook installs the application ruleset; it is context-bound, so a
+	// wedged nft cannot outlive the daemon: startup passes the signal context
+	// (no deadline — the process is not ready until it returns), the runtime
+	// reconciler passes a bounded one.
+	installHook func(context.Context, hook.Ruleset) error
+	openQueue   func(packet.Options) (Queue, error)
 	// observeRuleset is the watcher's and startup's single ruleset read:
 	// one `nft -a list ruleset`, classified into the flow-offload report and
 	// the hook state. It is always called through readRuleset, so its context
@@ -666,11 +673,10 @@ func New(opts *config.Options) (*Daemon, error) {
 		king:        policy.NewKing(),
 		metrics:     metrics.New(),
 		store:       st,
-		installHook: hook.Install,
+		installHook: hook.InstallContext,
 		openQueue: func(o packet.Options) (Queue, error) {
 			return packet.Open(o)
 		},
-		installHookCtx:       hook.InstallContext,
 		observeRuleset:       observeRulesetOnce,
 		disableFlowOffload:   hook.DisableFlowOffloadContext,
 		offloadInterval:      10 * time.Second,
@@ -835,6 +841,16 @@ func (d *Daemon) Run(ctx context.Context) error {
 		"config_sources", d.opts.SourceSummary(),
 	)
 
+	// The signal handler covers the whole run, not only the packet loop: every
+	// nftables command below (the startup read, the startup install, every
+	// watcher tick and reconcile) is bound to this context, so SIGTERM/SIGINT
+	// cancels them instead of being ignored until the loop is reached — and a
+	// signal that arrives during a slow install no longer kills the process
+	// and orphans the `nft` child. Nothing is half-applied when a command is
+	// killed: each program is one transaction.
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
 	// Resolve the authoritative policy BEFORE the configured file. The
 	// durable active policy wins; the configured file is consulted only when
 	// the store is genuinely empty (first initialization), so a bad file
@@ -984,7 +1000,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
-	if err := d.installHook(rs); err != nil {
+	if err := d.installHook(ctx, rs); err != nil {
 		return err
 	}
 	d.log.Info("nftables hook installed", "table", hook.Table, "nat_enabled", d.opts.Nat.Enabled, "scope", scope)
@@ -1117,9 +1133,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 	reload := make(chan os.Signal, 1)
 	signal.Notify(reload, syscall.SIGHUP)
 	defer signal.Stop(reload)
-
-	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
-	defer stop()
 
 	done := make(chan error, 1)
 	go func() { done <- be.Run(ctx) }()

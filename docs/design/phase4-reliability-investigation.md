@@ -397,6 +397,7 @@ cumulative churn, completeness gates) is
 | R4 | post-rename fsync window | documented and tested for **both** the pointer and the version file; the `WritePolicy`/`SetActive` asymmetry is recorded in `policy-recovery.md` §9 | closed pending review |
 | **R5 (new)** | **hook drift invisible while running** | **remediated** (F1: denied traffic used to pass with readiness 200 and no detection, 8.65 s restart recovery); now detected within one observation interval and repaired for absent/modified tables under verified ownership, reported and never written for a conflict or an unverifiable read — the bypass window itself is not preventable ([`phase4-f1-contract.md`](phase4-f1-contract.md) §10) | closed |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
+| **R7 (new)** | **a foreign table bearing the application's name is replaced by the startup install** — the migration path from pre-marker releases: before its first read, this binary cannot tell a legacy unmarked table (which it owns by convention) from a stranger's table of the same name. The runtime reconciler never writes a table it cannot prove is its own | **open, by decision** — needs a legacy-vs-foreign discriminator (shape and marker-schema check) and a contract amendment; documented in [`phase4-f1-contract.md`](phase4-f1-contract.md) §5 | maintainer decision |
 
 ## 8. Approval gates
 
