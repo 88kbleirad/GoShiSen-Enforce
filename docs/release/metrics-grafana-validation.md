@@ -13,7 +13,7 @@ kind/cause/outcome/result); never IPs/ports/flow IDs. Exposure:
 text/plain; version=0.0.4`; no auth on `/metrics` (read-only; admin API
 requires bearer token, never scraped).
 
-### Verified metric inventory (12 families)
+### Verified metric inventory (23 families)
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -25,12 +25,15 @@ requires bearer token, never scraped).
 | `goshisen_queue_stats_available` | gauge | 0/1: 1 = the last queue-statistics read succeeded (collection is live), 0 = it failed (drops are not being measured) |
 | `goshisen_queue_stats_read_errors_total` | counter | phase=initial\|poll (failed reads; collection resumes on the next successful read) |
 | `goshisen_policy_updates_total` | counter | outcome=success\|failure\|conflict |
+| `goshisen_policy_recovery_failures_total` | counter | kind=pointer\|read\|invalid (startup recovery failures; the configured policy file was used instead) |
 | `goshisen_active_policy_version` | gauge | — |
 | `goshisen_flow_offload_active` | gauge | — |
 | `goshisen_flow_offload_state` | gauge | 0 disabled,1 enabled,2 unknown |
 | `goshisen_flow_offload_disables_total` | counter | result=success\|failed |
 | `goshisen_flowtable_hits_packets` | gauge | cumulative; -1 unavailable |
 | `goshisen_flowtable_hits_available` | gauge | 0/1 |
+| `goshisen_hook_present` | gauge | 0/1: 1 = the last ruleset read found `table inet goshisen` present, application-owned and matching the configured ruleset; 0 = absent, modified, an ownership conflict, or unverifiable (last evaluation) |
+| `goshisen_hook_reconcile_total` | counter | outcome=success\|failed (repair attempts; `success` requires the post-install verification read to prove the table intact) |
 | `goshisen_runtime_goroutines` | gauge | — (live goroutines) |
 | `goshisen_runtime_heap_alloc_bytes` | gauge | — (allocated heap objects) |
 | `goshisen_runtime_heap_inuse_bytes` | gauge | — (in-use heap spans) |

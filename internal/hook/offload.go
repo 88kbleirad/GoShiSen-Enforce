@@ -9,6 +9,7 @@
 package hook
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"strconv"
@@ -188,6 +189,26 @@ func ruleHandle(line string) string {
 	return strings.TrimSpace(line[idx+len("# handle "):])
 }
 
+// ListRuleset reads the annotated ruleset. It is the daemon's single
+// per-tick nftables read: the same text feeds both the flow-offload
+// detection and the hook-presence inspection, so the runtime watcher adds
+// no subprocess of its own.
+func ListRuleset() (string, error) {
+	return ListRulesetContext(context.Background())
+}
+
+// ListRulesetContext is ListRuleset bound to a context: the command is killed
+// when ctx is done. The runtime watcher must use this form, because it is
+// joined at shutdown — a wedged `nft` that cannot be cancelled would park the
+// daemon instead of letting it stop.
+func ListRulesetContext(ctx context.Context) (string, error) {
+	out, err := exec.CommandContext(ctx, "nft", "-a", "list", "ruleset").CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
 // DetectFlowOffload inspects the running nftables ruleset for flow
 // offloading.
 //
@@ -197,11 +218,17 @@ func ruleHandle(line string) string {
 //   - FlowOffloadUnknown when nft is unavailable or listing fails
 //     (the daemon must not assume safe).
 func DetectFlowOffload() FlowOffloadReport {
-	// Primary probe: full annotated ruleset. It contains flow-offload
-	// rules (with handles) and flowtable objects.
-	out, err := exec.Command("nft", "-a", "list", "ruleset").CombinedOutput()
-	if err == nil {
-		rules, tables := parseRuleset(string(out))
+	text, err := ListRuleset()
+	return OffloadReportFrom(context.Background(), text, err)
+}
+
+// OffloadReportFrom classifies flow offloading from a ruleset read: text and
+// readErr are ListRulesetContext's result. A failed read falls back to the
+// flowtables-only listing so a minimal environment that cannot dump the full
+// ruleset still reports flowtable objects; that fallback is bound to ctx too.
+func OffloadReportFrom(ctx context.Context, text string, readErr error) FlowOffloadReport {
+	if readErr == nil {
+		rules, tables := parseRuleset(text)
 		if len(rules) > 0 || len(tables) > 0 {
 			return reportFor(rules, tables)
 		}
@@ -209,8 +236,8 @@ func DetectFlowOffload() FlowOffloadReport {
 	}
 	// Primary probe failed — fall back to the flowtables-only listing so
 	// a minimal environment that cannot dump the full ruleset still
-	// reports flowtable objects.
-	flowOut, flowErr := exec.Command("nft", "list", "flowtables").CombinedOutput()
+	// reports flowtable objects. Bound to ctx like the probe above.
+	flowOut, flowErr := exec.CommandContext(ctx, "nft", "list", "flowtables").CombinedOutput()
 	if flowErr == nil && strings.Contains(string(flowOut), "flowtable") {
 		return FlowOffloadReport{
 			State:  FlowOffloadEnabled,
@@ -221,7 +248,7 @@ func DetectFlowOffload() FlowOffloadReport {
 	return FlowOffloadReport{
 		State:  FlowOffloadUnknown,
 		Active: false,
-		Detail: fmt.Sprintf("nft -a list ruleset failed: %v", err),
+		Detail: fmt.Sprintf("nft -a list ruleset failed: %v", readErr),
 	}
 }
 
@@ -383,7 +410,14 @@ func disableProgram(rules []flowRule, tables []flowTable) string {
 // (disabled). It only deletes flowtables and flow-offload rules; no
 // other table, chain, or rule is touched.
 func DisableFlowOffload() FlowOffloadReport {
-	out, err := exec.Command("nft", "-a", "list", "ruleset").CombinedOutput()
+	return DisableFlowOffloadContext(context.Background())
+}
+
+// DisableFlowOffloadContext is DisableFlowOffload bound to a context: every
+// command it runs is killed when ctx is done. The runtime watcher uses this
+// form for the same reason ListRulesetContext exists.
+func DisableFlowOffloadContext(ctx context.Context) FlowOffloadReport {
+	out, err := exec.CommandContext(ctx, "nft", "-a", "list", "ruleset").CombinedOutput()
 	if err != nil {
 		return FlowOffloadReport{
 			State:  FlowOffloadUnknown,
@@ -396,7 +430,7 @@ func DisableFlowOffload() FlowOffloadReport {
 		return FlowOffloadReport{State: FlowOffloadDisabled}
 	}
 	prog := disableProgram(rules, tables)
-	cmd := exec.Command("nft", "-f", "-")
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
 	cmd.Stdin = strings.NewReader(prog)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return FlowOffloadReport{
@@ -406,7 +440,8 @@ func DisableFlowOffload() FlowOffloadReport {
 		}
 	}
 	// Re-detect to verify the disable took effect.
-	rep := DetectFlowOffload()
+	text, rerr := ListRulesetContext(ctx)
+	rep := OffloadReportFrom(ctx, text, rerr)
 	if rep.State == FlowOffloadEnabled {
 		return FlowOffloadReport{
 			State:  FlowOffloadFailed,

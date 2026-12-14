@@ -69,7 +69,7 @@ func TestRunReportsMetricsListenerFailureWithoutStoppingEnforcement(t *testing.T
 	w := &syncWriter{}
 	d.log = slog.New(slog.NewTextHandler(w, nil))
 	fq := newFakeQueue()
-	d.installHook = func(hook.Ruleset) error { return nil }
+	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -134,7 +134,7 @@ func TestRunDoesNotClaimAPIListeningWhenBindFails(t *testing.T) {
 	logBuf := &syncWriter{}
 	d.log = newLoggerTo(logBuf, opts)
 	fq := newFakeQueue()
-	d.installHook = func(hook.Ruleset) error { return nil }
+	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())

@@ -1,18 +1,23 @@
 # F1 — hook drift: detect-and-reconcile contract under verified ownership boundaries
 
-**Status: proposal, awaiting implementation approval. No production code is
-changed by this document** (approval gate 3 of
+**Status: approved and implemented** (approval gate 3 of
 [`phase4-reliability-investigation.md`](phase4-reliability-investigation.md) §8,
-R5). The direction is fixed by the Phase 4 instruction: *detect and reconcile,
-subject to verified ownership boundaries*. §5 (ownership), §6 (reconciliation),
-§10 (what this cannot do) and §11 (implementation plan) are the parts that need
-a decision before any `internal/hook` or `internal/app` change is made.
+R5). The direction — *detect and reconcile, subject to verified ownership
+boundaries* — and the five decisions of §12 were approved on 2026-12-14, and
+§11's Phases A–D are implemented: marker comments and `InspectHook` in
+`internal/hook`, `InstallContext`, the ruleset watcher, the `readyHook`
+readiness component and the bounded repair in `internal/app`, and
+`goshisen_hook_present` / `goshisen_hook_reconcile_total{outcome="success"|"failed"}`
+in `internal/metrics`. Unit tests: `internal/hook/inspect_test.go`,
+`internal/app/hook_drift_test.go`; the privileged regression suite is
+`tests/integration/hook_drift_test.go` (the #269 reproduction, now asserting
+the remediated behaviour).
 
 Evidence: the privileged reproduction merged in #269
 (`tests/integration/hook_drift_test.go`, run 48848334700), the code sites named
 below (main `a672e64`), and the nft capability probes recorded in §5.
 
-## 1. What the code does today
+## 1. What the code did before this change
 
 | fact | site |
 |---|---|
@@ -121,11 +126,18 @@ rule inside it carries an app marker of a known schema version.
   a third-party tool putting objects into the application table is a decision the
   daemon must not silently undo, and an `accept` rule there is an enforcement
   hole that only a human can adjudicate.
-- **Migration.** `Install` runs unconditionally on every start (`app.go:731`), so
-  the first start of the new binary rewrites the table with markers. There is no
+- **Migration.** The startup install runs unconditionally on every start, so the
+  first start of the new binary rewrites the table with markers. There is no
   mixed-version table to reconcile; an older binary reading a newer marker
   version reports conflict and refuses to write (fail-closed, never
-  repair-by-overwrite).
+  repair-by-overwrite). **Consequence, accepted here and open for a decision:**
+  a *foreign* table bearing the application's name is therefore replaced at
+  startup without an ownership check — a legacy unmarked table (the owner of the
+  name this daemon has always created) and a stranger's table classify the same
+  way at that point, so gating the startup install needs a legacy-vs-foreign
+  discriminator first. The runtime reconciler never does this (§6); the risk is
+  recorded as R7 in
+  [`phase4-reliability-investigation.md`](../design/phase4-reliability-investigation.md#7-residual-risk-register-updated).
 
 ## 6. Reconciliation contract
 
@@ -147,9 +159,15 @@ rule inside it carries an app marker of a known schema version.
   `readyRecovery` and `readyBackend` (§7). This is what separates "installed"
   from "effective" — the legacy `queue num` syntax installs a table with no
   queue rule, which is exactly the state that must not restore readiness.
-- **Bounded command**: the reconcile `nft -f` runs with a 5 s timeout
-  (`InstallContext`); today's `hook.Install` has no timeout and a wedged `nft`
-  would block shutdown.
+- **Bounded command**: `InstallContext` is the only install entry point; the
+  reconcile `nft -f` runs with a 5 s timeout. The startup install keeps no
+  *deadline* (the process is not ready until it returns) but runs under the
+  process's context, which the signal handler cancels — so a wedged `nft` cannot
+  outlive the daemon or block shutdown there either. The same treatment covers
+  every ruleset read and the enforce-mode offload disable the watcher runs
+  (`ListRulesetContext`, `DisableFlowOffloadContext`, through the daemon's
+  `nftContext`): the watcher is joined at shutdown, so no command it can be
+  inside may be uncancellable.
 - **Rate-limited logs**: one `WARN` on losing the hook, one `INFO` on recovery
   (once per state change), `ERROR` at most once per backoff ceiling while repair
   keeps failing, one `ERROR` on suspension.
@@ -260,8 +278,10 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 ### 9.8 Cancellation and shutdown ordering
 - the watcher waits on a timer in the same `select` as `ctx.Done()` (the F2
   pattern), so cancellation is prompt;
-- no reconciliation starts after cancellation, and the reconcile command is
-  context-bound (5 s), so shutdown cannot hang on `nft`;
+- no reconciliation starts after cancellation, and every command the watcher
+  runs — the observation read, the pre-write re-check, the install and its
+  verification read, the offload disable — is context-bound (5 s, and cancelled
+  by shutdown), so neither a tick nor the shutdown join can hang on `nft`;
 - the watcher goroutine is joined before `Run` returns, so no `nft` child can
   outlive the daemon and no table can be re-created after the process is gone;
 - `readyHook` follows the existing rule: readiness is never raised during
@@ -291,7 +311,7 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 - The measured 8.651 s restart recovery is an observed operator path, not a bound
   this contract provides.
 
-## 11. Implementation plan (starts only after approval)
+## 11. Implementation plan (approved; implemented as Phases A–D)
 
 **Phase A — `internal/hook` (pure, unit-testable; no process wiring)**
 
@@ -299,7 +319,7 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 |---|---|---|
 | A1 | `Build` emits the marker comments of §5; statements otherwise unchanged | existing `Build` tests + the nft syntax check (`hook_test.go`) stay green; a diff of the rendered programs shows comment lines only |
 | A2 | new `InspectHook(text string, want Ruleset) (State, Detail)`: pure parse of `nft -a list ruleset` output → absent/modified/ownership-conflict/unverifiable(parse) plus what differed | table-driven unit tests over fixtures captured from a real kernel (including the kernel's reordered set rendering and the `# Warning: table … is managed by iptables-nft` lines) and over the four #269 injections |
-| A3 | `InstallContext(ctx, rs)` with a bounded command; `Install` keeps its signature for startup; `Verify`/`Cleanup` behaviour unchanged | timeout test with a stub binary that hangs; failure paths keep the error text |
+| A3 | `InstallContext(ctx, rs)` is the only install entry point (the unbounded `Install` wrapper is gone); startup passes the process context, the reconciler a 5 s one; `Verify`/`Cleanup` behaviour unchanged | timeout test with a stub binary that hangs; the startup install receives a context without a deadline that cancellation ends; failure paths keep the error text |
 
 **Phase B — `internal/app` wiring**
 
@@ -331,21 +351,15 @@ touches), and the R5 row of the investigation.
 policy/recovery/offload contracts, no new listener, no automatic firewall4
 interaction, no attempt to make readiness a mitigation.
 
-## 12. Decisions needed to start
+## 12. Decisions (approved 2026-12-14)
 
-1. **Ceiling and cap** — proposed: backoff ceiling 300 s, consecutive-failure cap
-   20 (after which repair is suspended, readiness stays 503, one ERROR).
-2. **Conflict logging rate** — proposed: one `ERROR` per state change plus one per
-   ceiling while the conflict persists.
-3. **Post-install verification** — proposed: an immediate read (not the next
-   tick's pass), because "installed but not effective" is a real state
-   (`queue num`).
-4. **`openwrt` scope** — confirm reconciliation is wanted there too: the bypass
-   window is real, but the daemon would re-create state that an fw4-side operator
-   may have removed deliberately.
-5. **`hook cleanup` vs a running daemon** — proposed: document "stop the daemon
-   first" rather than adding a second writer or an IPC handshake.
+| # | decision | approved |
+|---|---|---|
+| 1 | **Ceiling and cap**: backoff ceiling 300 s, consecutive-failure cap 20 (after which repair is suspended, readiness stays 503, one ERROR) | yes |
+| 2 | **Conflict logging rate**: one `ERROR` per state change plus one per ceiling while the conflict persists | yes |
+| 3 | **Post-install verification**: an immediate read (not the next tick's pass), because "installed but not effective" is a real state (`queue num`) | yes |
+| 4 | **`openwrt` scope**: reconciliation there too — the bypass window is real; a deliberate fw4-side removal is handled by stopping the daemon first, and only `table inet goshisen` is ever written | yes |
+| 5 | **`hook cleanup` vs a running daemon**: document "stop the daemon first" rather than adding a second writer or an IPC handshake | yes |
 
-Until a decision lands, F1/R5 stays **reproduced, not remediated**, and
-`tests/integration/hook_drift_test.go` (#269) is the regression suite for
-whichever option is approved.
+`tests/integration/hook_drift_test.go` (#269) is the regression suite the
+implementation is measured against.

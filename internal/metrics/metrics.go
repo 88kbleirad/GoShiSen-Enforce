@@ -102,6 +102,11 @@ func New() *Registry {
 		"1 when flowtable hit counters could be read (measurement supported), 0 otherwise.")
 	r.counters["goshisen_flow_offload_disables_total"] = newCounter("goshisen_flow_offload_disables_total",
 		"Flow-offload disable attempts and their outcome (bounded, by result).", "result")
+	// Hook drift (Phase 4, F1): the presence fact and the bounded repair.
+	r.gauges["goshisen_hook_present"] = newGauge("goshisen_hook_present",
+		"1 when table inet goshisen was last observed present, application-owned and matching the configured ruleset; 0 while it is absent, modified, in an ownership conflict or unverifiable (last evaluation).")
+	r.counters["goshisen_hook_reconcile_total"] = newCounter("goshisen_hook_reconcile_total",
+		"Hook repair attempts and their outcome (bounded, by result: an install counts as success only after the verification read proves it effective).", "outcome")
 	// Go runtime health (see RefreshRuntimeSamples). The gauges answer "is the
 	// process retaining memory it should have returned, and is it leaking
 	// goroutines?" without exposing a profiling endpoint.
@@ -248,6 +253,32 @@ func (r *Registry) SetActivePolicyVersion(version int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gauges["goshisen_active_policy_version"].value = version
+}
+
+// SetHookPresent records the last hook inspection: 1 when the application
+// table is present, application-owned and matches the configured ruleset.
+// It is the last evaluation, not a history: a repairable drift reads 0 until
+// a verified repair turns it back to 1.
+func (r *Registry) SetHookPresent(present bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v := int64(0)
+	if present {
+		v = 1
+	}
+	r.gauges["goshisen_hook_present"].value = v
+}
+
+// ObserveHookReconcile counts one repair attempt outcome. ok means the
+// install succeeded AND the verification read proved it effective.
+func (r *Registry) ObserveHookReconcile(ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	result := "failed"
+	if ok {
+		result = "success"
+	}
+	r.counters["goshisen_hook_reconcile_total"].values[result]++
 }
 
 // SetFlowOffloadActive records the result of the flow-offload

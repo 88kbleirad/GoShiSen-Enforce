@@ -215,6 +215,54 @@ func TestInstallProgramIsAtomic(t *testing.T) {
 	nftSyntaxCheck(t, prog)
 }
 
+// TestBuildMarksEveryObject is the ownership precondition the runtime
+// inspection depends on: every chain and every rule Build emits carries a
+// marker comment, so a table the application did not write can be told apart
+// from one it did (inspect.go).
+func TestBuildMarksEveryObject(t *testing.T) {
+	full := Ruleset{
+		Filter: FilterConfig{QueueNum: 40},
+		Nat: config.NatConfig{
+			Enabled:    true,
+			Masquerade: config.MasqueradeConfig{Enabled: true, OutIface: "eth1"},
+			Dnat: []config.DnatRule{
+				{Name: "web", Protocol: "tcp", PublicIP: "10.99.0.1", PublicPort: 80, TargetIP: "10.99.1.2", TargetPort: 8080},
+			},
+		},
+	}
+	programs := map[string]Ruleset{
+		"forward-all": full,
+		"openwrt":     {Filter: full.Filter, Scope: ScopeOpenWrt},
+	}
+	for name, rs := range programs {
+		t.Run(name, func(t *testing.T) {
+			lines := strings.Split(Build(rs), "\n")
+			chains := 0
+			for i, raw := range lines {
+				line := strings.TrimSpace(raw)
+				switch {
+				case line == "" || line == "}" || strings.HasPrefix(line, "table "):
+					continue
+				case strings.HasPrefix(line, "chain "):
+					chains++
+					if i+1 >= len(lines) || !strings.HasPrefix(strings.TrimSpace(lines[i+1]), `comment "`+markerPrefix) {
+						t.Errorf("chain %q has no marker comment on the following line", line)
+					}
+					continue
+				case strings.HasPrefix(line, "type "):
+					continue
+				}
+				if !strings.Contains(line, `comment "`+markerPrefix) {
+					t.Errorf("unmarked statement in the generated ruleset:\n%s", line)
+				}
+			}
+			if chains == 0 {
+				t.Fatal("no chains in the generated ruleset")
+			}
+		})
+	}
+}
+
 func TestValidateNAT(t *testing.T) {
 	good := config.NatConfig{
 		Enabled: true,

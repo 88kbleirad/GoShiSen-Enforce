@@ -181,6 +181,47 @@ func TestQueueStatsObservabilitySeries(t *testing.T) {
 	}
 }
 
+// TestHookObservabilitySeries pins the hook-drift series: the presence gauge is
+// exported from the start at 0 (never claiming the hook is intact before the
+// first evaluation, and letting a scrape tell "not present" from "not
+// measured"), and the repair counter gets no value line until an attempt
+// happened. A repair is a success only after the verification read proved it
+// effective, which the daemon decides before calling the recorder.
+func TestHookObservabilitySeries(t *testing.T) {
+	r := New()
+	var buf bytes.Buffer
+	r.WritePrometheus(&buf)
+	if !strings.Contains(buf.String(), "goshisen_hook_present 0") {
+		t.Fatalf("hook presence gauge missing at startup:\n%s", buf.String())
+	}
+	if strings.Contains(buf.String(), "goshisen_hook_reconcile_total{") {
+		t.Fatalf("repair counter has a value before any attempt:\n%s", buf.String())
+	}
+
+	r.SetHookPresent(true)
+	buf.Reset()
+	r.WritePrometheus(&buf)
+	if !strings.Contains(buf.String(), "goshisen_hook_present 1") {
+		t.Errorf("hook presence gauge did not flip to 1:\n%s", buf.String())
+	}
+
+	r.ObserveHookReconcile(false)
+	r.ObserveHookReconcile(true)
+	buf.Reset()
+	r.WritePrometheus(&buf)
+	out := buf.String()
+	if !strings.Contains(out, `goshisen_hook_reconcile_total{outcome="failed"} 1`) {
+		t.Errorf("failed repair not counted:\n%s", out)
+	}
+	if !strings.Contains(out, `goshisen_hook_reconcile_total{outcome="success"} 1`) {
+		t.Errorf("successful repair not counted:\n%s", out)
+	}
+	// Bounded cardinality: exactly the two documented outcomes.
+	if strings.Count(out, "goshisen_hook_reconcile_total{") != 2 {
+		t.Errorf("repair counter has an unexpected number of series:\n%s", out)
+	}
+}
+
 func TestFlowOffloadStateMetrics(t *testing.T) {
 	r := New()
 	r.SetFlowOffloadState(1) // enabled

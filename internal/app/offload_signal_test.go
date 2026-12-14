@@ -56,16 +56,16 @@ func TestWatchFlowOffloadPublishesActiveGauge(t *testing.T) {
 	}
 	var offload atomic.Bool
 	offload.Store(true)
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		if offload.Load() {
 			return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 		}
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-	}
+	})
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	waitFor(t, "goshisen_flow_offload_active 1 while offloading is detected", func() bool {
 		return gaugeValue(d, "goshisen_flow_offload_active") == "goshisen_flow_offload_active 1"
@@ -90,10 +90,10 @@ func TestWatchFlowOffloadEnforceHoldsReadinessOnUnknownState(t *testing.T) {
 	}
 	var state atomic.Int32
 	state.Store(int32(hook.FlowOffloadUnknown))
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadState(state.Load()), Detail: "nft -a list ruleset failed"}
-	}
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	})
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		t.Error("disable attempted for an unknown state; it must not be")
 		return hook.FlowOffloadReport{}
 	}
@@ -101,7 +101,7 @@ func TestWatchFlowOffloadEnforceHoldsReadinessOnUnknownState(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	waitFor(t, "readiness to drop while enforce cannot verify the state", func() bool { return !d.Ready() })
 	state.Store(int32(hook.FlowOffloadDisabled))
@@ -119,17 +119,17 @@ func TestWatchFlowOffloadAllowBypassKeepsReadiness(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
-	}
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	})
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	// Several ticks, still ready: allow_bypass means "do not degrade".
 	time.Sleep(60 * time.Millisecond)
@@ -149,14 +149,14 @@ func TestWatchFlowOffloadReadinessPolicyIgnoresUnknownState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadUnknown, Detail: "nft -a list ruleset failed"}
-	}
+	})
 	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	time.Sleep(60 * time.Millisecond)
 	if !d.Ready() {
@@ -181,19 +181,19 @@ func TestEnforceGapDegradesReadinessNotEnforcement(t *testing.T) {
 	// makes Run fail before the hook (fail-closed by absence), which the
 	// startup tests already pin.
 	var gap atomic.Bool
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		if gap.Load() {
 			return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 		}
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-	}
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	})
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	d.offloadInterval = 5 * time.Millisecond
 
 	fq := newFakeQueue()
-	d.installHook = func(hook.Ruleset) error { return nil }
+	d.installHook = func(context.Context, hook.Ruleset) error { return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -247,20 +247,20 @@ func TestWatchFlowOffloadEnforceHoldsReadinessWhenGapUnclosed(t *testing.T) {
 	}
 	var offload atomic.Bool
 	offload.Store(true)
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		if offload.Load() {
 			return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 		}
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-	}
-	d.disableFlowOffload = func() hook.FlowOffloadReport {
+	})
+	d.disableFlowOffload = func(context.Context) hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
 	}
 	readyUp(d)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	waitFor(t, "readiness to drop while the enforce-mode gap is open", func() bool { return !d.Ready() })
 	offload.Store(false)
