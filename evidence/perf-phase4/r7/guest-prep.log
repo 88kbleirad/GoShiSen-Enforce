@@ -1,0 +1,18 @@
+[image-prep] downloading https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/openwrt-25.12.6-x86-64-generic-ext4-combined.img.gz
+[image-prep] downloading https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/sha256sums
+openwrt-25.12.6-x86-64-generic-ext4-combined.img.gz: OK
+[image-prep] checksum verified: f8538784d0288b4133a99ac2a68443e4922ffde6343e80df56a5882364b9d499
+[image-prep] provisioning rootfs at /dev/shm/r7-check.v3snpa/gsh-owrt-mnt-OwDCYu3C
+[image-prep] installing NFQUEUE kmods (6.12.112)
+/dev/shm/r7-check.v3snpa/gsh-image-prep-8TQCsWuZ/apks/kmod-nfnetlink-queue-6.12.112-r1.apk: OK
+/dev/shm/r7-check.v3snpa/gsh-image-prep-8TQCsWuZ/apks/kmod-nft-queue-6.12.112-r1.apk: OK
+/dev/shm/r7-check.v3snpa/gsh-image-prep-8TQCsWuZ/apks/kmod-nf-conntrack-netlink-6.12.112-r1.apk: OK
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/base/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/kmods/6.12.112-1-b4125196ecec75391093e1e2edeba490/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/luci/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/routing/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/telephony/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/video/packages.adb: No such file or directory
+[image-prep] done: /dev/shm/r7-check.v3snpa/guest.img (daemon skipped bytes, 126353408 bytes image)

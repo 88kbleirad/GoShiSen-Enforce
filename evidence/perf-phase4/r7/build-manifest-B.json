@@ -1,0 +1,113 @@
+{
+  "manifest_version": 1,
+  "created_utc": "2026-12-14T12:11:12Z",
+  "generator_sha256": "a6f2284be3e44fe33f46ea32322630c75ae8aef7d684f6d25ea97bac49d27881",
+  "label": "B",
+  "generator": "scripts/build-apk-release.sh",
+  "source": {
+    "commit": "f3f102e1aa1c13e5d41d2a2d51d49bbbeb84c9a0",
+    "commit_subject": "test(integration): use the lab TCP deadline for positive ownership controls",
+    "tree_clean": true
+  },
+  "pkg": {
+    "name": "goshisen",
+    "version": "0.3.2",
+    "release": "99",
+    "source_version": "f3f102e1aa1c13e5d41d2a2d51d49bbbeb84c9a0",
+    "source_version_resolved": "f3f102e1aa1c13e5d41d2a2d51d49bbbeb84c9a0",
+    "mirror_hash": "d7d257b796a399e7551fa033cd800f78727f46332c46fb678956f794fff027e0",
+    "mirror_hash_derived": false
+  },
+  "recipe": {
+    "dir": "openwrt",
+    "committed_sha256": {
+      "openwrt/files/etc/init.d/goshisen": "af89ea4ae5f2e2ce776efea7345ae8c6e0e39ccaf21dd82249985a25625175c9",
+      "openwrt/files/lib/goshisen-lifecycle.sh": "1162a88477f972cd991b0dbbc70755a9c18a53eb0e378dacd43ec790949796d9",
+      "openwrt/files/etc/goshisen/policy.yaml": "54c4f55325752f51737e59c9ee454901c21dab19c2fdd8215db465a28ecaedc7",
+      "openwrt/files/etc/config/goshisen": "afbbce32cedfb878a0dce7d08770c6b633cfe9bf32373dbcfeaa23b1d1a29517",
+      "openwrt/Makefile": "f1958fe9abadae99c3890baf44d05e6f782528de69a5ccc1afdf4e5394a79f2c",
+      "openwrt/files/etc/init.d/goshisen-boot": "5503d71a89f228686ff22c28f6435ac226e71daf0cc1b533ebed8a33743dfbcd"
+    },
+    "overlay": {
+      "path": "packaging/apk-build/no-golang-host.patch",
+      "sha256": "8c4653cfea21c3e2d701baa08940fbe89f66bb7975d548c7c7d0f0bf9e0a05e7"
+    },
+    "sdk_config": {
+      "path": "packaging/apk-build/sdk-x86_64.config",
+      "sha256": "32b12fc6fedfc69b2b27e76dfa248a819bf82e171e845e8022df68402f76f363"
+    },
+    "makefile_final_sha256": "739382cb3b7c05b71889446491e628b41aa3a1eea33b3a05ec8936672d0651b5",
+    "substitutions": [
+      {
+        "key": "PKG_VERSION",
+        "value": "0.3.2",
+        "rule": "s/^PKG_VERSION:=.*/PKG_VERSION:=0.3.2/"
+      },
+      {
+        "key": "PKG_RELEASE",
+        "value": "99",
+        "rule": "s/^PKG_RELEASE:=.*/PKG_RELEASE:=99/"
+      },
+      {
+        "key": "PKG_SOURCE_VERSION",
+        "value": "f3f102e1aa1c13e5d41d2a2d51d49bbbeb84c9a0",
+        "rule": "s/^PKG_SOURCE_VERSION:=.*/PKG_SOURCE_VERSION:=f3f102e1aa1c13e5d41d2a2d51d49bbbeb84c9a0/"
+      },
+      {
+        "key": "PKG_MIRROR_HASH",
+        "value": "d7d257b796a399e7551fa033cd800f78727f46332c46fb678956f794fff027e0",
+        "rule": "s/^PKG_MIRROR_HASH:=.*/PKG_MIRROR_HASH:=d7d257b796a399e7551fa033cd800f78727f46332c46fb678956f794fff027e0/"
+      }
+    ]
+  },
+  "build": {
+    "sdk_image": "openwrt/sdk@sha256:a17d6436f7add9207513b6edd0370f5a1aeeceeedf3c9080de8909112892f261",
+    "sdk_tag": "x86_64-25.12.6",
+    "goarch": "amd64",
+    "feeds_commits": {
+      "base": "64900e756efa667774214f9c6b17c113222e01f7",
+      "base_root": "64900e756efa667774214f9c6b17c113222e01f7",
+      "luci": "75a306df84a020c57a631ef5b4c02ace56d93387",
+      "packages": "093d551675b1119a06ef224d419905e8d6b2af1a",
+      "routing": "48c808034414a2112cf9d5261a20a320e8d0d170",
+      "telephony": "2618106d5846a4a542fdf5809f0d3ed228ce439b",
+      "video": "094bf58da6682f895255a35a84349a79dab4bf95"
+    },
+    "go": {
+      "version": "1.27.5",
+      "tarball": "go1.27.5.linux-amd64.tar.gz",
+      "tarball_sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+      "bin_go_sha256": "309fc42328fbde1e2e57f9f464c0114f7c2a87cd9096c054ea7fb258894168c9",
+      "source": "local:/data/home/go/pkg/mod/golang.org/toolchain@v0.0.1-go1.27.5.linux-amd64 (bin/go sha256 verified)",
+      "gotoolchain": "local"
+    },
+    "env": {
+      "CGO_ENABLED": "0",
+      "GOOS": "linux",
+      "GOARCH": "amd64",
+      "GOTOOLCHAIN": "local",
+      "TMPDIR": "/builder/tmp",
+      "GOCACHE": "/builder/tmp/gocache",
+      "GOMODCACHE": "/builder/tmp/gomod"
+    },
+    "strip": true,
+    "buildid": "omitted (openwrt/Makefile does not pass -buildid=)"
+  },
+  "artifacts": {
+    "apk": {
+      "name": "goshisen-0.3.2-r99.apk",
+      "file": "goshisen-0.3.2-r99-B.apk",
+      "sha256": "e5124d0f73b4d6ff69f4b4949e4a76106a82c76dc51ce31adf8e4cf9628d2628",
+      "size": 3356560,
+      "signed": false,
+      "apk_verify": "UNTRUSTED signature (apk verify --keys-dir <empty>, rc=1) — signature added later by apk-sign.yml"
+    },
+    "payload": {
+      "path": "usr/sbin/goshisen",
+      "sha256": "a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1",
+      "size": 8016032,
+      "version": "goshisen 0.3.2",
+      "go_buildinfo": "go1.27.5"
+    }
+  }
+}
