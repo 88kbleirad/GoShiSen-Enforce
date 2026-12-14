@@ -1,0 +1,631 @@
+cat /etc/openwrt_release; apk list --installed | grep goshisen; ip -br address; uptime
+
+
+BusyBox v1.37.0 (2026-10-17 21:45:38 UTC) built-in shell (ash)
+
+  _______                     ________        __
+ |       |.-----.-----.-----.|  |  |  |.----.|  |_
+ |   -   ||  _  |  -__|     ||  |  |  ||   _||   _|
+ |_______||   __|_____|__|__||________||__|  |____|
+          |__| W I R E L E S S   F R E E D O M
+ -----------------------------------------------------
+ OpenWrt 25.12.6, r33311-981c978eff Dave's Guitar
+ -----------------------------------------------------
+
+ === WARNING! =====================================
+ There is no root password defined on this device!
+ Use the "passwd" command to set up a new password
+ in order to prevent unauthorized SSH logins.
+ --------------------------------------------------
+
+
+ OpenWrt recently switched to the "apk" package manager!
+
+ OPKG Command           APK Equivalent      Description
+ ------------------------------------------------------------------
+ opkg install <pkg>     apk add <pkg>       Install a package
+ opkg remove <pkg>      apk del <pkg>       Remove a package
+ opkg upgrade           apk upgrade         Upgrade all packages
+ opkg files <pkg>       apk info -L <pkg>   List package contents
+ opkg list-installed    apk info            List installed packages
+ opkg update            apk update          Update package lists
+ opkg search <pkg>      apk search <pkg>    Search for packages
+ ------------------------------------------------------------------
+
+For more information visit:
+https://openwrt.org/docs/guide-user/additional-software/opkg-to-apk-cheatsheet
+
+root@OpenWrt:~# 
+[openwrt-console] done (got 1694 chars)
+apk info -e goshisen; echo installed=$?; uci set network.wan.pro
+to=static; uci set network.wan.ipaddr=10.0.2.15/24; uci set network.wan.ip6addr=
+fd00::1/64; uci set network.wan.gateway=10.0.2.2; uci set network.wan.ip6gw=fd00
+::2; uci set network.lan.ip6addr=fd70:1::1/64; uci commit network; /etc/init.d/n
+etwork restart; echo network=$?
+installed=1
+[  101.556821] br-lan: port 1(eth1) entered disabled state
+[  101.563229] virtio_net virtio1 eth1: left allmulticast mode
+[  101.564649] virtio_net virtio1 eth1: left promiscuous mode
+[  101.565978] br-lan: port 1(eth1) entered disabled state
+network=0
+root@OpenWrt:~# 
+[openwrt-console] done (got 648 chars)
+ip route; ip -6 route; cd /tmp; for f in old.apk new.apk anchor.
+pem; do wget -q -O $f http://10.0.2.2:8088/$f && sha256sum $f; done; cp anchor.p
+em /etc/apk/keys/goshisen-apk.pub.pem; apk verify old.apk; nft list tables
+default via 10.0.2.2 dev eth0 
+10.0.2.0/24 dev eth0 scope link  src 10.0.2.15 
+10.0.3.0/24 dev br-lan scope link  src 10.0.3.1 
+fd00::/64 dev eth0  metric 256 
+fd70:1::/64 dev br-lan  metric 256 
+unreachable fdcd:ea48:12a4::/48 dev lo  metric 2147483647 
+fe80::/64 dev eth0  metric 256 
+fe80::/64 dev br-lan  metric 256 
+default via fd00::2 dev eth0  metric 1024 
+94bbe259f9cbfab1361e9d4dd7f6f0ff7d007b032cbc3304a80a30c058a5ada2  old.apk
+e5124d0f73b4d6ff69f4b4949e4a76106a82c76dc51ce31adf8e4cf9628d2628  new.apk
+e3bf8bc384bfe34bd2074b2f663baf7198651ab0ebe4554fe2de3e01436a819c  anchor.pem
+old.apk: OK
+table inet fw4
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 887 chars)
+apk add --no-network --allow-untrusted /tmp/new.apk >/tmp/fre
+sh.log 2>&1; echo apk_rc=$?; tail -12 /tmp/fresh.log; apk list --installed | gre
+p goshisen; sha256sum /usr/sbin/goshisen /etc/init.d/goshisen* /lib/goshisen/gos
+hisen-lifecycle.sh; uci show goshisen; nft list tables; pidof goshisen
+apk_rc=0
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/base/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/kmods/6.12.112-1-b4125196ecec75391093e1e2edeba490/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/luci/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/routing/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/telephony/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/video/packages.adb: No such file or directory
+(1/1) Installing goshisen (0.3.2-r99)
+  Executing goshisen-0.3.2-r99.post-install
+  * goshisen: service is disabled (goshisen.main.enabled=0)
+OK: 27.0 MiB in 186 packages
+goshisen-0.3.2-r99 x86_64 {feeds/base/feeds/goshisen} () [installed]
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /usr/sbin/goshisen
+af89ea4ae5f2e2ce776efea7345ae8c6e0e39ccaf21dd82249985a25625175c9  /etc/init.d/goshisen
+5503d71a89f228686ff22c28f6435ac226e71daf0cc1b533ebed8a33743dfbcd  /etc/init.d/goshisen-boot
+1162a88477f972cd991b0dbbc70755a9c18a53eb0e378dacd43ec790949796d9  /lib/goshisen/goshisen-lifecycle.sh
+goshisen.main=goshisen
+goshisen.main.enabled='0'
+goshisen.main.queue_num='100'
+goshisen.main.hook_scope='openwrt'
+goshisen.main.log_level='info'
+goshisen.main.interface='br-lan'
+goshisen.main.policy_file='/etc/goshisen/policy.yaml'
+goshisen.main.api_host='127.0.0.1'
+goshisen.main.api_port='0'
+goshisen.main.metrics_port='0'
+goshisen.main.queue_maxlen='1024'
+goshisen.main.offload_policy='warn'
+goshisen.main.allow_bypass='0'
+table inet fw4
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 2569 chars)
+uci set goshisen.main.enabled=1; uci set goshisen.main.metric
+s_port=9090; uci commit goshisen; /etc/init.d/goshisen enable; /etc/init.d/goshi
+sen-boot enable; /etc/init.d/goshisen-boot start; echo guard=$?; nft -a list tab
+le inet goshisen; ls /etc/rc.d/*goshisen*
+guard=0
+table inet goshisen { # handle 2
+	chain forward { # handle 1
+		comment "goshisen:boot-v1"
+		type filter hook forward priority filter; policy drop;
+	}
+}
+[1;36m/etc/rc.d/K10goshisen[m       [1;36m/etc/rc.d/S12goshisen-boot[m
+[1;36m/etc/rc.d/K10goshisen-boot[m  [1;36m/etc/rc.d/S90goshisen[m
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 618 chars)
+/etc/init.d/goshisen start; echo start=$?; sleep 3; pidof gos
+hisen; sha256sum /proc/$(pidof goshisen)/exe; cat /proc/net/netfilter/nfnetlink_
+queue; nft -a list table inet goshisen; wget -qO- http://127.0.0.1:9090/metrics 
+| grep -E "^goshisen_(hook_present|packets_total)"
+start=0
+3825
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/3825/exe
+  100   3825     0 2 65531     0     0        0  1
+  101 3726047970     0 2 65531     0     0        0  1
+table inet goshisen { # handle 3
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 0 bytes 0 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_hook_present 1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1089 chars)
+pidof goshisen; sha256sum /proc/$(pidof goshisen)/exe; cat /p
+roc/net/netfilter/nfnetlink_queue; nft -a list table inet goshisen; wget -qO- ht
+tp://127.0.0.1:9090/metrics | grep -E "^goshisen_(hook_present|packets_total)"
+3825
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/3825/exe
+  100   3825     0 2 65531     0     0        3  1
+  101 3726047970     0 2 65531     0     0        3  1
+table inet goshisen { # handle 3
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 6 bytes 420 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 3 bytes 180 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 3 bytes 240 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_packets_total{action="drop",protocol="tcp"} 6
+goshisen_hook_present 1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1087 chars)
+wget -qO /etc/goshisen/policy.yaml http://10.0.2.2:8088/allow
+.yaml && kill -HUP $(pidof goshisen); sleep 1; logread -e goshisen | tail -3
+Mon Dec 14 12:17:52 2026 daemon.err goshisen[3825]: time=2026-12-14T12:17:52.069Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+Mon Dec 14 12:21:34 2026 daemon.err goshisen[3825]: time=2026-12-14T12:21:34.670Z level=INFO msg="policy reload requested (SIGHUP)"
+Mon Dec 14 12:21:34 2026 daemon.err goshisen[3825]: time=2026-12-14T12:21:34.690Z level=INFO msg="policy published" version=1 source=sighup rules=3 default_action=DROP
+root@OpenWrt:/tmp#
+[openwrt-console] done (got 610 chars)
+pidof goshisen; sha256sum /proc/$(pidof goshisen)/exe; cat /p
+roc/net/netfilter/nfnetlink_queue; nft -a list table inet goshisen; wget -qO- ht
+tp://127.0.0.1:9090/metrics | grep -E "^goshisen_(hook_present|packets_total)"
+3825
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/3825/exe
+  100   3825     0 2 65531     0     0       13  1
+  101 3726047970     0 2 65531     0     0       13  1
+table inet goshisen { # handle 3
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 26 bytes 2251 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 13 bytes 995 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 13 bytes 1256 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_packets_total{action="drop",protocol="tcp"} 6
+goshisen_packets_total{action="accept",protocol="tcp"} 20
+goshisen_hook_present 1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1151 chars)
+goshisen hook cleanup; echo live_cleanup=$?; for i in 1 2 3; 
+do old=$(pidof goshisen); /etc/init.d/goshisen restart; rc=$?; sleep 3; echo cyc
+le=$i rc=$rc old=$old new=$(pidof goshisen); cat /proc/net/netfilter/nfnetlink_q
+ueue; nft -a list table inet goshisen | head -1; done; logread -e goshisen | tai
+l -10
+goshisen: hook: cannot acquire inet goshisen writer lock (stop the daemon before cleanup): listen unixgram @goshisen.hook.writer: bind: address already in use
+live_cleanup=1
+cycle=1 rc=0 old=3825 new=3984
+  100   3984     0 2 65531     0     0        0  1
+  101 2484249486     0 2 65531     0     0        0  1
+table inet goshisen { # handle 4
+cycle=2 rc=0 old=3984 new=4090
+  100   4090     0 2 65531     0     0        0  1
+  101 3488816655     0 2 65531     0     0        0  1
+table inet goshisen { # handle 5
+cycle=3 rc=0 old=4090 new=4195
+  100   4195     0 2 65531     0     0        0  1
+  101 3885666850     0 2 65531     0     0        0  1
+table inet goshisen { # handle 6
+Mon Dec 14 12:22:42 2026 daemon.err goshisen[4090]: time=2026-12-14T12:22:42.876Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:22:42 2026 daemon.err goshisen[4090]: time=2026-12-14T12:22:42.984Z level=INFO msg="nftables hook installed" table=goshisen nat_enabled=false scope=openwrt
+Mon Dec 14 12:22:43 2026 daemon.err goshisen[4090]: time=2026-12-14T12:22:43.009Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+Mon Dec 14 12:22:45 2026 daemon.err goshisen[4090]: time=2026-12-14T12:22:45.922Z level=INFO msg="shutdown signal received, stopping queue"
+Mon Dec 14 12:22:46 2026 daemon.err goshisen[4090]: time=2026-12-14T12:22:46.016Z level=INFO msg="queue stopped; hook left in place (fail-closed)" packets=0 accepted=0 dropped=0 parse_errors=0 receive_errors=0
+Mon Dec 14 12:22:47 2026 daemon.err goshisen[4195]: time=2026-12-14T12:22:47.099Z level=INFO msg="goshisen starting" version=0.3.2 interface=br-lan policy_file=/etc/goshisen/policy.yaml config_sources="interface=file policy_file=file log_level=file log_json=default api_host=file allow_non_loopback_api_host=default api_port=file metrics_port=file require_token_for_reads=default metrics_token_required=default policy_dir=default queue_maxlen=file queue_num=file hook_scope=file"
+Mon Dec 14 12:22:47 2026 daemon.err goshisen[4195]: time=2026-12-14T12:22:47.105Z level=INFO msg="recovered active policy from store" version=1
+Mon Dec 14 12:22:47 2026 daemon.err goshisen[4195]: time=2026-12-14T12:22:47.107Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:22:47 2026 daemon.err goshisen[4195]: time=2026-12-14T12:22:47.204Z level=INFO msg="nftables hook installed" table=goshisen nat_enabled=false scope=openwrt
+Mon Dec 14 12:22:47 2026 daemon.err goshisen[4195]: time=2026-12-14T12:22:47.228Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 2925 chars)
+cat /proc/sys/kernel/random/boot_id; sync; reboot
+cdd947fc-5027-4411-9f0a-cc20040bc7d4
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 120 chars)
+echo ready
+
+
+BusyBox v1.37.0 (2026-10-17 21:45:38 UTC) built-in shell (ash)
+
+  _______                     ________        __
+ |       |.-----.-----.-----.|  |  |  |.----.|  |_
+ |   -   ||  _  |  -__|     ||  |  |  ||   _||   _|
+ |_______||   __|_____|__|__||________||__|  |____|
+          |__| W I R E L E S S   F R E E D O M
+ -----------------------------------------------------
+ OpenWrt 25.12.6, r33311-981c978eff Dave's Guitar
+ -----------------------------------------------------
+
+ === WARNING! =====================================
+ There is no root password defined on this device!
+ Use the "passwd" command to set up a new password
+ in order to prevent unauthorized SSH logins.
+ --------------------------------------------------
+
+
+ OpenWrt recently switched to the "apk" package manager!
+
+ OPKG Command           APK Equivalent      Description
+ ------------------------------------------------------------------
+ opkg install <pkg>     apk add <pkg>       Install a package
+ opkg remove <pkg>      apk del <pkg>       Remove a package
+ opkg upgrade           apk upgrade         Upgrade all packages
+ opkg files <pkg>       apk info -L <pkg>   List package contents
+ opkg list-installed    apk info            List installed packages
+ opkg update            apk update          Update package lists
+ opkg search <pkg>      apk search <pkg>    Search for packages
+ ------------------------------------------------------------------
+
+For more information visit:
+https://openwrt.org/docs/guide-user/additional-software/opkg-to-apk-cheatsheet
+
+root@OpenWrt:~# 
+[openwrt-console] done (got 1618 chars)
+cat /proc/sys/kernel/random/boot_id; uptime; apk list --installe
+d | grep goshisen; pidof goshisen; sha256sum /proc/$(pidof goshisen)/exe; cat /p
+roc/net/netfilter/nfnetlink_queue; nft -a list table inet goshisen; wget -qO- ht
+tp://127.0.0.1:9090/metrics | grep -E "^goshisen_(hook_present|packets_total)"; 
+logread -e goshisen | tail -6
+69464848-e886-4ad8-885f-4fdef1435d24
+ 12:28:42 up 1 min,  load average: 0.20, 0.15, 0.06
+goshisen-0.3.2-r99 x86_64 {feeds/base/feeds/goshisen} () [installed]
+2417
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/2417/exe
+  100   2417     0 2 65531     0     0        0  1
+  101 3687873276     0 2 65531     0     0        0  1
+table inet goshisen { # handle 3
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 0 bytes 0 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_hook_present 1
+Mon Dec 14 12:27:01 2026 daemon.err goshisen[2417]: time=2026-12-14T12:27:01.515Z level=INFO msg="goshisen starting" version=0.3.2 interface=br-lan policy_file=/etc/goshisen/policy.yaml config_sources="interface=file policy_file=file log_level=file log_json=default api_host=file allow_non_loopback_api_host=default api_port=file metrics_port=file require_token_for_reads=default metrics_token_required=default policy_dir=default queue_maxlen=file queue_num=file hook_scope=file"
+Mon Dec 14 12:27:01 2026 daemon.err goshisen[2417]: time=2026-12-14T12:27:01.605Z level=INFO msg="recovered active policy from store" version=1
+Mon Dec 14 12:27:01 2026 daemon.err goshisen[2417]: time=2026-12-14T12:27:01.612Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:27:01 2026 daemon.err goshisen[2417]: time=2026-12-14T12:27:01.851Z level=INFO msg="nftables hook installed" table=goshisen nat_enabled=false scope=openwrt
+Mon Dec 14 12:27:01 2026 daemon.err goshisen[2417]: time=2026-12-14T12:27:01.941Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+root@OpenWrt:~# 
+[openwrt-console] done (got 2378 chars)
+cd /tmp; for f in old.apk new.apk; do wget -qO $f http://10.0.2.
+2:8088/$f && sha256sum $f; done; apk verify old.apk; nft create table inet maint
+enance && nft "add chain inet maintenance protect { type filter hook forward pri
+ority -10; policy drop; }" && nft add rule inet maintenance protect counter; nft
+ -a list table inet maintenance; cat /etc/goshisen/policy.yaml
+94bbe259f9cbfab1361e9d4dd7f6f0ff7d007b032cbc3304a80a30c058a5ada2  old.apk
+e5124d0f73b4d6ff69f4b4949e4a76106a82c76dc51ce31adf8e4cf9628d2628  new.apk
+old.apk: OK
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 0 bytes 0 # handle 2
+	}
+}
+version: 1
+default_action: DROP
+rules:
+  - id: allow-lab-http4
+    action: ACCEPT
+    protocol: tcp
+    src: 10.0.3.0/24
+    dst: 10.0.2.2
+    dst_port: 8088
+    state: [NEW]
+  - id: allow-v6-new
+    action: ACCEPT
+    protocol: tcp
+    src: fd70:1::/64
+    dst: fd00::2
+    dst_port: 8088
+    state: [NEW]
+  - id: allow-established
+    action: ACCEPT
+    protocol: any
+    state: [ESTABLISHED, RELATED]
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1175 chars)
+nft -a list table inet maintenance; /etc/init.d/goshisen stop
+; echo stop=$?; pidof goshisen; cat /proc/net/netfilter/nfnetlink_queue; nft -a 
+list table inet goshisen; apk add --help | grep -i downgrade
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 6 bytes 420 # handle 2
+	}
+}
+stop=0
+table inet goshisen { # handle 3
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 20 bytes 1831 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 10 bytes 815 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 10 bytes 1016 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 983 chars)
+apk add --no-network /tmp/old.apk >/tmp/downgrade.log 2>&1; e
+cho downgrade_rc=$?; grep -v WARNING /tmp/downgrade.log; sleep 3; apk list --ins
+talled | grep goshisen; goshisen --version; pidof goshisen; nft -a list table in
+et goshisen; nft -a list table inet maintenance; logread -e goshisen | tail -5
+downgrade_rc=0
+(1/1) Downgrading goshisen (0.3.2-r99 -> 0.3.1-r1)
+  Installing file to etc/config/goshisen.apk-new
+  Installing file to etc/goshisen/policy.yaml.apk-new
+  Executing goshisen-0.3.1-r1.post-upgrade
+OK: 26.9 MiB in 186 packages
+goshisen-0.3.1-r1 x86_64 {feeds/base/feeds/goshisen} () [installed]
+goshisen 0.3.1
+3168
+table inet goshisen { # handle 6
+	chain forward { # handle 1
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 0 bytes 0 # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 100 # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 101 # handle 7
+	}
+}
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 6 bytes 420 # handle 2
+	}
+}
+Mon Dec 14 12:32:41 2026 daemon.err goshisen[3168]: time=2026-12-14T12:32:41.465Z level=INFO msg="goshisen starting" version=0.3.1 interface=br-lan policy_file=/etc/goshisen/policy.yaml config_sources="interface=file policy_file=file log_level=file log_json=default api_host=file allow_non_loopback_api_host=default api_port=file metrics_port=file require_token_for_reads=default metrics_token_required=default policy_dir=default queue_maxlen=file queue_num=file hook_scope=file"
+Mon Dec 14 12:32:41 2026 daemon.err goshisen[3168]: time=2026-12-14T12:32:41.472Z level=INFO msg="recovered active policy from store" version=1
+Mon Dec 14 12:32:41 2026 daemon.err goshisen[3168]: time=2026-12-14T12:32:41.472Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:32:41 2026 daemon.err goshisen[3168]: time=2026-12-14T12:32:41.532Z level=INFO msg="nftables hook installed" table=goshisen nat_enabled=false scope=openwrt
+Mon Dec 14 12:32:41 2026 daemon.err goshisen[3168]: time=2026-12-14T12:32:41.535Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 2359 chars)
+nft -a list table inet maintenance && /etc/init.d/goshisen st
+op && nft -a list table inet goshisen >/tmp/legacy.before && sha256sum /tmp/lega
+cy.before && apk add --no-network --allow-untrusted /tmp/new.apk >/tmp/up.log 2>
+&1; echo upgrade_rc=$?; grep -v WARNING /tmp/up.log; sleep 3; apk list --install
+ed | grep goshisen; pidof goshisen; nft -a list table inet goshisen | sha256sum;
+ logread -e goshisen | tail -9; nft list table inet maintenance
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 6 bytes 420 # handle 2
+	}
+}
+161b3639bc7cc4a71cce01f5ddbf5413a4a53c78f8209079eed27f7b2885a7a1  /tmp/legacy.before
+upgrade_rc=0
+(1/1) Upgrading goshisen (0.3.1-r1 -> 0.3.2-r99)
+  Installing file to etc/config/goshisen.apk-new
+  Installing file to etc/goshisen/policy.yaml.apk-new
+  Executing goshisen-0.3.2-r99.post-upgrade
+  * goshisen-boot: goshisen: hook: ownership-conflict: refusing to write table inet goshisen (chain "forward" carries no goshisen: marker). Verify ownership offline before retrying
+OK: 27.0 MiB in 186 packages
+goshisen-0.3.2-r99 x86_64 {feeds/base/feeds/goshisen} () [installed]
+161b3639bc7cc4a71cce01f5ddbf5413a4a53c78f8209079eed27f7b2885a7a1  -
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3323]: time=2026-12-14T12:35:59.492Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:35:59 2026 daemon.err goshisen-boot: goshisen: hook: ownership-conflict: refusing to write table inet goshisen (chain "forward" carries no goshisen: marker). Verify ownership offline before retrying
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3323]: time=2026-12-14T12:35:59.534Z level=ERROR msg="startup: refusing to write table inet goshisen (state=ownership-conflict, reason=\"chain \\\"forward\\\" carries no goshisen: marker\"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only"
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3323]: goshisen: startup: refusing to write table inet goshisen (state=ownership-conflict, reason="chain \"forward\" carries no goshisen: marker"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3481]: time=2026-12-14T12:35:59.917Z level=INFO msg="goshisen starting" version=0.3.2 interface=br-lan policy_file=/etc/goshisen/policy.yaml config_sources="interface=file policy_file=file log_level=file log_json=default api_host=file allow_non_loopback_api_host=default api_port=file metrics_port=file require_token_for_reads=default metrics_token_required=default policy_dir=default queue_maxlen=file queue_num=file hook_scope=file"
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3481]: time=2026-12-14T12:35:59.926Z level=INFO msg="recovered active policy from store" version=1
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3481]: time=2026-12-14T12:35:59.939Z level=INFO msg="policy loaded" rules=3 default_action=DROP
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3481]: time=2026-12-14T12:35:59.991Z level=ERROR msg="startup: refusing to write table inet goshisen (state=ownership-conflict, reason=\"chain \\\"forward\\\" carries no goshisen: marker\"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only"
+Mon Dec 14 12:35:59 2026 daemon.err goshisen[3481]: goshisen: startup: refusing to write table inet goshisen (state=ownership-conflict, reason="chain \"forward\" carries no goshisen: marker"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only
+table inet maintenance {
+	chain protect {
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 6 bytes 420
+	}
+}
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 3986 chars)
+cat /proc/net/netfilter/nfnetlink_queue; nft -a list table in
+et goshisen; nft -a list table inet maintenance; apk info -L goshisen | grep -E 
+"init.d|goshisen-lifecycle|usr/sbin"
+table inet goshisen { # handle 6
+	chain forward { # handle 1
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 0 bytes 0 # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 100 # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 101 # handle 7
+	}
+}
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 6 bytes 420 # handle 2
+	}
+}
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/base/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/targets/x86/64/kmods/6.12.112-1-b4125196ecec75391093e1e2edeba490/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/luci/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/packages/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/routing/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/telephony/packages.adb: No such file or directory
+WARNING: opening from cache https://downloads.openwrt.org/releases/25.12.6/packages/x86_64/video/packages.adb: No such file or directory
+etc/init.d/goshisen
+etc/init.d/goshisen-boot
+lib/goshisen/goshisen-lifecycle.sh
+usr/sbin/goshisen
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 2079 chars)
+nft -a list table inet goshisen | sha256sum; ip -o addr show 
+dev eth0; ip -6 addr show dev eth0
+161b3639bc7cc4a71cce01f5ddbf5413a4a53c78f8209079eed27f7b2885a7a1  -
+2: eth0    inet 10.0.2.15/24 brd 10.0.2.255 scope global eth0\       valid_lft forever preferred_lft forever
+2: eth0    inet6 fd00::1/64 scope global \       valid_lft forever preferred_lft forever
+2: eth0    inet6 fe80::5054:ff:fe12:3456/64 scope link \       valid_lft forever preferred_lft forever
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP qlen 1000
+    inet6 fd00::1/64 scope global 
+       valid_lft forever preferred_lft forever
+    inet6 fe80::5054:ff:fe12:3456/64 scope link 
+       valid_lft forever preferred_lft forever
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 758 chars)
+/etc/init.d/goshisen stop && ! pidof goshisen && nft -a list 
+table inet maintenance && nft -a list table inet goshisen >/tmp/legacy.now && ec
+ho "161b3639bc7cc4a71cce01f5ddbf5413a4a53c78f8209079eed27f7b2885a7a1  /tmp/legac
+y.now" | sha256sum -c - && nft delete table inet handle 6 && nft list tables
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 12 bytes 840 # handle 2
+	}
+}
+/tmp/legacy.now: OK
+table inet fw4
+table inet maintenance
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 579 chars)
+nft -a list table inet maintenance; /etc/init.d/goshisen star
+t; sleep 3; pidof goshisen; sha256sum /proc/$(pidof goshisen)/exe; cat /proc/net
+/netfilter/nfnetlink_queue; nft -a list table inet goshisen; wget -qO- http://12
+7.0.0.1:9090/metrics | grep -E "^goshisen_(hook_present|packets_total)"
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 18 bytes 1260 # handle 2
+	}
+}
+5521
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/5521/exe
+  100   5521     0 2 65531     0     0        0  1
+  101 3955698293     0 2 65531     0     0        0  1
+table inet goshisen { # handle 7
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 0 bytes 0 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 0 bytes 0 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_hook_present 1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1281 chars)
+nft add rule inet maintenance protect ip daddr 10.0.2.2 tcp d
+port 8088 accept; nft add rule inet maintenance protect ip6 daddr fd00::2 tcp dp
+ort 8088 accept; nft add rule inet maintenance protect ct state established,rela
+ted accept; nft -a list table inet maintenance
+table inet maintenance { # handle 4
+	chain protect { # handle 1
+		type filter hook forward priority filter - 10; policy drop;
+		counter packets 18 bytes 1260 # handle 2
+		ip daddr 10.0.2.2 tcp dport 8088 accept # handle 3
+		ip6 daddr fd00::2 tcp dport 8088 accept # handle 4
+		ct state established,related accept # handle 5
+	}
+}
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 647 chars)
+wget -qO /etc/goshisen/policy.yaml http://10.0.2.2:8088/deny.
+yaml && kill -HUP $(pidof goshisen); sleep 1; logread -e goshisen | tail -3
+Mon Dec 14 12:40:56 2026 daemon.err goshisen[5521]: time=2026-12-14T12:40:56.090Z level=INFO msg="NFQUEUE bound" queue=100 maxlen=1024
+Mon Dec 14 12:43:46 2026 daemon.err goshisen[5521]: time=2026-12-14T12:43:46.697Z level=INFO msg="policy reload requested (SIGHUP)"
+Mon Dec 14 12:43:46 2026 daemon.err goshisen[5521]: time=2026-12-14T12:43:46.714Z level=INFO msg="policy published" version=2 source=sighup rules=0 default_action=DROP
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 610 chars)
+pidof goshisen; sha256sum /proc/$(pidof goshisen)/exe; cat /p
+roc/net/netfilter/nfnetlink_queue; nft -a list table inet goshisen; wget -qO- ht
+tp://127.0.0.1:9090/metrics | grep -E "^goshisen_(hook_present|packets_total)"
+5521
+a7975b92c8b586cd6f5795cd3ae1fb13a700ae91c53ea2969a922feec2c9f5b1  /proc/5521/exe
+  100   5521     0 2 65531     0     0       13  1
+  101 3955698293     0 2 65531     0     0       13  1
+table inet goshisen { # handle 7
+	chain forward { # handle 1
+		comment "goshisen:marker-v1"
+		type filter hook forward priority filter + 1; policy accept;
+		ct state { invalid, established, related, new, untracked } counter packets 26 bytes 2251 comment "goshisen:ct-v1" # handle 3
+		meta nfproto ipv4 meta l4proto { tcp, udp } counter packets 13 bytes 995 queue to 100 comment "goshisen:queue-v4-v1" # handle 5
+		meta nfproto ipv6 meta l4proto { tcp, udp } counter packets 13 bytes 1256 queue to 101 comment "goshisen:queue-v6-v1" # handle 7
+	}
+}
+goshisen_packets_total{action="drop",protocol="tcp"} 6
+goshisen_packets_total{action="accept",protocol="tcp"} 20
+goshisen_hook_present 1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1151 chars)
+pidof goshisen; nft -a list table inet goshisen | head -1; nf
+t -a list table inet fw4 | head -1; apk del --no-network goshisen >/tmp/remove.l
+og 2>&1; echo uninstall_rc=$?; grep -v WARNING /tmp/remove.log; logread -e goshi
+sen | tail -4; pidof goshisen; cat /proc/net/netfilter/nfnetlink_queue; nft -a l
+ist tables; ls /etc/rc.d/*goshisen*; apk info -e goshisen; echo installed_rc=$?
+5521
+table inet goshisen { # handle 7
+table inet fw4 { # handle 2
+uninstall_rc=0
+(1/1) Purging goshisen (0.3.2-r99)
+  Executing goshisen-0.3.2-r99.pre-deinstall
+  * Command failed: ubus call service delete { "name": "goshisen" } (Not found)
+  * hook: table inet goshisen removed
+OK: 19.4 MiB in 185 packages
+Mon Dec 14 12:43:46 2026 daemon.err goshisen[5521]: time=2026-12-14T12:43:46.697Z level=INFO msg="policy reload requested (SIGHUP)"
+Mon Dec 14 12:43:46 2026 daemon.err goshisen[5521]: time=2026-12-14T12:43:46.714Z level=INFO msg="policy published" version=2 source=sighup rules=0 default_action=DROP
+Mon Dec 14 12:46:44 2026 daemon.err goshisen[5521]: time=2026-12-14T12:46:44.586Z level=INFO msg="shutdown signal received, stopping queue"
+Mon Dec 14 12:46:44 2026 daemon.err goshisen[5521]: time=2026-12-14T12:46:44.695Z level=INFO msg="queue stopped; hook left in place (fail-closed)" packets=26 accepted=20 dropped=6 parse_errors=0 receive_errors=0
+table inet fw4
+table inet maintenance
+ls: /etc/rc.d/*goshisen*: No such file or directory
+installed_rc=1
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1507 chars)
+nft create table inet goshisen && nft add chain inet goshisen
+ other_owner && nft add rule inet goshisen other_owner counter && nft -a list ta
+ble inet goshisen >/tmp/foreign.snapshot && sha256sum /tmp/foreign.snapshot; apk
+ add --no-network --allow-untrusted /tmp/new.apk >/tmp/foreign-install.log 2>&1;
+ echo install_rc=$?; grep -v WARNING /tmp/foreign-install.log; uci set goshisen.
+main.enabled=1; uci commit goshisen; /etc/init.d/goshisen-boot start; echo guard
+_rc=$?; /etc/init.d/goshisen start; sleep 3; pido
+e61b3f5e7b39d26b3ae666b5068b59566abc45cd62ddb2c2665100a07dd71314  /tmp/foreign.snapshot
+install_rc=0
+(1/1) Installing goshisen (0.3.2-r99)
+  Installing file to etc/config/goshisen.apk-new
+  Executing goshisen-0.3.2-r99.post-install
+  * goshisen-boot: goshisen: hook: ownership-conflict: refusing to write table inet goshisen (chain "other_owner" carries no goshisen: marker). Verify ownership offline before retrying
+OK: 27.0 MiB in 186 packages
+goshisen-boot: goshisen: hook: ownership-conflict: refusing to write table inet goshisen (chain "other_owner" carries no goshisen: marker). Verify ownership offline before retrying
+guard_rc=1
+-ash: pido: not found
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1231 chars)
+pidof goshisen; nft -a list table inet goshisen | sha256sum; 
+logread -e goshisen | tail -4; nft -a list table inet fw4 | head -1
+e61b3f5e7b39d26b3ae666b5068b59566abc45cd62ddb2c2665100a07dd71314  -
+Mon Dec 14 12:52:49 2026 daemon.err goshisen[7143]: time=2026-12-14T12:52:49.811Z level=INFO msg="recovered active policy from store" version=2
+Mon Dec 14 12:52:49 2026 daemon.err goshisen[7143]: time=2026-12-14T12:52:49.811Z level=INFO msg="policy loaded" rules=0 default_action=DROP
+Mon Dec 14 12:52:49 2026 daemon.err goshisen[7143]: time=2026-12-14T12:52:49.840Z level=ERROR msg="startup: refusing to write table inet goshisen (state=ownership-conflict, reason=\"chain \\\"other_owner\\\" carries no goshisen: marker\"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only"
+Mon Dec 14 12:52:49 2026 daemon.err goshisen[7143]: goshisen: startup: refusing to write table inet goshisen (state=ownership-conflict, reason="chain \"other_owner\" carries no goshisen: marker"); enforcement unconfirmed; preserve the table and resolve ownership with its administrator; retire verified legacy tables offline only
+table inet fw4 { # handle 2
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1255 chars)
+apk del --no-network goshisen >/tmp/foreign-remove.log 2>&1; 
+echo uninstall_rc=$?; grep -v WARNING /tmp/foreign-remove.log; apk info -e goshi
+sen; echo installed_rc=$?; nft -a list table inet goshisen | sha256sum; nft -a l
+ist table inet goshisen; nft list tables
+uninstall_rc=0
+(1/1) Purging goshisen (0.3.2-r99)
+  Executing goshisen-0.3.2-r99.pre-deinstall
+  * Command failed: ubus call service delete { "name": "goshisen" } (Not found)
+  * goshisen: hook: ownership-conflict: refusing to write table inet goshisen (chain "other_owner" carries no goshisen: marker). Verify ownership offline before retrying
+ERROR: lib/apk/exec/goshisen-0.3.2-r99.pre-deinstall: exited with error 1
+OK: 19.4 MiB in 185 packages
+installed_rc=1
+e61b3f5e7b39d26b3ae666b5068b59566abc45cd62ddb2c2665100a07dd71314  -
+table inet goshisen { # handle 8
+	chain other_owner { # handle 1
+		counter packets 0 bytes 0 # handle 2
+	}
+}
+table inet fw4
+table inet maintenance
+table inet goshisen
+root@OpenWrt:/tmp# 
+[openwrt-console] done (got 1018 chars)

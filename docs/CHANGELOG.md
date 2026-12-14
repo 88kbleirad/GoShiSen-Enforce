@@ -2,6 +2,21 @@
 
 Status and notable history for GoShiSen-Enforce. Per-release detail lives in `docs/release/` (e.g. `v0.2.6-notes.md`, `proposal-next-version-scope.md`).
 
+## Unreleased — breaking change for existing nftables installations
+
+GoShiSen now refuses to replace an unmarked `inet goshisen` table, including
+one left by v0.3.1 or its OpenWrt boot guard. **Before upgrading**, protect
+forwarding independently, stop the daemon and supervisors, and follow the
+[offline migration procedure](installation.md#upgrade). Retire only a verified
+legacy instance with explicit operator approval. If ownership is uncertain,
+leave it intact. Startup refusal alone cannot block forwarding without a hook.
+
+Reserve the table for a single administrator. Stop the daemon before cleanup.
+On OpenWrt, check the live ruleset even if `apk del` returns success. Cleanup
+can refuse a conflicting table while the package manager removes the package.
+Review [rollback](installation.md#rollback) before using an older binary or
+package script, which can still replace or remove the table by name.
+
 ## Release status (snapshot, 2026-12-09)
 
 - **v0.3.1** — latest release (published 2026-12-09): security/correctness release with **operator-visible authentication changes on an opt-in listener** — failed bearer-token attempts on a listener bound beyond loopback can receive `429` with `Retry-After`, and IPv6 sources share one budget per `/64`; the default loopback-bound listener is not throttled, and the packet, policy and hook implementations are unchanged. Notes: [`docs/release/v0.3.1-notes.md`](release/v0.3.1-notes.md); assets: [Releases](https://github.com/88kbleirad/GoShiSen-Enforce/releases/tag/v0.3.1).

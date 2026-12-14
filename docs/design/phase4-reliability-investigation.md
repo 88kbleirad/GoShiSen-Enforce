@@ -397,7 +397,32 @@ cumulative churn, completeness gates) is
 | R4 | post-rename fsync window | documented and tested for **both** the pointer and the version file; the `WritePolicy`/`SetActive` asymmetry is recorded in `policy-recovery.md` §9 | closed pending review |
 | **R5 (new)** | **hook drift invisible while running** | **remediated** (F1: denied traffic used to pass with readiness 200 and no detection, 8.65 s restart recovery); now detected within one observation interval and repaired for absent/modified tables under verified ownership, reported and never written for a conflict or an unverifiable read — the bypass window itself is not preventable ([`phase4-f1-contract.md`](phase4-f1-contract.md) §10) | closed |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
-| **R7** | The pre-R7 installer replaced detected foreign tables on startup and the watcher could replace an empty table. | **Contract approved, implementation under review** — [F1 §13](phase4-f1-contract.md#13-r7-ownership-amendment) requires positive ownership, offline legacy migration and conditional writes. Exclusive administration remains necessary for in-place edits. | maintainer review |
+| **R7** | The pre-R7 installer replaced detected foreign tables on startup and the watcher could replace an empty table. | **Closed under [F1 §13](phase4-f1-contract.md#13-r7-ownership-amendment)** — [#281](https://github.com/88kbleirad/GoShiSen-Enforce/pull/281) merged as `e275a55`. Exclusive administration remains necessary for in-place edits. | closed |
+
+### Phase 4 software acceptance
+
+Phase 4 software validation closed with [main CI on `e275a55`](https://github.com/88kbleirad/GoShiSen-Enforce/actions/runs/49293865162)
+passing all 22 jobs, including privileged NFQUEUE and OpenWrt IPv4 and IPv6.
+R1 remains retained and R3 remains deferred. Dedicated-host S2/S3 soaks and
+physical-NIC validation remain open under R6.
+
+The [build manifest](../../evidence/perf-phase4/r7/build-manifest-B.json) pins
+both recipe and source to `f3f102e`. The unsigned `0.3.2-r99` test APK ran on
+an [OpenWrt 25.12.6 x86_64 guest](../../evidence/perf-phase4/r7/guest-prep.log)
+provisioned without a daemon. The [guest console](../../evidence/perf-phase4/r7/console.log)
+records the verified executable hash, marked guard handoff, three restarts,
+reboot, downgrade to signed `0.3.1-r1`, re-upgrade, refusal of the unchanged
+legacy table, offline retirement by handle and removal of the running package.
+The [IPv4 and IPv6 controls](../../evidence/perf-phase4/r7/packets.log) show
+that independent protection blocked traffic while the application table was
+absent. After migration both families passed the allow policy and timed out
+under the deny policy, with ACCEPT and DROP counts in the console.
+
+On a separate install over a foreign table, guard, startup and cleanup refused
+ownership. The table listing including its handle kept the same SHA-256.
+`pre-deinstall` exited 1 while `apk del` returned 0 and removed the package.
+Operators must inspect the remaining ruleset. The earlier binary provides no
+R7 guarantee. See [migration and rollback](../installation.md#upgrade).
 
 ## 8. Approval gates
 

@@ -1,0 +1,112 @@
+baseline 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+baseline [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+fresh 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+fresh [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+guard 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+guard [fd00::2]
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+fresh-deny 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+fresh-deny [fd00::2]
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+fresh-allow 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+fresh-allow [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+restart-allow 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+restart-allow [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+reboot-allow 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+reboot-allow [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+protected 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+protected [fd00::2]
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+legacy-unmanaged 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+legacy-unmanaged [fd00::2]
+curl: (28) Connection timed out after 3001 milliseconds
+HTTP 000
+rc=28
+migration-gap 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+migration-gap [fd00::2]
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+migrated-allow 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+migrated-allow [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+migrated-deny 10.0.2.2
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+migrated-deny [fd00::2]
+curl: (28) Connection timed out after 3002 milliseconds
+HTTP 000
+rc=28
+uninstalled 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+uninstalled [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
+foreign 10.0.2.2
+R7-LIVE
+HTTP 200
+rc=0
+foreign [fd00::2]
+R7-LIVE
+HTTP 200
+rc=0
