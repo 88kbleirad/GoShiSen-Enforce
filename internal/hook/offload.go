@@ -188,6 +188,18 @@ func ruleHandle(line string) string {
 	return strings.TrimSpace(line[idx+len("# handle "):])
 }
 
+// ListRuleset reads the annotated ruleset. It is the daemon's single
+// per-tick nftables read: the same text feeds both the flow-offload
+// detection and the hook-presence inspection, so the runtime watcher adds
+// no subprocess of its own.
+func ListRuleset() (string, error) {
+	out, err := exec.Command("nft", "-a", "list", "ruleset").CombinedOutput()
+	if err != nil {
+		return string(out), fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
 // DetectFlowOffload inspects the running nftables ruleset for flow
 // offloading.
 //
@@ -197,11 +209,16 @@ func ruleHandle(line string) string {
 //   - FlowOffloadUnknown when nft is unavailable or listing fails
 //     (the daemon must not assume safe).
 func DetectFlowOffload() FlowOffloadReport {
-	// Primary probe: full annotated ruleset. It contains flow-offload
-	// rules (with handles) and flowtable objects.
-	out, err := exec.Command("nft", "-a", "list", "ruleset").CombinedOutput()
-	if err == nil {
-		rules, tables := parseRuleset(string(out))
+	return OffloadReportFrom(ListRuleset())
+}
+
+// OffloadReportFrom classifies flow offloading from a ruleset read: text and
+// readErr are ListRuleset's result. A failed read falls back to the
+// flowtables-only listing so a minimal environment that cannot dump the full
+// ruleset still reports flowtable objects.
+func OffloadReportFrom(text string, readErr error) FlowOffloadReport {
+	if readErr == nil {
+		rules, tables := parseRuleset(text)
 		if len(rules) > 0 || len(tables) > 0 {
 			return reportFor(rules, tables)
 		}
@@ -221,7 +238,7 @@ func DetectFlowOffload() FlowOffloadReport {
 	return FlowOffloadReport{
 		State:  FlowOffloadUnknown,
 		Active: false,
-		Detail: fmt.Sprintf("nft -a list ruleset failed: %v", err),
+		Detail: fmt.Sprintf("nft -a list ruleset failed: %v", readErr),
 	}
 }
 

@@ -246,33 +246,107 @@ func offloadReadinessEffectFor(policy string, allowBypass bool, rep hook.FlowOff
 	}
 }
 
-// watchFlowOffload re-runs flow-offload detection periodically so a
-// firewall reload that enables or disables offloading is reflected in
-// the metric and the warning without a daemon restart. Best-effort.
+// rulesetObservation is one read of the ruleset: the text of a single
+// `nft -a list ruleset`, classified twice. Both runtime facts come from the
+// same read, so the watcher adds no periodic subprocess of its own.
+type rulesetObservation struct {
+	// Offload is the flow-offload report (metric, warning, admission).
+	Offload hook.FlowOffloadReport
+	// Hook is the state of table inet goshisen: intact, absent, modified,
+	// an ownership conflict, or unverifiable.
+	Hook hook.HookState
+	// HookDetail explains the hook state (never empty for drift).
+	HookDetail string
+}
+
+// observeRulesetOnce is the production read: one `nft -a list ruleset`,
+// whose text feeds flow-offload detection and hook inspection. A failed read
+// is reported as an unverifiable hook state — never as a reason to write.
+func observeRulesetOnce(want hook.Ruleset) rulesetObservation {
+	text, err := hook.ListRuleset()
+	if err != nil {
+		return rulesetObservation{
+			Offload:    hook.OffloadReportFrom(text, err),
+			Hook:       hook.HookUnverifiable,
+			HookDetail: fmt.Sprintf("nft -a list ruleset failed: %v", err),
+		}
+	}
+	state, detail := hook.InspectHook(text, want)
+	return rulesetObservation{Offload: hook.OffloadReportFrom(text, nil), Hook: state, HookDetail: detail}
+}
+
+// hookDrift is the hook reconciler's bookkeeping. The ruleset watcher is its
+// only owner, so it needs no synchronization.
+type hookDrift struct {
+	state       hook.HookState
+	known       bool // a state has been observed before
+	failures    int  // consecutive failed repairs
+	backoff     time.Duration
+	suspended   bool
+	nextAttempt time.Time
+	lastLogged  time.Time
+}
+
+// growBackoff advances the repair backoff towards its ceiling: the first
+// failure retries after one observation interval, each further failure doubles
+// it, and it never exceeds the ceiling. A ceiling below the interval (a
+// misconfiguration, or a test) wins: the ceiling is the contract's bound.
+func (dr *hookDrift) growBackoff(interval, ceiling time.Duration) time.Duration {
+	if dr.backoff == 0 {
+		dr.backoff = interval
+	} else {
+		dr.backoff *= 2
+	}
+	if ceiling > 0 && dr.backoff > ceiling {
+		dr.backoff = ceiling
+	}
+	return dr.backoff
+}
+
+// logDue applies the contract's rate limit to repeated lines: a state that
+// persists is reported at most once per window.
+func (dr *hookDrift) logDue(now time.Time, window time.Duration) bool {
+	if dr.lastLogged.IsZero() || now.Sub(dr.lastLogged) >= window {
+		dr.lastLogged = now
+		return true
+	}
+	return false
+}
+
+// watchRuleset re-reads the ruleset every interval. One `nft -a list ruleset`
+// per tick (no new periodic subprocess) feeds two facts:
 //
-// Readiness carries the result through offloadReadinessEffectFor, the
-// same contract startup uses: under offload_policy=readiness it tracks
-// the enforcement gap in both directions, and under offload_policy=enforce
-// (without allow_bypass) an offload that appears after startup is
-// re-attempted, dropping readiness for as long as the gap stays open
-// (enabled/failed) or while detection cannot run at all (unknown) —
-// enforce refuses to *start* in that state, so it must not claim safety
-// at runtime either. `allow_bypass` restores warn semantics, which never
-// changes readiness, and readiness is never raised during shutdown
-// (ctx cancelled).
+//   - flow-offload detection: the metric, the warning and the offload
+//     admission contract, unchanged;
+//   - hook inspection: whether table inet goshisen is still present, still
+//     application-owned and still what this configuration asks for. Drift
+//     holds the hook readiness component down (/readyz 503) and transmits
+//     absent/modified tables through the bounded repair in reconcileHook.
 //
-// Readiness is only a report: the queue keeps deciding packets while
-// /readyz answers 503.
-func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
+// The watcher owns exactly one readiness component (readyHook). It must never
+// touch the backend, offload or recovery components: an unrelated failure is
+// not its to clear, and a repaired hook is not its to restore.
+//
+// Readiness stays a report: the queue keeps deciding every packet it receives,
+// whatever /readyz answers. A missing hook means packets are not queued at
+// all, which no readiness transition can undo — it only stops the daemon from
+// claiming the enforcement path is intact.
+//
+// This was watchFlowOffload: the flow-offload report and the hook state come
+// from the same read, so they can never disagree about the ruleset they
+// describe.
+func (d *Daemon) watchRuleset(ctx context.Context, interval time.Duration, rs hook.Ruleset) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	drift := &hookDrift{}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		rep := d.detectFlowOffload()
+		obs := d.observeRuleset(rs)
+		rep := obs.Offload
 		// Hit counters come from the pre-disable detection (a successful
 		// disable leaves no flowtable to read).
 		hitsAvailable, hitsPackets := rep.HitsAvailable, rep.HitsPackets
@@ -321,7 +395,124 @@ func (d *Daemon) watchFlowOffload(ctx context.Context, interval time.Duration) {
 		case offloadReadinessRestored:
 			d.readyOffload.Store(true)
 		}
+
+		d.regulateHook(ctx, rs, obs, interval, drift)
 	}
+}
+
+// regulateHook carries the hook-presence fact into readiness and the metrics,
+// and transmits a repairable state to reconcileHook. The ruleset watcher is
+// its only caller and the only owner of readyHook.
+func (d *Daemon) regulateHook(ctx context.Context, rs hook.Ruleset, obs rulesetObservation, interval time.Duration, drift *hookDrift) {
+	now := time.Now()
+	state := obs.Hook
+	changed := !drift.known || drift.state != state
+	d.metrics.SetHookPresent(state == hook.HookIntact)
+
+	switch state {
+	case hook.HookIntact:
+		if drift.known && drift.state != hook.HookIntact {
+			d.log.Info("enforcement hook restored: table inet goshisen is intact again",
+				"previous", drift.state.String())
+		}
+		drift.failures, drift.backoff, drift.suspended = 0, 0, false
+		drift.nextAttempt, drift.lastLogged = time.Time{}, time.Time{}
+		if ctx.Err() == nil && !d.shuttingDown.Load() {
+			d.readyHook.Store(true)
+		}
+	case hook.HookAbsent, hook.HookModified:
+		if changed {
+			d.log.Warn("enforcement hook drift: table inet goshisen is "+state.String()+
+				"; packets that are no longer queued are decided by the rules that remain until it is repaired",
+				"state", state.String(), "detail", obs.HookDetail)
+		}
+		d.readyHook.Store(false)
+		d.reconcileHook(ctx, rs, interval, drift, now)
+	default:
+		// An ownership conflict and an unverifiable read are reported, never
+		// written: an operator (or another tool) put something in the
+		// application's table, or the daemon could not look at all.
+		if changed {
+			d.log.Error("enforcement hook cannot be verified; refusing to write table inet "+hook.Table+
+				" and holding /readyz at 503",
+				"state", state.String(), "detail", obs.HookDetail)
+			drift.lastLogged = now
+		} else if drift.logDue(now, d.hookReconcileCeiling) {
+			d.log.Error("enforcement hook still cannot be verified; /readyz stays 503 until an operator acts",
+				"state", state.String(), "detail", obs.HookDetail)
+		}
+		d.readyHook.Store(false)
+	}
+	drift.state, drift.known = state, true
+}
+
+// reconcileHook reinstalls the application ruleset after drift, under the
+// contract's bounds: at most one attempt per observation interval, a backoff
+// growing from the interval to the ceiling, a cap on consecutive failures
+// after which repair is suspended (readiness stays 503 and one ERROR names the
+// operator action), a context-bound command, and a verification read that
+// decides whether readiness may come back — "installed" is not "effective"
+// (the legacy `queue num` form installs a table with no queue rule).
+func (d *Daemon) reconcileHook(ctx context.Context, rs hook.Ruleset, interval time.Duration, drift *hookDrift, now time.Time) {
+	if drift.suspended {
+		if drift.logDue(now, d.hookReconcileCeiling) {
+			d.log.Error("hook repair is suspended after repeated failures; /readyz stays 503 until an operator reinstalls the hook or restarts the daemon",
+				"failures", drift.failures)
+		}
+		return
+	}
+	if !drift.nextAttempt.IsZero() && now.Before(drift.nextAttempt) {
+		return
+	}
+	// Ownership is re-checked immediately before the write. nftables has no
+	// compare-and-swap on a table, so this narrows (it cannot close) the
+	// window between the read that decided to repair and the write.
+	if pre := d.observeRuleset(rs); !pre.Hook.Reconcilable() {
+		// Rate-limited like every other line of this loop: a table that keeps
+		// changing under the daemon is one condition, not one event per tick.
+		args := []any{"state", pre.Hook.String(), "detail", pre.HookDetail}
+		if drift.logDue(now, d.hookReconcileCeiling) {
+			d.log.Warn("hook repair skipped: the table changed between the observation and the write", args...)
+		} else {
+			d.log.Debug("hook repair skipped", args...)
+		}
+		drift.nextAttempt = now.Add(interval)
+		return
+	}
+	actx, cancel := context.WithTimeout(ctx, d.hookInstallTimeout)
+	err := d.installHookCtx(actx, rs)
+	cancel()
+	if err == nil {
+		post := d.observeRuleset(rs)
+		if post.Hook != hook.HookIntact {
+			err = fmt.Errorf("installed but not verified: %s: %s", post.Hook, post.HookDetail)
+		}
+	}
+	d.metrics.ObserveHookReconcile(err == nil)
+	if err == nil {
+		drift.failures, drift.backoff, drift.suspended = 0, 0, false
+		drift.nextAttempt = time.Time{}
+		if ctx.Err() == nil && !d.shuttingDown.Load() {
+			d.readyHook.Store(true)
+		}
+		return
+	}
+	drift.failures++
+	if drift.failures >= d.hookReconcileCap {
+		drift.suspended = true
+		drift.lastLogged = now
+		d.log.Error("hook repair suspended after repeated failures; /readyz stays 503 until an operator reinstalls the hook or restarts the daemon",
+			"failures", drift.failures, "error", err)
+		return
+	}
+	drift.growBackoff(interval, d.hookReconcileCeiling)
+	args := []any{"error", err, "failures", drift.failures, "retry_in", drift.backoff.String()}
+	if drift.logDue(now, d.hookReconcileCeiling) {
+		d.log.Error("hook repair failed; the enforcement gap stays open until a repair succeeds", args...)
+	} else {
+		d.log.Debug("hook repair failed", args...)
+	}
+	drift.nextAttempt = now.Add(drift.backoff)
 }
 
 // delta32 returns the positive difference between two unsigned counters.
@@ -352,19 +543,29 @@ type Daemon struct {
 
 	// Readiness is composed, never a single flag a watcher can stomp on:
 	//
-	//   readyBackend  the nftables hook is installed AND the NFQUEUE is
+	//   readyBackend  the nftables hook was installed AND the NFQUEUE is
 	//                 bound; Run owns it and clears it on every exit path;
-	//   readyOffload  the flow-offload contract holds (the offload watcher
+	//   readyOffload  the flow-offload contract holds (the ruleset watcher
 	//                 owns it; `warn`/`refuse`/allow_bypass leave it true);
 	//   readyRecovery a usable, authoritative policy is in force; false
-	//                 while deny-first recovery is active.
+	//                 while deny-first recovery is active;
+	//   readyHook     table inet goshisen is present, application-owned and
+	//                 what this configuration asks for (the ruleset watcher
+	//                 owns it; Run clears it at shutdown).
 	//
 	// /readyz is their conjunction, so a recovery failure cannot be undone
-	// by an unrelated watcher tick, and a RESTART cannot fix a store the
-	// operator has not repaired (hence 503, not an exit).
+	// by an unrelated watcher tick, a vanished enforcement hook cannot be
+	// hidden behind green offload/recovery state, and a RESTART cannot fix a
+	// store the operator has not repaired (hence 503, not an exit).
 	readyBackend  atomic.Bool
 	readyOffload  atomic.Bool
 	readyRecovery atomic.Bool
+	readyHook     atomic.Bool
+
+	// shuttingDown is set when Run begins its shutdown. Readiness is never
+	// raised after it: a late watcher tick must not undo the clear that
+	// shutdown performed (the same rule readyBackend follows).
+	shuttingDown atomic.Bool
 
 	// recov is the active deny-first recovery state (nil when healthy).
 	recov atomic.Pointer[recoveryInfo]
@@ -388,17 +589,28 @@ type Daemon struct {
 
 	// Seams (defaults set by New; overridable in tests).
 	installHook func(hook.Ruleset) error
-	openQueue   func(packet.Options) (Queue, error)
-	// detectFlowOffload reports whether nftables flow offloading is
-	// configured (established flows would bypass the queue). Overridable
-	// in tests.
-	detectFlowOffload func() hook.FlowOffloadReport
+	// installHookCtx is the bounded install the runtime reconciler uses: a
+	// wedged nft must not outlive the daemon or block shutdown.
+	installHookCtx func(context.Context, hook.Ruleset) error
+	openQueue      func(packet.Options) (Queue, error)
+	// observeRuleset is the watcher's and startup's single ruleset read:
+	// one `nft -a list ruleset`, classified into the flow-offload report and
+	// the hook state. Overridable in tests, where no kernel is available.
+	observeRuleset func(hook.Ruleset) rulesetObservation
 	// disableFlowOffload attempts to remove flow-offload state and
 	// returns the post-verification report. Overridable in tests.
 	disableFlowOffload func() hook.FlowOffloadReport
-	// offloadInterval is the flow-offload re-check period (10 s in
+	// offloadInterval is the flow-offload and hook re-check period (10 s in
 	// production; shortened in tests).
 	offloadInterval time.Duration
+	// hookInstallTimeout bounds one reconcile install (5 s in production).
+	hookInstallTimeout time.Duration
+	// hookReconcileCeiling and hookReconcileCap bound automatic repair: the
+	// backoff grows to the ceiling, and that many consecutive failures
+	// suspend repair (readiness stays 503, one ERROR names the operator
+	// action). Overridable in tests.
+	hookReconcileCeiling time.Duration
+	hookReconcileCap     int
 	// writePolicy/setActive are the durable-publish operations, as seams so
 	// the recovery and durability paths (a failed write, an unpublished
 	// pointer, a fsync-after-rename warning) are testable without a
@@ -428,11 +640,15 @@ func New(opts *config.Options) (*Daemon, error) {
 		openQueue: func(o packet.Options) (Queue, error) {
 			return packet.Open(o)
 		},
-		detectFlowOffload:  hook.DetectFlowOffload,
-		disableFlowOffload: hook.DisableFlowOffload,
-		offloadInterval:    10 * time.Second,
-		writePolicy:        st.WritePolicy,
-		setActive:          st.SetActive,
+		installHookCtx:       hook.InstallContext,
+		observeRuleset:       observeRulesetOnce,
+		disableFlowOffload:   hook.DisableFlowOffload,
+		offloadInterval:      10 * time.Second,
+		hookInstallTimeout:   5 * time.Second,
+		hookReconcileCeiling: 300 * time.Second,
+		hookReconcileCap:     20,
+		writePolicy:          st.WritePolicy,
+		setActive:            st.SetActive,
 	}, nil
 }
 
@@ -446,20 +662,26 @@ func (d *Daemon) Store() *store.Store { return d.store }
 func (d *Daemon) Logger() *slog.Logger { return d.log }
 
 // Ready reports whether the enforcement path is fully up AND its policy is
-// authoritative. It is the conjunction of three independent facts (see the
+// authoritative AND its hook is still the one this configuration installed
+// and expects. It is the conjunction of four independent facts (see the
 // Daemon fields), so no single watcher can clear or restore readiness it
 // does not own:
 //
 //	backend up  (hook installed + NFQUEUE bound; truthful while running)
 //	offload     (the offload admission contract holds)
 //	recovery    (no deny-first recovery: a usable policy is in force)
+//	hook        (table inet goshisen present, application-owned, expected)
 //
 // The API's /readyz handler reads this. Deny-first recovery deliberately
 // answers 503: enforcement continues (packets keep being decided by the
 // deny-all policy) but a restart would not fix the store, so the signal is
-// a report for an operator, not a restart trigger.
+// a report for an operator, not a restart trigger. A drifted hook answers 503
+// for the same reason, with a weaker guarantee behind it: while the table is
+// gone, packets are not queued at all, so readiness reports the gap instead of
+// preventing the bypass (docs/design/phase4-f1-contract.md §10).
 func (d *Daemon) Ready() bool {
-	return d.readyBackend.Load() && d.readyOffload.Load() && d.readyRecovery.Load()
+	return d.readyBackend.Load() && d.readyOffload.Load() &&
+		d.readyRecovery.Load() && d.readyHook.Load()
 }
 
 // recoveryPolicyYAML is the in-memory policy enforced after a durable-policy
@@ -681,6 +903,12 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 	queueNum := d.opts.QueueNum
 
+	rs := hook.Ruleset{
+		Filter: hook.FilterConfig{QueueNum: queueNum},
+		Nat:    d.opts.Nat,
+		Scope:  scope,
+	}
+
 	// Flow-offload gate. offload_policy selects the response to a
 	// bypass-possible state (enabled) or an unprovable one (unknown):
 	//   warn      log + gauge, always run
@@ -689,7 +917,10 @@ func (d *Daemon) Run(ctx context.Context) error {
 	//   enforce   actively disable; fail closed if the disable does not
 	//             take effect or detection is unknown (unless the
 	//             explicit allow_bypass escape hatch is set)
-	offload := d.detectFlowOffload()
+	// One read of the ruleset feeds the gate, the hook state and the
+	// metrics; the text is classified twice, never read twice.
+	obs := d.observeRuleset(rs)
+	offload := obs.Offload
 	switch d.opts.OffloadPolicy {
 	case config.OffloadPolicyEnforce:
 		if offload.State == hook.FlowOffloadUnknown {
@@ -723,15 +954,24 @@ func (d *Daemon) Run(ctx context.Context) error {
 		}
 	}
 
-	rs := hook.Ruleset{
-		Filter: hook.FilterConfig{QueueNum: queueNum},
-		Nat:    d.opts.Nat,
-		Scope:  scope,
-	}
 	if err := d.installHook(rs); err != nil {
 		return err
 	}
 	d.log.Info("nftables hook installed", "table", hook.Table, "nat_enabled", d.opts.Nat.Enabled, "scope", scope)
+
+	// A successful install is not yet a verified one: the legacy `queue num`
+	// form, for instance, installs a table with no queue rule. Only a read
+	// that proves the hook is present, application-owned and exactly what this
+	// configuration asks for allows readiness; until then /readyz stays 503 and
+	// the ruleset watcher attempts a bounded repair.
+	verified := d.observeRuleset(rs)
+	hookOK := verified.Hook == hook.HookIntact
+	d.readyHook.Store(hookOK)
+	d.metrics.SetHookPresent(hookOK)
+	if !hookOK {
+		d.log.Error("nftables hook installed but not verified: /readyz stays 503 until the ruleset watcher repairs it or an operator acts",
+			"state", verified.Hook.String(), "detail", verified.HookDetail)
+	}
 
 	// Flow-offload detection: if offloading is configured, established
 	// flows bypass NFQUEUE entirely. We never silently modify the
@@ -771,9 +1011,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 	}
 
 	qCtx, qCancel := context.WithCancel(ctx)
-	defer qCancel()
 	go d.watchQueueOverflow(qCtx, newQueueStatsReader(queueStatsPath))
-	go d.watchFlowOffload(qCtx, d.offloadInterval)
+	// The ruleset watcher is joined on every exit path: an in-flight reconcile
+	// must finish (its command is context-bound) and no nft child may outlive
+	// the daemon or re-create the table after the process is gone.
+	watchDone := make(chan struct{})
+	go func() {
+		defer close(watchDone)
+		d.watchRuleset(qCtx, d.offloadInterval, rs)
+	}()
+	defer func() {
+		qCancel()
+		<-watchDone
+	}()
 
 	// Surface backend errors (parse/panic/send) as metrics.
 	if be2, ok := be.(*packet.Backend); ok {
@@ -843,21 +1093,26 @@ func (d *Daemon) Run(ctx context.Context) error {
 	done := make(chan error, 1)
 	go func() { done <- be.Run(ctx) }()
 
-	// The backend component must be cleared on every exit path (including
-	// when the backend completes first and the select below takes the done
-	// branch instead of ctx.Done()); the composed Ready() is then false.
+	// The backend and hook components must be cleared on every exit path
+	// (including when the backend completes first and the select below takes
+	// the done branch instead of ctx.Done()); the composed Ready() is then
+	// false and no late watcher tick can raise it.
 	defer d.readyBackend.Store(false)
+	defer d.readyHook.Store(false)
 
 	for {
 		select {
 		case err := <-done:
+			d.shuttingDown.Store(true)
 			if err != nil {
 				return fmt.Errorf("nfqueue: %w", err)
 			}
 			return nil
 		case <-ctx.Done():
+			d.shuttingDown.Store(true)
 			d.log.Info("shutdown signal received, stopping queue")
 			d.readyBackend.Store(false)
+			d.readyHook.Store(false)
 			<-done
 			c := be.Counters()
 			d.log.Info("queue stopped; hook left in place (fail-closed)",

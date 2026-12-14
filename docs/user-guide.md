@@ -98,7 +98,7 @@ sudo scripts/lab.sh down
 - `SIGINT`/`SIGTERM` stop the queue and exit gracefully (exit code 0). The hook stays in place — with no listener, the kernel drops (fail-closed) until the daemon returns.
 - **Crash behavior:** if the daemon dies abruptly (`SIGKILL`), the hook remains in the kernel and the queue has no listener, so traffic is dropped (fail-closed). Restarting the daemon reinstalls the hook and re-binds the queue; policy is restored from the durable store / policy file.
 - **Supervisor:** two options are provided. `deployments/systemd/goshisen.service` runs the daemon in the lab router namespace under systemd with `Restart=always` (auto-recovery on crash). `scripts/supervisor.sh` is a dependency-free restart loop for the lab: `sudo scripts/lab.sh up && sudo scripts/supervisor.sh`. Keep `--stop-timeout`/`TimeoutStopSec` at ≥ the graceful drain window (the daemon drains the queue on TERM).
-- **Readiness:** `GET /readyz` returns 200 only when the enforcement path is fully up (nftables hook installed *and* NFQUEUE bound); it returns 503 during startup, on hook/queue failure, and from the moment shutdown begins. With `offload_policy: readiness` or `enforce`, the API stays 503 while flow offloading is active and a gap is not closed (see "Flow-offload awareness").
+- **Readiness:** `GET /readyz` returns 200 only when the enforcement path is fully up (nftables hook installed *and* NFQUEUE bound) and its hook is still intact; it returns 503 during startup, on hook/queue failure, from the moment shutdown begins, while `table inet goshisen` is absent, modified, not provably the daemon's own, or unreadable (see "Hook drift"), and during deny-first policy recovery. With `offload_policy: readiness` or `enforce`, the API stays 503 while flow offloading is active and a gap is not closed (see "Flow-offload awareness").
 - **The host firewall is never touched.** The hook touches only `table inet goshisen` in the current namespace; teardown deletes the namespaces and everything inside them.
 
 Integration tests exercise the same path with real traffic; they require root:
@@ -209,6 +209,22 @@ nftables flow offloading (software or hardware) makes established flows skip the
 | `enforce` | actively delete the detected flow-offload state (`delete flowtable`, `delete rule … handle …`; no table, chain, or unrelated rule is touched). A verified delete → run + ready; a delete that does not take effect, or an offload state that cannot be proven safe (`unknown`), → **startup fails** (fail-closed). If a gap appears after startup the 10 s watcher re-attempts the delete and, while the state stays `enabled`, `failed`, or `unknown`, `/readyz` returns 503 while the queue keeps enforcing. `allow_bypass: true` downgrades this to `warn` for diagnosis only, so it leaves readiness untouched |
 
 **Readiness is a report, not a packet-path action.** Under `readiness` or `enforce`, a degraded state makes `GET /readyz` answer 503; the queue keeps deciding every packet with the active policy, and only established flows inside an open flow-offload gap bypass it. The 503 is how a supervisor or alert learns the enforcement path cannot be proven intact — it never blocks traffic by itself. `warn` and `refuse` never change readiness, and `allow_bypass` restores that for `enforce`.
+
+## Hook drift
+
+The daemon owns exactly one nftables table, `table inet goshisen`, and installs it in one atomic transaction at startup. Nothing in the kernel reports that table being removed, so a ruleset-wide `nft flush ruleset`, an operator deleting it by name, or another tool editing it takes enforcement away while the daemon keeps running. Every 10 s — the read the flow-offload check already makes, one `nft -a list ruleset`, no extra process — the daemon classifies its own table and exposes `goshisen_hook_present`:
+
+| State | `/readyz` | What the daemon does |
+| --- | --- | --- |
+| intact | 200 (with the other conditions) | nothing; `goshisen_hook_present 1` |
+| absent (deleted, or a ruleset-wide flush) | 503 | reinstalls the table (one `nft -f` transaction), verifies it with a second read, then readiness returns |
+| modified (a queue rule, the chain, its policy/priority or the conntrack rule changed) | 503 | same repair: the table is rewritten to the configured ruleset |
+| ownership conflict (a chain, rule or set in the table without the daemon's marker comment, or a marker a different version wrote) | 503 | **nothing is written**: it logs an ERROR and waits for an operator — a foreign object in the application's table is a decision the daemon must not overwrite |
+| unverifiable (`nft` missing, non-zero exit, timeout, unparsable output) | 503 | nothing is written; the daemon never acts on a state it could not read |
+
+Repairs are bounded: at most one attempt per observation interval, backing off to one attempt every 300 s, suspended after 20 consecutive failures (readiness stays 503 and an ERROR names the operator action), the `nft` command is killed after 5 s, and logs are rate-limited (one WARN when the hook is lost, one INFO when it is back, one ERROR per backoff ceiling while repair keeps failing). `goshisen_hook_reconcile_total{outcome="success"|"failed"}` counts the attempts; `success` means the verification read proved the repaired table intact and effective.
+
+**What this does not do.** While `table inet goshisen` is gone, packets are not queued at all and whatever rules remain decide them — in `openwrt` scope the application chain's remaining policy is `accept`, so a removed queue rule is fail-open; in `forward-all` scope the forward chain's `policy drop` still drops what the (now missing) queue rules no longer deliver. Detection and repair cannot prevent that window; `/readyz` 503 is how a supervisor or alert learns about it, not a mitigation. The 10 s cadence is a design parameter, not a bound: detection costs an interval plus the `nft` command, and repair is unbounded while it keeps failing. The daemon only ever writes `table inet goshisen` — never firewall4's tables, never a table it cannot prove is its own — and `goshisen hook cleanup` while the daemon runs would be undone by the next repair, so stop the daemon first.
 
 ## Queue overflow monitoring
 

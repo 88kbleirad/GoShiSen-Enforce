@@ -86,15 +86,19 @@ prove are its own, and that readiness degradation is a report, never a bypass
 mitigation. The rejected alternative (an independent guard chain) is recorded in
 the contract.
 
-**Status: direction set, implementation awaiting approval** — the revised
+**Status: implemented** (approved 2026-12-14) — the revised
 security contract (the four detection states, the marker-based ownership
 mechanism, the bounded reconciliation contract, the preserved lifecycle
 contracts, and the explicit non-guarantees), the investigations the instruction
 requires (ownership verification, TOCTOU, concurrent firewall4 reloads, atomic
 transactions, partial removal, full flush, reconciliation failure, cancellation
 and shutdown ordering), and the phased implementation plan are in
-[`phase4-f1-contract.md`](phase4-f1-contract.md). **No production change is made
-until that plan is approved**; R5 stays reproduced, not remediated.
+[`phase4-f1-contract.md`](phase4-f1-contract.md). **Implemented** (approval gate
+3, approved 2026-12-14): the marker comments, `InspectHook`, the bounded
+reconciliation, the `readyHook` readiness component and the two metrics are in
+`internal/hook` and `internal/app`, with unit tests (`inspect_test.go`,
+`hook_drift_test.go`) and the privileged regression suite
+(`tests/integration/hook_drift_test.go`).
 
 ### F2 — The queue-stats watcher dies permanently on one read error, silently (medium, high confidence, reproduced locally)
 
@@ -142,9 +146,10 @@ collecting; `-1` = the running build does not export the gauge at all).
 ### F3 — Readiness backend-exit window: narrowed, not closed; not reproduced (medium, medium confidence)
 
 The composed model (Phase 2) closes the class "a watcher clears or restores a
-component it does not own": `watchFlowOffload` writes only `readyOffload`
-(`app.go:281-286`), and tests pin that it never touches the backend or recovery
-components (`offload_readiness_test.go:152-235`). Shutdown is closed
+component it does not own": the ruleset watcher writes `readyOffload` and, since
+the F1 remediation, `readyHook` — and nothing else — and tests pin that it never
+touches the backend or recovery components (`offload_readiness_test.go:152-235`,
+`hook_drift_test.go`). Shutdown is closed
 structurally: `readyBackend` is cleared before `<-done` and before `qCancel`
 (`app.go:812,823` vs `737`).
 
@@ -370,11 +375,13 @@ cumulative churn, completeness gates) is
 1. **F2** queue-stats watcher recovery (small, testable locally, no behavioural
    risk to enforcement) + the metrics/gauge it needs. **Merged** (a672e64), with
    the privileged kernel-counter assertions ported from the superseded variant.
-2. **F1** hook-presence and reconcile component — **direction set
-   (detect-and-reconcile under verified ownership boundaries), awaiting approval
-   of the contract and plan** in
-   [`phase4-f1-contract.md`](phase4-f1-contract.md); the privileged reproduction
-   is merged (#269).
+2. **F1** hook-presence and reconcile component — **implemented**
+   (detect-and-reconcile under verified ownership boundaries: marker comments,
+   `hook.InspectHook`, the `readyHook` readiness component, the bounded repair
+   and `goshisen_hook_present`/`goshisen_hook_reconcile_total{outcome}`), with
+   the contract and the decided parameters in
+   [`phase4-f1-contract.md`](phase4-f1-contract.md) §11–§12; the privileged
+   reproduction (#269) is the regression suite the fix now satisfies.
 3. **F3** one-line readiness clear-before-publish + the deterministic test, and
    the doc correction — **retained, not applied** (Phase 4 decision, §2/F3).
 4. **F5** documentation + the missing injection test (no contract change) — **done**;
@@ -388,7 +395,7 @@ cumulative churn, completeness gates) is
 | R2 | queue-stats watcher permanent stop, silent | **remediated and merged** (a672e64: bounded 1 s→30 s retry, gauge + phase-labelled counter, rate-limited WARN, conservative re-baselining, missing queue ≠ failure) | closed |
 | R3 | flow-audit eviction cost at the bound | **measured**; bounded memory; defer to soak (F4) | Phase 4 / Phase 5 |
 | R4 | post-rename fsync window | documented and tested for **both** the pointer and the version file; the `WritePolicy`/`SetActive` asymmetry is recorded in `policy-recovery.md` §9 | closed pending review |
-| **R5 (new)** | **hook drift invisible while running** | **reproduced, not remediated** (F1: denied traffic passes, readiness stays 200, no detection, 8.65 s restart recovery); direction set to detect-and-reconcile under verified ownership boundaries — contract and plan in [`phase4-f1-contract.md`](phase4-f1-contract.md), **awaiting approval before any production change** | Phase 4 follow-up |
+| **R5 (new)** | **hook drift invisible while running** | **remediated** (F1: denied traffic used to pass with readiness 200 and no detection, 8.65 s restart recovery); now detected within one observation interval and repaired for absent/modified tables under verified ownership, reported and never written for a conflict or an unverifiable read — the bypass window itself is not preventable ([`phase4-f1-contract.md`](phase4-f1-contract.md) §10) | closed |
 | R6 | dedicated-host and physical-NIC validation | deferred hardware-dependent gates (Phase 3 register) | maintainer |
 
 ## 8. Approval gates
@@ -399,7 +406,7 @@ Nothing below started without an explicit maintainer decision. State after Phase
 |---|---|
 | 1 test-infrastructure PR (soak harness S0/S1, #271) | **merged** (9f74058); its S2/S3 revision merged in ee05440 and smoke-tested (S0, run 49137512065, green) |
 | 2 F2 remediation (production change, #270) | **merged** (a672e64) with the privileged kernel-counter assertions from the superseded variant; the variant is closed (#272) |
-| 3 F1 remediation | **awaiting approval** — direction detect-and-reconcile under verified ownership boundaries; contract, ownership mechanism and implementation plan in [`phase4-f1-contract.md`](phase4-f1-contract.md); reproduction merged (#269), **no production change yet** |
+| 3 F1 remediation | **implemented** — marker comments, `hook.InspectHook`, the `readyHook` component, the bounded repair and the two metrics; contract, ownership mechanism, implementation plan and the decided parameters in [`phase4-f1-contract.md`](phase4-f1-contract.md) §11–§12; reproduction merged (#269), privileged regression suite extended (`tests/integration/hook_drift_test.go`) |
 | 4 F3 one-line change + doc correction | **not applied** — retained as a documented residual risk (Phase 4 decision, §2/F3) |
 | 5 S2/S3 soak (6 h/24 h) on a dedicated idle host | **not started** — S0/S1 done, the v2 harness (idle tail, runtime samples, explicit profile) is prepared and smoke-tested; S2/S3 must be run directly on that host (the workflow covers S0/S1 only) |
 

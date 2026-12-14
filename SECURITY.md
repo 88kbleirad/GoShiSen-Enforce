@@ -89,6 +89,35 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
   `flow add @` rules; `allow_bypass` restores warn semantics for
   diagnosis and never touches readiness. Disable offloading on routers
   that rely on GoShiSen enforcement.
+- **Hook drift is detected and repaired, never prevented**: nothing in the
+  kernel announces that `table inet goshisen` was removed, so `nft delete
+  table inet goshisen`, a ruleset-wide `nft flush ruleset`, or an operator or
+  tool editing the table takes enforcement away while the daemon keeps
+  running. The daemon re-reads the ruleset every 10 s — the read the
+  flow-offload check already made, one `nft -a list ruleset`, no extra
+  process — and classifies its own table: **intact**, **absent**,
+  **modified**, an **ownership conflict**, or **unverifiable**. Ownership is
+  proven by a marker comment (`comment "goshisen:<role>-v1"`) on every chain
+  and rule the daemon writes. Absent and modified tables hold `/readyz` at 503
+  and are repaired with one atomic re-install whose result is verified by a
+  second read before readiness may return; the repair is bounded (backoff to a
+  300 s ceiling, 20 consecutive failures suspend it, a 5 s command timeout,
+  rate-limited logs). An ownership conflict — any chain, rule or set in the
+  table without a known marker, or a marker this binary does not know — and an
+  unverifiable read are reported and **never written**: the daemon does not
+  overwrite what it cannot prove is its own. **This is detection and repair,
+  not prevention**: while the table is gone, packets are not queued at all and
+  the remaining rules decide them — fail-open in `openwrt` scope (the
+  application chain's policy is `accept`), fail-closed only for traffic a
+  surviving `policy drop` still catches in `forward-all` scope. `/readyz` 503
+  stops the daemon from *claiming* an intact enforcement path; it prevents no
+  packet from being forwarded. The 10 s cadence is a design parameter, not a
+  bound: detection costs an interval plus the command, and repair is unbounded
+  while it keeps failing (the cap hands the problem back to the operator).
+  Metrics: `goshisen_hook_present`, `goshisen_hook_reconcile_total{outcome}`.
+  States, investigations and the explicit non-guarantees:
+  `docs/design/phase4-f1-contract.md`; the privileged regression suite is
+  `tests/integration/hook_drift_test.go`.
 - **Policy recovery is deny-first**: the durable active policy is
   authoritative. The configured `policy_file` decides only when the store is
   genuinely empty (first initialization); if the store is unusable —
@@ -126,7 +155,10 @@ based on the OpenWrt lab validation (25.12.6, QEMU).
 - `NFQA_CFG_F_FAIL_OPEN` never requested.
 - Parser never panics on arbitrary input (`FuzzParse`, `FuzzParseAttrs`).
 - The hook touches only the app-owned `inet goshisen` table; firewall4
-  and other tables are never listed, flushed, or modified.
+  and other tables are never listed, flushed, or modified. Ownership is proven
+  by marker comments, and a table holding anything without a known marker is
+  reported (`/readyz` 503, `goshisen_hook_present 0`) and never written
+  (`internal/hook/inspect_test.go`, `internal/app/hook_drift_test.go`).
 - Metric label cardinality bounded; no addresses or flow IDs as labels.
 - Recovery never widens: `internal/app/recovery_test.go` pins deny-first on
   every corruption class (and the privileged IPv4/IPv6 lab tests prove it

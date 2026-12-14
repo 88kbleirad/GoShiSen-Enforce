@@ -83,10 +83,10 @@ func TestWatchFlowOffloadEnforceReadinessTracksTransitions(t *testing.T) {
 	}
 	var state atomic.Int32
 	state.Store(int32(hook.FlowOffloadDisabled))
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		s := hook.FlowOffloadState(state.Load())
 		return hook.FlowOffloadReport{State: s, Active: s == hook.FlowOffloadEnabled || s == hook.FlowOffloadFailed}
-	}
+	})
 	// The disable never takes effect: an enabled state stays a gap.
 	d.disableFlowOffload = func() hook.FlowOffloadReport {
 		return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "nft -f failed"}
@@ -99,7 +99,7 @@ func TestWatchFlowOffloadEnforceReadinessTracksTransitions(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	go d.watchFlowOffload(ctx, 5*time.Millisecond)
+	go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 	steps := []struct {
 		state hook.FlowOffloadState
@@ -131,14 +131,14 @@ func TestWatchFlowOffloadReadinessOnFailedState(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			d.detectFlowOffload = func() hook.FlowOffloadReport {
+			scriptOffload(d, func() hook.FlowOffloadReport {
 				return hook.FlowOffloadReport{State: hook.FlowOffloadFailed, Active: true, Detail: "disable did not take effect"}
-			}
+			})
 			readyUp(d)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			go d.watchFlowOffload(ctx, 5*time.Millisecond)
+			go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 			waitFor(t, "readiness to drop for a failed (unclosed) disable", func() bool { return !d.Ready() })
 		})
@@ -160,17 +160,17 @@ func TestWatchFlowOffloadNeverTouchesReadinessForWarnPolicies(t *testing.T) {
 			}
 			var gap atomic.Bool
 			gap.Store(true)
-			d.detectFlowOffload = func() hook.FlowOffloadReport {
+			scriptOffload(d, func() hook.FlowOffloadReport {
 				if gap.Load() {
 					return hook.FlowOffloadReport{State: hook.FlowOffloadEnabled, Active: true, Detail: "flowtable f"}
 				}
 				return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-			}
+			})
 			readyUp(d)
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			go d.watchFlowOffload(ctx, 5*time.Millisecond)
+			go d.watchRuleset(ctx, 5*time.Millisecond, hook.Ruleset{})
 
 			time.Sleep(50 * time.Millisecond)
 			if !d.Ready() {
@@ -201,10 +201,10 @@ func TestWatchFlowOffloadStopsOnCancelAndLeavesReadinessAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	var calls atomic.Int64
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
+	scriptOffload(d, func() hook.FlowOffloadReport {
 		calls.Add(1)
 		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-	}
+	})
 	readyUp(d)
 	d.readyOffload.Store(false)
 
@@ -212,7 +212,7 @@ func TestWatchFlowOffloadStopsOnCancelAndLeavesReadinessAlone(t *testing.T) {
 	// An interval far larger than the test: no tick fires before the cancel,
 	// so a change to readiness could only come from the shutdown path.
 	exited := make(chan struct{})
-	go func() { d.watchFlowOffload(ctx, time.Hour); close(exited) }()
+	go func() { d.watchRuleset(ctx, time.Hour, hook.Ruleset{}); close(exited) }()
 
 	cancel()
 	select {

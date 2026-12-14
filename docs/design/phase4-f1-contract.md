@@ -1,18 +1,23 @@
 # F1 — hook drift: detect-and-reconcile contract under verified ownership boundaries
 
-**Status: proposal, awaiting implementation approval. No production code is
-changed by this document** (approval gate 3 of
+**Status: approved and implemented** (approval gate 3 of
 [`phase4-reliability-investigation.md`](phase4-reliability-investigation.md) §8,
-R5). The direction is fixed by the Phase 4 instruction: *detect and reconcile,
-subject to verified ownership boundaries*. §5 (ownership), §6 (reconciliation),
-§10 (what this cannot do) and §11 (implementation plan) are the parts that need
-a decision before any `internal/hook` or `internal/app` change is made.
+R5). The direction — *detect and reconcile, subject to verified ownership
+boundaries* — and the five decisions of §12 were approved on 2026-12-14, and
+§11's Phases A–D are implemented: marker comments and `InspectHook` in
+`internal/hook`, `InstallContext`, the ruleset watcher, the `readyHook`
+readiness component and the bounded repair in `internal/app`, and
+`goshisen_hook_present` / `goshisen_hook_reconcile_total{outcome="success"|"failed"}`
+in `internal/metrics`. Unit tests: `internal/hook/inspect_test.go`,
+`internal/app/hook_drift_test.go`; the privileged regression suite is
+`tests/integration/hook_drift_test.go` (the #269 reproduction, now asserting
+the remediated behaviour).
 
 Evidence: the privileged reproduction merged in #269
 (`tests/integration/hook_drift_test.go`, run 48848334700), the code sites named
 below (main `a672e64`), and the nft capability probes recorded in §5.
 
-## 1. What the code does today
+## 1. What the code did before this change
 
 | fact | site |
 |---|---|
@@ -291,7 +296,7 @@ never silent, and readiness never flaps back to 200 on an unverified install.
 - The measured 8.651 s restart recovery is an observed operator path, not a bound
   this contract provides.
 
-## 11. Implementation plan (starts only after approval)
+## 11. Implementation plan (approved; implemented as Phases A–D)
 
 **Phase A — `internal/hook` (pure, unit-testable; no process wiring)**
 
@@ -331,21 +336,15 @@ touches), and the R5 row of the investigation.
 policy/recovery/offload contracts, no new listener, no automatic firewall4
 interaction, no attempt to make readiness a mitigation.
 
-## 12. Decisions needed to start
+## 12. Decisions (approved 2026-12-14)
 
-1. **Ceiling and cap** — proposed: backoff ceiling 300 s, consecutive-failure cap
-   20 (after which repair is suspended, readiness stays 503, one ERROR).
-2. **Conflict logging rate** — proposed: one `ERROR` per state change plus one per
-   ceiling while the conflict persists.
-3. **Post-install verification** — proposed: an immediate read (not the next
-   tick's pass), because "installed but not effective" is a real state
-   (`queue num`).
-4. **`openwrt` scope** — confirm reconciliation is wanted there too: the bypass
-   window is real, but the daemon would re-create state that an fw4-side operator
-   may have removed deliberately.
-5. **`hook cleanup` vs a running daemon** — proposed: document "stop the daemon
-   first" rather than adding a second writer or an IPC handshake.
+| # | decision | approved |
+|---|---|---|
+| 1 | **Ceiling and cap**: backoff ceiling 300 s, consecutive-failure cap 20 (after which repair is suspended, readiness stays 503, one ERROR) | yes |
+| 2 | **Conflict logging rate**: one `ERROR` per state change plus one per ceiling while the conflict persists | yes |
+| 3 | **Post-install verification**: an immediate read (not the next tick's pass), because "installed but not effective" is a real state (`queue num`) | yes |
+| 4 | **`openwrt` scope**: reconciliation there too — the bypass window is real; a deliberate fw4-side removal is handled by stopping the daemon first, and only `table inet goshisen` is ever written | yes |
+| 5 | **`hook cleanup` vs a running daemon**: document "stop the daemon first" rather than adding a second writer or an IPC handshake | yes |
 
-Until a decision lands, F1/R5 stays **reproduced, not remediated**, and
-`tests/integration/hook_drift_test.go` (#269) is the regression suite for
-whichever option is approved.
+`tests/integration/hook_drift_test.go` (#269) is the regression suite the
+implementation is measured against.

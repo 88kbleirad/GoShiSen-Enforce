@@ -181,12 +181,12 @@ that was measured, so the numbers above stay reproducible.
 | F5 publication fault injection | write-path/disk-full injection **still missing**; only the read-permission path is covered |
 | lifecycle tests still missing | **done except**: goroutine counts across restarts (needs the runtime metrics of the S2/S3 harness, §6.3) and mid-drain readiness sampling (the SIGTERM 503 window is not reliably observable from outside; the ordered shutdown log and the post-exit endpoint state are). Covered now: SIGTERM under traffic, 20 restart cycles, both receivers failing, offload toggles under traffic, queue/socket/process cleanup after SIGTERM and SIGKILL (`tests/integration/lifecycle_test.go`, `internal/packet/run_failure_test.go`) |
 
-## 8. Remaining Phase 4 acceptance gates
+## 8. Status of the remaining Phase 4 acceptance gates
 
-1. F2 remediation (production change) — approval gate 2.
-2. F1 remediation (production change) — approval gate 3, after the reproduction merged.
-3. F3 one-line fix + doc correction — approval gate 4.
-4. F5 documentation + injection test.
-5. S2 (6 h) and S3 (24 h) on a dedicated idle host — approval gate 5's second half; not started. The harness revision for it (idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases, cumulative churn, completeness gates) is prepared in [`phase4-soak-v2.md`](phase4-soak-v2.md).
+1. F2 remediation (production change) — approval gate 2 — **merged** (`a672e64`).
+2. F1 remediation (production change) — approval gate 3, after the reproduction merged — **implemented**; the contract and its decided parameters are in [`phase4-f1-contract.md`](phase4-f1-contract.md).
+3. F3 one-line fix + doc correction — approval gate 4 — **not applied** (retained as a documented residual risk, §2/F3).
+4. F5 documentation + injection test — **merged** (`21cc1f3`).
+5. S2 (6 h) and S3 (24 h) on a dedicated idle host — approval gate 5's second half; **not started**. The harness revision for it (idle tail, Go heap/goroutines/GC, per-kind backend errors, round-robin phases, cumulative churn, completeness gates) is prepared in [`phase4-soak-v2.md`](phase4-soak-v2.md). The host's kernel must provide `nfnetlink_queue` (a container inherits its host's kernel, so a sandbox whose kernel lacks it cannot run the soak).
 
 S0/S1 are runner-grade smoke/stability evidence and never a merge gate.

@@ -40,6 +40,11 @@ func startDaemonRunning(t *testing.T, d *Daemon) (*syncWriter, func()) {
 	fq := newFakeQueue()
 	d.installHook = func(hook.Ruleset) error { return nil }
 	d.openQueue = func(packet.Options) (Queue, error) { return fq, nil }
+	// The daemon's single ruleset read is scripted: tests have no kernel, and
+	// an unscripted read reports the application table absent, which would hold
+	// hook readiness down and make every "not ready" assertion below pass for
+	// the wrong reason.
+	scriptHook(d, hook.HookIntact, "hook present and application-owned")
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -257,11 +262,9 @@ func TestRecoveryKeepsEnforcingAndHoldsReadiness(t *testing.T) {
 		t.Fatal(err)
 	}
 	d.offloadInterval = 5 * time.Millisecond
-	// The offload watcher sees a clean ruleset and would happily restore its
-	// own component; recovery must still hold /readyz down.
-	d.detectFlowOffload = func() hook.FlowOffloadReport {
-		return hook.FlowOffloadReport{State: hook.FlowOffloadDisabled}
-	}
+	// The watcher's scripted read is a clean ruleset, so the offload watcher
+	// would happily restore its own component; recovery must still hold
+	// /readyz down.
 	_, stop := startDaemonRunning(t, d)
 	defer stop()
 
