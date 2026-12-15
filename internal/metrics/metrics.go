@@ -455,14 +455,19 @@ func (r *Registry) RefreshRuntimeSamples() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.gauges["goshisen_runtime_goroutines"].value = goroutines
-	r.gauges["goshisen_runtime_heap_alloc_bytes"].value = int64(ms.HeapAlloc) // #nosec G115 -- accepted risk: byte counters well below 2^63
-	r.gauges["goshisen_runtime_heap_inuse_bytes"].value = int64(ms.HeapInuse)
-	r.gauges["goshisen_runtime_heap_sys_bytes"].value = int64(ms.HeapSys)
+	// The heap byte counters cannot overflow int64: the runtime bounds the heap
+	// to maxAlloc = (1<<heapAddrBits)-1, i.e. 2^48-1 on 64-bit and below 2^32 on
+	// 32-bit (runtime/malloc.go), and HeapAlloc/HeapInuse <= HeapSys.
+	r.gauges["goshisen_runtime_heap_alloc_bytes"].value = int64(ms.HeapAlloc) // #nosec G115 -- < 2^48 (runtime maxAlloc): exact
+	r.gauges["goshisen_runtime_heap_inuse_bytes"].value = int64(ms.HeapInuse) // #nosec G115 -- < 2^48 (runtime maxAlloc): exact
+	r.gauges["goshisen_runtime_heap_sys_bytes"].value = int64(ms.HeapSys)     // #nosec G115 -- < 2^48 (runtime maxAlloc): exact
 	// NumGC wraps as a uint32; the subtraction stays correct across the wrap,
-	// and PauseTotalNs is monotonic (guarded in case it is not).
+	// and PauseTotalNs is monotonic (guarded in case it is not). The delta is
+	// therefore non-negative, and accumulating it in milliseconds cannot reach
+	// 2^63-1 without ~2.9e8 years of accumulated pause time.
 	cycles := ms.NumGC - r.lastRuntimeGC
 	if ms.PauseTotalNs >= r.lastRuntimePause {
-		r.counters["goshisen_runtime_gc_pause_millis_total"].values[""] += int64((ms.PauseTotalNs - r.lastRuntimePause) / 1e6)
+		r.counters["goshisen_runtime_gc_pause_millis_total"].values[""] += int64((ms.PauseTotalNs - r.lastRuntimePause) / 1e6) // #nosec G115 -- < 2^63 ms of pause time: non-negative ns delta
 		r.lastRuntimePause = ms.PauseTotalNs
 	}
 	r.lastRuntimeGC = ms.NumGC
