@@ -22,7 +22,9 @@
 # The verdict is data, not the gate. The sweep applies it with
 # scripts/security-sweep-enforce.sh after the report has been published, so a
 # finding or a scanner failure can never prevent report generation.
-# Scanner output is credential-redacted before it is embedded.
+# Scanner output is never embedded: the report carries allowlisted counts and
+# identifiers extracted from it (see sweep_finding_metadata).
+
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

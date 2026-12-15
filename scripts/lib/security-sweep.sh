@@ -32,6 +32,18 @@
 # execution failures are reported apart because they need different triage: a
 # finding is triaged as a security finding, a failure is re-run first
 # (tests/ci/security-sweep-test.sh pins both directions).
+#
+# Privacy: the report is published as an issue and stored as a workflow
+# artifact, and this repository is public, so it is readable by anyone. The
+# report therefore never reproduces scanner output. sweep_finding_metadata
+# copies only allowlisted values — decimal counts and identifiers matching a
+# fixed shape — and drops every other character of the scanner's text. That is
+# deliberately not pattern-based redaction: a secret scanner's finding carries
+# the code line it matched (gosec G101 carries the credential literal), and a
+# redaction pattern list loses that race by construction. The fixtures in
+# tests/ci/security-sweep-test.sh assert the property from the outside instead:
+# a canary-bearing gosec G101 finding must leave no trace in the report, the
+# published body or the log.
 
 # sweep_scanners — the scanners the sweep always accounts for, in report order.
 sweep_scanners() { printf '%s\n' govulncheck staticcheck gosec; }
@@ -82,6 +94,15 @@ sweep_classify() {
     echo findings
     return 0
   fi
+  # No output file at all is abnormal even at exit 0: the caller creates it by
+  # redirection before the scanner starts, so its absence means the result was
+  # lost, not that the scanner examined everything and found nothing. An
+  # *empty* file with exit 0 is legitimate (gosec -quiet and staticcheck print
+  # nothing on a clean tree), so only absence is treated as a failure.
+  if [ ! -e "$1/$2.txt" ]; then
+    echo failure
+    return 0
+  fi
   case "$rc" in
     '') echo failure; return 0 ;;
     *[!0-9]*) echo failure; return 0 ;;
@@ -119,73 +140,87 @@ sweep_reason() {
   esac
 }
 
+# sweep_scanner_command <scanner> — the pinned invocation, for reproduction.
+sweep_scanner_command() {
+  case "$1" in
+    govulncheck) echo 'govulncheck -mode=source ./...' ;;
+    staticcheck) echo 'staticcheck ./...' ;;
+    gosec) echo 'gosec -quiet ./...' ;;
+    *) echo "scanner '$1' has no recorded command" >&2 ;;
+  esac
+}
+
+# sweep_finding_metadata <results-dir> <scanner>
+# Prints one line of allowlisted finding metadata (or `details=-`), extracted
+# from the scanner's recorded output: decimal counts and identifiers that match
+# a fixed shape (gosec `G###`, staticcheck `XXNNNN`, govulncheck `GO-YYYY-N`).
+# Nothing else is copied.
+#
+# Why an allowlist and not redaction alone: this report is published in the
+# repository's issues and (for a public repository) is readable by anyone, so
+# free text out of a scanner must never reach it. A secret scanner's whole job
+# is to print the code line it matched — gosec G101 carries the credential
+# literal — and redaction is a pattern race that a novel secret shape wins.
+# Allowlisting inverts the default: unrecognised text is dropped, not masked.
+sweep_finding_metadata() {
+  python3 - "$1/$2.txt" "$2" <<'PY'
+import re
+import sys
+
+path, scanner = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8", errors="replace") as handle:
+        text = handle.read()
+except OSError:
+    print("details=-")
+    sys.exit(0)
+
+LIMIT = 8
+
+
+def capped(values):
+    values = sorted(set(values))
+    shown = ",".join(values[:LIMIT])
+    if len(values) > LIMIT:
+        shown += ",+%d" % (len(values) - LIMIT)
+    return shown
+
+
+counts = {}
+rules = checks = ids = []
+if scanner == "gosec":
+    # `Summary:` block; `Issues` is the finding count, `Nosec` the suppressed
+    # count. The finding header carries the rule id.
+    for key, label in (("issues", "Issues"), ("nosec", "Nosec"),
+                       ("files", "Files"), ("lines", "Lines")):
+        match = re.search(r"^\s*%s\s*:\s*([0-9]+)\s*$" % label, text, re.M)
+        if match:
+            counts[key] = match.group(1)
+    rules = re.findall(r"\]\s*-\s*(G[0-9]{3})\s*\(CWE-[0-9]+\)", text)
+elif scanner == "staticcheck":
+    counts["diagnostics"] = str(len(re.findall(r"^[^\s].*\.go:[0-9]+:[0-9]+: ", text, re.M)))
+    checks = re.findall(r"\(([A-Z]{1,3}[0-9]{4})\)", text)
+elif scanner == "govulncheck":
+    match = re.search(r"^Found ([0-9]+) vulnerabilit", text, re.M)
+    if match:
+        counts["vulnerabilities"] = match.group(1)
+    ids = re.findall(r"^Vulnerability #[0-9]+:\s*(GO-[0-9]{4}-[0-9]+)", text, re.M)
+
+parts = ["%s=%s" % (key, value) for key, value in counts.items()]
+if rules:
+    parts.append("rules=%s" % capped(rules))
+if checks:
+    parts.append("checks=%s" % capped(checks))
+if ids:
+    parts.append("ids=%s" % capped(ids))
+print(" ".join(parts) if parts else "details=-")
+PY
+}
+
 # sweep_verdict_get <verdict-file> <key> — prints the first value, or nothing.
 sweep_verdict_get() {
   [ -r "$1" ] || return 0
   sed -n "s/^$2=//p" "$1" | head -n1
-}
-
-# sweep_redact <in-file> <out-file>
-# Masks credential-looking values in scanner output.
-#
-# Why: the report embeds verbatim scanner output, and a secret scanner's job is
-# to print the code line it matched — gosec G101 findings carry the literal.
-# A report is a durable artifact, an issue body and a log, so no scanner may
-# put a matched credential value there. Assignment-shaped lines lose their
-# value (over-masking is safe, under-masking is not); well-known provider token
-# shapes and PEM bodies are masked whatever their context.
-sweep_redact() {
-  python3 - "$1" >"$2" <<'PY'
-import re
-import sys
-
-ASSIGN = re.compile(
-    r"(?i)(\b(?:pass(?:word|wd|phrase)?|secret|token|api[-_]?key|apikey"
-    r"|credential|authorization|bearer|private[-_]?key)\b\s*[:=]{1,2}\s*)"
-    r"[\"']?[^\s\"',]{8,}[\"']?"
-)
-SHAPES = [
-    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
-    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),
-    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b"),
-    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-]
-MASK = "[redacted]"
-
-
-def redact_line(line, in_pem):
-    if in_pem:
-        if "-----END" in line:
-            return line, False
-        return MASK, True
-    for begin in SHAPES:
-        if begin.search(line) and "BEGIN" in line:
-            return line, True
-    for shape in SHAPES:
-        line = shape.sub(MASK, line)
-    return ASSIGN.sub(r"\1" + MASK, line), False
-
-
-def main(path):
-    try:
-        with open(path, encoding="utf-8", errors="replace") as handle:
-            lines = handle.read().splitlines()
-    except OSError as exc:
-        print("cannot read '%s': %s" % (path, exc), file=sys.stderr)
-        return 1
-    in_pem = False
-    for line in lines:
-        line, in_pem = redact_line(line, in_pem)
-        print(line)
-    return 0
-
-
-sys.exit(main(sys.argv[1]))
-PY
 }
 
 # sweep_build_report <results-dir> <report-file> <verdict-file> [sha] [run-url]
@@ -195,7 +230,7 @@ PY
 # Returns non-zero only when the report or verdict could not be written.
 sweep_build_report() {
   local dir="$1" report="$2" verdict="$3" sha="${4:-unknown}" url="${5:-}"
-  local scanner overall rc findings="0" failure="0" report_tmp verdict_tmp redacted
+  local scanner overall rc findings="0" failure="0" report_tmp verdict_tmp
   local -a finding_scanners=() failing_scanners=()
 
   for scanner in $(sweep_scanners); do
@@ -221,7 +256,6 @@ sweep_build_report() {
 
   report_tmp="${report}.tmp.$$"
   verdict_tmp="${verdict}.tmp.$$"
-  redacted="${report_tmp}.redacted"
 
   if ! mkdir -p "$(dirname "$report")" 2>/dev/null || ! : >"$report_tmp" 2>/dev/null; then
     sweep_fail "cannot write the sweep report to '$report' (create the parent directory and check permissions)"
@@ -252,35 +286,35 @@ sweep_build_report() {
         ;;
     esac
     echo
-    echo "| Scanner | Result | Exit status | Detail |"
-    echo "| --- | --- | --- | --- |"
+    echo "| Scanner | Result | Exit status | Findings (allowlisted) | Detail |"
+    echo "| --- | --- | --- | --- | --- |"
     for scanner in $(sweep_scanners); do
       rc="$(sweep_exit_status "$dir" "$scanner")"
-      printf '| %s | %s | %s | %s |\n' \
+      printf '| %s | %s | %s | %s | %s |\n' \
         "$scanner" "$(sweep_classify "$dir" "$scanner")" \
-        "${rc:-not recorded}" "$(sweep_reason "$dir" "$scanner" "$(sweep_classify "$dir" "$scanner")")"
+        "${rc:-not recorded}" "$(sweep_finding_metadata "$dir" "$scanner")" \
+        "$(sweep_reason "$dir" "$scanner" "$(sweep_classify "$dir" "$scanner")")"
     done
     echo
+    echo 'Reproduce with the pinned scanners (versions and install commands: `.github/workflows/security-weekly.yml`):'
+    echo
+    echo '```sh'
     for scanner in $(sweep_scanners); do
-      echo "<details><summary>${scanner} output (credential-redacted, last 80 lines)</summary>"
-      echo
-      echo '```text'
-      if [ -r "$dir/$scanner.txt" ] && sweep_redact "$dir/$scanner.txt" "$redacted"; then
-        tail -n 80 "$redacted"
-      else
-        echo "no output recorded for $scanner"
-      fi
-      echo '```'
-      echo
-      echo "</details>"
-      echo
+      sweep_scanner_command "$scanner"
     done
+    echo '```'
+    echo
+    echo 'Scanner stdout and stderr are not reproduced above by design. This report is published in the'
+    echo 'repository issues and stored as a workflow artifact, so it is readable by the same audience as the'
+    echo 'repository itself; only decimal counts and identifiers matching a fixed shape (gosec `G###`,'
+    echo 'staticcheck `XXNNNN`, govulncheck `GO-YYYY-N`) are extracted from a scanner, and all other text is'
+    echo 'dropped rather than masked. The raw output stays in the runner temporary directory and is neither'
+    echo 'uploaded nor logged.'
   } >>"$report_tmp" || {
     sweep_fail "could not build the sweep report for '$report'"
-    rm -f "$report_tmp" "$verdict_tmp" "$redacted"
+    rm -f "$report_tmp" "$verdict_tmp"
     return 1
   }
-  rm -f "$redacted"
 
   {
     printf 'status=%s\n' "$overall"
@@ -332,7 +366,7 @@ sweep_publish_issue() {
 
   if ! listed="$("$gh" issue list --repo "$repo" --state open \
     --search "in:title \"$marker\"" --json number --jq '.[0].number // empty' 2>&1)"; then
-    sweep_fail "could not look up the existing '$marker' issue ('$gh issue list' failed): $listed"
+    sweep_fail "could not look up the existing '$marker' issue ('$gh issue list' failed): $(printf '%s' "$listed" | head -n1)"
     return 1
   fi
   number="$(printf '%s' "$listed" | tr -d '[:space:]')"

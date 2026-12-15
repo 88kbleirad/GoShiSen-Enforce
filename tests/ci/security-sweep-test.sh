@@ -274,7 +274,11 @@ rc="$(publish_rc "$REPORT" "$VERDICT")"
 [ -s "$GH_LOG" ] && fail "a clean verdict called gh: $(cat "$GH_LOG")"
 ok "clean verdict -> nothing published"
 
-# --- credential exposure --------------------------------------------------
+# --- 8. report privacy: allowlisted metadata, never raw scanner text ------
+# The repository is public, so the issue body and the artifact are world
+# readable and the scanner's own output must not travel with them. The fixture
+# is a gosec G101 finding (the one that carries a credential literal) plus a
+# staticcheck diagnostic and a govulncheck vulnerability.
 d="$(dir canaries)"
 cast 1 gosec
 {
@@ -286,31 +290,90 @@ cast 1 gosec
   echo 'CANARYPRIVATEKEYBODY'
   echo '-----END PRIVATE KEY-----'
   echo ''
+  echo '[/src/y.go:459] - G115 (CWE-190): integer overflow conversion'
+  echo ''
   echo 'Summary:'
-  echo '  Issues : 1'
+  echo '  Gosec  : dev'
+  echo '  Files  : 25'
+  echo '  Lines  : 9210'
+  echo '  Nosec  : 35'
+  echo '  Issues : 2'
 } >"$d/gosec.txt"
-cast 0 govulncheck; text "no vulnerabilities found" govulncheck
-cast 0 staticcheck; text "no problems" staticcheck
+cast 1 staticcheck
+printf '%s\n' 'internal/policy/engine.go:12:3: this value is never used (SA4006)' >"$d/staticcheck.txt"
+cast 3 govulncheck
+printf '%s\n' 'Vulnerability #1: GO-2026-1111' \
+  '    A description that must not be published: hunter2-CANARY-1234' >"$d/govulncheck.txt"
 report "$d"
 verdict_is status findings
+
+# The allowlisted metadata IS published: counts and identifiers only.
+grep -q 'issues=2' "$REPORT" || fail "the report lost the gosec issue count: $(grep gosec "$REPORT")"
+grep -q 'nosec=35' "$REPORT" || fail "the report lost the gosec suppressed count"
+grep -q 'rules=G101,G115' "$REPORT" || fail "the report lost the gosec rule ids"
+grep -q 'checks=SA4006' "$REPORT" || fail "the report lost the staticcheck id"
+grep -q 'ids=GO-2026-1111' "$REPORT" || fail "the report lost the govulncheck id"
+
+# No raw scanner text, no credential value, no code line reaches it.
 for canary in "${CANARIES[@]}"; do
   grep -q -- "$canary" "$REPORT" && fail "the report leaked the credential value $canary"
 done
-grep -q '\[redacted\]' "$REPORT" || fail "the report has no redaction marker"
-grep -q 'password :=' "$REPORT" || fail "redaction removed the assignment instead of the value"
+for raw_line in 'password :=' 'Potential hardcoded credentials' 'A description that must not be published' \
+  'this value is never used' 'integer overflow conversion' '-----BEGIN'; do
+  grep -qF -- "$raw_line" "$REPORT" && fail "the report reproduced raw scanner text: $raw_line"
+done
+grep -q 'reproduced above by design' "$REPORT" || fail "the report does not state its no-raw-output contract"
+
+# The published issue body is the same text: no raw output, no token.
 : >"$GH_LOG"
 rc="$(publish_rc "$REPORT" "$VERDICT")"
-[ "$rc" = 0 ] || fail "publishing the redaction fixture must exit 0, got $rc"
+[ "$rc" = 0 ] || fail "publishing the privacy fixture must exit 0, got $rc"
 mapfile -t bodies < <(ls "$TMP/bodies" 2>/dev/null)
 [ "${#bodies[@]}" -ge 1 ] || fail "the stub gh recorded no published body"
 for body in "${bodies[@]}"; do
   for canary in "${CANARIES[@]}"; do
     grep -q -- "$canary" "$TMP/bodies/$body" && fail "the published body leaked $canary"
   done
+  grep -qF -- 'password :=' "$TMP/bodies/$body" && fail "the published body leaked a raw code line"
   grep -q 'canary-env-token-value' "$TMP/bodies/$body" && fail "the published body leaked the gh token"
 done
 grep -q 'canary-env-token-value' "$TMP/publish.log" && fail "publish logged the gh token"
-ok "credential values are redacted in the report and in the published body"
+ok "report and issue body carry allowlisted metadata only (no raw scanner text, no credential values)"
+
+# A finding whose identifiers the allowlist cannot extract still reports what it
+# could parse (the count), stays findings, and never claims ids it did not see.
+d="$(dir partial-details)"
+cast 1 gosec
+printf '%s\n' 'a finding line with no rule identifier' \
+  '' 'Summary:' '  Issues : 1' >"$d/gosec.txt"
+cast 0 govulncheck; text "no vulnerabilities found" govulncheck
+cast 0 staticcheck; text "no problems" staticcheck
+report "$d"
+verdict_is status findings
+grep -qE 'gosec \| findings \| 1 \| issues=1 \|' "$REPORT" ||
+  fail "the partial row is not the parsed count alone: $(grep gosec "$REPORT")"
+grep -q 'rules=' "$REPORT" && fail "the report claimed rule ids it did not parse"
+[ "$(enforce_rc)" = 1 ] || fail "a partial-details finding must still enforce 1"
+ok "partial finding details -> count only, still findings"
+
+# --- 9. missing vs empty scanner output ----------------------------------
+d="$(dir empty-output)"
+for s in $(sweep_scanners); do cast 0 "$s"; : >"$d/$s.txt"; done
+report "$d"
+verdict_is status clean
+[ "$(enforce_rc)" = 0 ] || fail "legitimately empty output with exit 0 must stay clean"
+ok "empty output with exit 0 -> clean (gosec -quiet and staticcheck are silent)"
+
+d="$(dir missing-output)"
+for s in $(sweep_scanners); do cast 0 "$s"; done
+text "no findings" gosec
+text "no problems" staticcheck
+report "$d"
+verdict_is status failure
+verdict_is scanner_govulncheck failure
+grep -q '| govulncheck | failure |' "$REPORT" || fail "a lost output file was not reported as a failure"
+[ "$(enforce_rc)" = 1 ] || fail "a lost output file must enforce 1"
+ok "missing output file with exit 0 -> failure (a lost result is never clean)"
 
 # --- structural: the workflow must keep this shape -------------------------
 python3 - "$ROOT/.github/workflows/security-weekly.yml" "$ROOT" <<'PY' || exit 1
@@ -350,6 +413,22 @@ for job, step in ((j, s) for j in wf["jobs"] for s in steps(j)):
     m = re.search(r"\$\{\{\s*(github|inputs)\.", body)
     if m:
         bad("job %r step %r interpolates %s into run:" % (job, step.get("name"), m.group(0)))
+
+# Privacy: the scanning step must not print scanner output (these logs are as
+# readable as the repository), and only the report directory may be uploaded.
+scan_step = next(s for s in steps("scan") if s.get("name", "").startswith("Run the scanners"))
+body = scan_step.get("run", "")
+for leak in ("tail", "cat ", "head ", "tee "):
+    if leak in body:
+        bad("the scanner step pipes scanner output into the log (%r)" % leak.strip())
+uploads = [s for s in steps("scan") if s.get("uses", "").startswith("actions/upload-artifact@")]
+if not uploads:
+    bad("the scanning job no longer uploads the report")
+upload_path = str(uploads[0].get("with", {}).get("path", ""))
+if "sweep-report" not in upload_path:
+    bad("the upload path is not the report directory: %r" % upload_path)
+if "sweep-results" in upload_path:
+    bad("raw scanner results are being uploaded: %r" % upload_path)
 
 # Pins: every action by full SHA with the version in a comment.
 for ref in re.findall(r"uses:\s*(\S+)\s*(#.*)?", raw):

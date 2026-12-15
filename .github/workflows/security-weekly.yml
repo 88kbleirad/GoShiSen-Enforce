@@ -21,8 +21,10 @@ name: security-weekly
 # lives in scripts/lib/security-sweep.sh with fixtures in
 # tests/ci/security-sweep-test.sh (CI: `security sweep reporting`), which pins
 # the classification of security findings apart from scanner execution
-# failures, report generation on a non-zero exit, dedup, and credential
-# redaction of the embedded scanner output.
+# failures, report generation on a non-zero exit, dedup, and the privacy rule:
+# the report carries allowlisted counts and identifiers only, no scanner text,
+# and the scanner output is neither uploaded nor echoed into the log (this
+# repository is public).
 on:
   schedule:
     # Mondays 06:17 UTC (off the top of the hour: less runner contention).
@@ -65,6 +67,12 @@ jobs:
         # finding can never stop the report from being built. Findings and
         # execution failures are told apart in scripts/lib/security-sweep.sh
         # (gosec exits 1 for both).
+        #
+        # The scanners' stdout/stderr is deliberately NOT echoed: these logs are
+        # as readable as the repository (public), and a secret scanner's finding
+        # carries the code line it matched (gosec G101). The output stays in the
+        # runner's temporary directory; the report carries only allowlisted
+        # counts and identifiers extracted from it.
         env:
           RESULTS: ${{ runner.temp }}/sweep-results
         run: |
@@ -85,7 +93,6 @@ jobs:
             set -e
             echo "$rc" >"$RESULTS/$name.exit"
             echo "== $name exit $rc =="
-            tail -n 20 "$RESULTS/$name.txt"
             return 0
           }
           run_scanner govulncheck govulncheck -mode=source ./...
@@ -115,6 +122,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: security-sweep-report
+          # Only the report and its verdict are uploaded; the raw scanner output
+          # directory in the runner temp stays there and is never uploaded.
           path: ${{ runner.temp }}/sweep-report/
           if-no-files-found: error
 
