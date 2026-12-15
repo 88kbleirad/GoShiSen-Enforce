@@ -11,6 +11,18 @@ name: security-weekly
 # Deduplication: the issue title carries the marker "[security-scan]".
 # If an open issue with that marker exists, the report is appended as a
 # comment instead of opening another issue.
+#
+# Reporting contract (regression: run 49443934835). Each scanner's exit status
+# is recorded to a file instead of failing its step, so the report and the
+# triage issue are produced whatever the scanners return; the verdict is
+# applied afterwards. The two jobs split the permission surface: the job that
+# installs and runs third-party scanners holds no write permission, and only
+# the job that publishes to the issue tracker gets `issues: write`. The logic
+# lives in scripts/lib/security-sweep.sh with fixtures in
+# tests/ci/security-sweep-test.sh (CI: `security sweep reporting`), which pins
+# the classification of security findings apart from scanner execution
+# failures, report generation on a non-zero exit, dedup, and credential
+# redaction of the embedded scanner output.
 on:
   schedule:
     # Mondays 06:17 UTC (off the top of the hour: less runner contention).
@@ -19,7 +31,6 @@ on:
 
 permissions:
   contents: read
-  issues: write
 
 jobs:
   scan:
@@ -47,93 +58,106 @@ jobs:
           go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      - name: govulncheck (source mode, text)
+      - name: Run the scanners (exit status recorded, never fatal here)
+        # The exit status IS the data: it is what the report classifies and the
+        # verdict gate applies. A scanner that cannot be started records 127
+        # rather than absenting itself, and nothing here fails the step, so a
+        # finding can never stop the report from being built. Findings and
+        # execution failures are told apart in scripts/lib/security-sweep.sh
+        # (gosec exits 1 for both).
+        env:
+          RESULTS: ${{ runner.temp }}/sweep-results
         run: |
-          set -o pipefail
-          govulncheck -mode=source ./... 2>&1 | tee "$RUNNER_TEMP/govulncheck.txt" | tail -n 40
-          # Record the exit status without failing the step: the report
-          # decides whether an issue needs to be opened.
-          echo "govulncheck_exit=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
-
-      - name: staticcheck (text)
-        run: |
-          set -o pipefail
-          staticcheck ./... 2>&1 | tee "$RUNNER_TEMP/staticcheck.txt" | tail -n 40
-          echo "staticcheck_exit=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
-
-      - name: gosec (text, advisory triage upstream)
-        run: |
-          set -o pipefail
-          gosec -quiet ./... 2>&1 | tee "$RUNNER_TEMP/gosec.txt" | tail -n 20
-          echo "gosec_exit=${PIPESTATUS[0]}" >> "$GITHUB_ENV"
+          set -uo pipefail
+          mkdir -p "$RESULTS"
+          run_scanner() {
+            name="$1"
+            shift
+            if ! command -v "$name" >/dev/null 2>&1; then
+              echo 127 >"$RESULTS/$name.exit"
+              echo "scanner '$name' is not on PATH" >"$RESULTS/$name.txt"
+              echo "== $name not found on PATH =="
+              return 0
+            fi
+            set +e
+            "$@" >"$RESULTS/$name.txt" 2>&1
+            rc=$?
+            set -e
+            echo "$rc" >"$RESULTS/$name.exit"
+            echo "== $name exit $rc =="
+            tail -n 20 "$RESULTS/$name.txt"
+            return 0
+          }
+          run_scanner govulncheck govulncheck -mode=source ./...
+          run_scanner staticcheck staticcheck ./...
+          run_scanner gosec gosec -quiet ./...
 
       - name: Build the report
-        id: report
+        if: always()
+        env:
+          RESULTS: ${{ runner.temp }}/sweep-results
+          REPORTS: ${{ runner.temp }}/sweep-report
+          SWEEP_SHA: ${{ github.sha }}
+          SWEEP_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          set -euo pipefail
-          report="$RUNNER_TEMP/report.md"
-          {
-            echo "Weekly security sweep on \`${GITHUB_SHA:0:12}\` (run [${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}))."
-            echo ""
-            echo "| Scanner | Result |"
-            echo "| --- | --- |"
-            echo "| govulncheck (source) | exit ${govulncheck_exit:-0} |"
-            echo "| staticcheck | exit ${staticcheck_exit:-0} |"
-            echo "| gosec | exit ${gosec_exit:-0} |"
-            echo ""
-            for f in govulncheck staticcheck gosec; do
-              if [ -s "$RUNNER_TEMP/$f.txt" ]; then
-                echo "<details><summary>$f output</summary>"
-                echo ""
-                echo '```'
-                tail -n 120 "$RUNNER_TEMP/$f.txt"
-                echo '```'
-                echo ""
-                echo "</details>"
-                echo ""
-              fi
-            done
-          } > "$report"
-          # "Findings" = any scanner exited non-zero.
-          if [ "${govulncheck_exit:-0}" != "0" ] || [ "${staticcheck_exit:-0}" != "0" ] || [ "${gosec_exit:-0}" != "0" ]; then
-            echo "findings=1" >> "$GITHUB_OUTPUT"
-          else
-            echo "findings=0" >> "$GITHUB_OUTPUT"
-          fi
-          cp "$report" "$RUNNER_TEMP/report-final.md"
+          # Always runs: `if: always()` keeps it alive when the scanner step
+          # failed or was never reached, and the script classifies a missing
+          # result as an execution failure rather than as a clean sweep.
+          bash scripts/security-sweep-report.sh \
+            --dir "$RESULTS" \
+            --report "$REPORTS/report.md" \
+            --verdict "$REPORTS/verdict.env" \
+            --sha "$SWEEP_SHA" \
+            --run-url "$SWEEP_RUN_URL"
 
-      - name: Report findings (deduplicated issue)
-        if: steps.report.outputs.findings == '1'
+      - name: Upload the sweep report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-sweep-report
+          path: ${{ runner.temp }}/sweep-report/
+          if-no-files-found: error
+
+  report:
+    # The verdict gate and the triage issue. This job needs the repository (to
+    # run the publish script) and the issue tracker; the scanning job needs
+    # neither, so `issues: write` is scoped to here alone.
+    name: security sweep report + triage issue
+    needs: scan
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the sweep report
+        if: always()
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: security-sweep-report
+          path: ${{ runner.temp }}/sweep-report
+        # A missing artifact is not swallowed: the publish step refuses to open
+        # an issue without a report, and the verdict step fails closed.
+        continue-on-error: true
+
+      - name: Publish the triage issue
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+          REPORTS: ${{ runner.temp }}/sweep-report
+          SWEEP_REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          marker="[security-scan]"
-          report="$RUNNER_TEMP/report-final.md"
-          existing="$(gh issue list --state open --search "in:title \"$marker\" repo:${GITHUB_REPOSITORY}" \
-            --json number --jq '.[0].number // empty')"
-          if [ -n "$existing" ]; then
-            echo "Appending to existing issue #$existing"
-            {
-              echo ""
-              echo "---"
-              echo ""
-              cat "$report"
-            } >> "$RUNNER_TEMP/comment.md"
-            gh issue comment "$existing" --body-file "$RUNNER_TEMP/comment.md"
-          else
-            echo "Opening a new issue"
-            {
-              echo "The weekly security sweep reported findings. Advisory on PRs (D2); blocking only in the release gates."
-              echo ""
-              cat "$report"
-              echo ""
-              echo "Close this issue when the findings are triaged or fixed; the next sweep appends to the issue while it stays open."
-            } > "$RUNNER_TEMP/issue.md"
-            gh issue create --title "$marker weekly security sweep reported findings" \
-              --body-file "$RUNNER_TEMP/issue.md"
-          fi
+          bash scripts/security-sweep-publish.sh \
+            --report "$REPORTS/report.md" \
+            --verdict "$REPORTS/verdict.env" \
+            --repo "$SWEEP_REPO"
 
-      - name: No findings
-        if: steps.report.outputs.findings == '0'
-        run: "echo 'Weekly security sweep: govulncheck, staticcheck and gosec report no findings.'"
+      - name: Enforce the sweep verdict
+        # Last: the report has been uploaded and published by now, so findings
+        # and scanner failures still fail the run.
+        if: always()
+        env:
+          REPORTS: ${{ runner.temp }}/sweep-report
+        run: bash scripts/security-sweep-enforce.sh --verdict "$REPORTS/verdict.env"

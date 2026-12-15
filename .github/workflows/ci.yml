@@ -295,6 +295,25 @@ jobs:
       - name: Published releases must remain untouched by release writers
         run: bash tests/ci/release-workflow-writes-test.sh
 
+  security-sweep-reporting:
+    # Run 49443934835: a scanner's non-zero exit failed its own step under
+    # `set -o pipefail` before the exit status was recorded, so `Build the
+    # report` and `Report findings` (no `if: always()`) were skipped — a
+    # finding produced neither a report nor a triage issue. The reporting path
+    # now lives in scripts/lib/security-sweep.sh with the wrappers
+    # scripts/security-sweep-{report,publish,enforce}.sh, and these fixtures
+    # are its regression gate: findings told apart from scanner execution
+    # failures, a report built on a non-zero exit, the dedup and failure paths
+    # of the issue publisher (stubbed `gh`: no network, no real issue ever
+    # touched), credential redaction, and the workflow's
+    # pins/permissions/`if: always()` shape.
+    name: security sweep reporting (security-weekly)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Sweep reporting fixtures
+        run: bash tests/ci/security-sweep-test.sh
+
   apk-build-manifest-gate:
     # The apk build manifest (scripts/build-apk-release.sh) must describe a
     # build that the COMMITTED recipe can produce: recipe + overlay hashes
