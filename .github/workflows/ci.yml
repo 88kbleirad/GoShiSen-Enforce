@@ -305,8 +305,9 @@ jobs:
     # are its regression gate: findings told apart from scanner execution
     # failures, a report built on a non-zero exit, the dedup and failure paths
     # of the issue publisher (stubbed `gh`: no network, no real issue ever
-    # touched), credential redaction, and the workflow's
-    # pins/permissions/`if: always()` shape.
+    # touched), the report privacy rule (allowlisted metadata only — no scanner
+    # text, no credential value, and no echo into the log, since this repository
+    # is public), and the workflow's pins/permissions/`if: always()` shape.
     name: security sweep reporting (security-weekly)
     runs-on: ubuntu-24.04
     steps:
